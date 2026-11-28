@@ -10,6 +10,8 @@ Use test-driven development (TDD) for behavior changes and bug fixes. Start with
 
 Run cargo fmt --check, cargo build --locked and cargo test --locked. Use synthetic fixtures and loopback services for baseline testing. Keep privileged investigations separate from routine tests.
 
+Record the environment, failure trigger, independent observation and verified cleanup for each platform experiment. When a trial is deferred, move its prerequisites and pass criteria into an acceptance spec and mark it unverified. Preserve measured results and reproducible commands when archiving the study. See the [Moth platform research skill](.agents/skills/moth-platform-research/SKILL.md).
+
 ## Commit messages
 
 Use Conventional Commits. Write the subject in English as `type: description` or `type(scope): description`. Use a concise imperative phrase describing the change, for example `feat: supervise foreground Xray sessions` or `fix(controller): retain ownership during shutdown`.
