@@ -2,52 +2,22 @@ use crate::{
     endpoint::Endpoint,
     ipc::{self, Error, FRAME_TIME, Request, Result, Status},
 };
-use std::{
-    os::unix::process::CommandExt,
-    process::{Command, Stdio},
-    time::Duration,
-};
+use std::time::Duration;
 use tokio::{
     net::UnixStream,
     time::{sleep, timeout},
 };
 
-fn bootstrap() -> Result<()> {
-    let mut command = Command::new(std::env::current_exe().map_err(|_| Error::Unavailable)?);
-    command
-        .arg("__daemon")
-        .current_dir("/")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    // Detach before exec so terminal signals cannot reach an accepted daemon.
-    // SAFETY: the post-fork hook only calls async-signal-safe setsid and umask.
-    unsafe {
-        command.pre_exec(|| {
-            if libc::setsid() < 0 {
-                return Err(std::io::Error::last_os_error());
-            }
-            libc::umask(0o177);
-            Ok(())
-        });
-    }
-    let mut child = tokio::process::Command::from(command)
-        .spawn()
-        .map_err(|_| Error::Unavailable)?;
-    // Reap a losing bootstrap while this client lives. On client exit the OS
-    // adopts the independent daemon. Dropping this handle must never kill it.
-    tokio::spawn(async move {
-        let _ = child.wait().await;
-    });
-    Ok(())
-}
-
-async fn connect(endpoint: &Endpoint, start: bool) -> Result<UnixStream> {
+async fn connect(
+    endpoint: &Endpoint,
+    start: bool,
+    launch: fn() -> Result<()>,
+) -> Result<UnixStream> {
     match endpoint.connect().await {
         Ok(Some(stream)) => return Ok(stream),
         Ok(None) if start => {
             endpoint.prepare()?;
-            bootstrap()?;
+            launch()?;
         }
         // bind and listen are separate syscalls. Allow an existing socket
         // one short handoff interval, without ever replacing it.
@@ -68,11 +38,13 @@ async fn connect(endpoint: &Endpoint, start: bool) -> Result<UnixStream> {
     }
 }
 
-pub async fn execute(request: Request) -> Result<Status> {
+/// Contact the verified endpoint. Only an initial up can invoke the supplied launcher.
+/// Once submitted, a mutation with a lost reply returns OutcomeUnknown.
+pub async fn execute(request: Request, launch: fn() -> Result<()>) -> Result<Status> {
     let endpoint = Endpoint::discover()?;
     let mut stream = timeout(
         Duration::from_secs(5),
-        connect(&endpoint, matches!(request, Request::Up(_))),
+        connect(&endpoint, matches!(request, Request::Up(_)), launch),
     )
     .await
     .map_err(|_| Error::Timeout)??;
@@ -133,7 +105,7 @@ mod tests {
 #[cfg(test)]
 mod compatibility_tests {
     use super::*;
-    use crate::lifecycle::{Input, ProfileRef};
+    use moth_core::lifecycle::{Input, ProfileRef};
     use tokio::io::AsyncReadExt;
     #[tokio::test]
     async fn legacy_daemon_rejects_profile_request_without_accepting_its_body() {
@@ -170,7 +142,7 @@ mod observation_tests {
     async fn legacy_peer_rejects_observation_commands_without_replay() {
         for req in [
             Request::Observe,
-            Request::Check(crate::observations::origin("https://localhost").unwrap()),
+            Request::Check(moth_core::observations::origin("https://localhost").unwrap()),
         ] {
             let (mut client, mut daemon) = UnixStream::pair().unwrap();
             let peer = async {

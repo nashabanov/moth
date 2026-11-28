@@ -1,21 +1,55 @@
-[package]
-name = "moth"
+[workspace]
+members = ["crates/*"]
+default-members = [".", "crates/*"]
+resolver = "3"
+
+[workspace.package]
 version = "0.1.0"
 edition = "2024"
 publish = false
-description = "Terminal-first network client for macOS"
 
-[dependencies]
+[workspace.dependencies]
 base64 = "0.22"
 clap = { version = "4", features = ["derive"] }
 crossterm = "0.28"
 libc = "0.2.191"
 ratatui = "0.29"
-reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls-native-roots", "socks"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tempfile = "3.27.0"
-tokio = { version = "1", features = ["rt", "macros", "sync", "time", "process", "signal", "io-util", "net"] }
+tokio = "1"
 toml = "1.2.3"
 url = "2.5.9"
-uuid = { version = "1.29.3", features = ["v4", "serde"] }
+uuid = "1.29.3"
+moth-core = { path = "crates/moth-core" }
+moth-daemon = { path = "crates/moth-daemon" }
+moth-transport = { path = "crates/moth-transport" }
+moth-user-paths = { path = "crates/moth-user-paths" }
+moth-xray = { path = "crates/moth-xray" }
+moth-profiles = { path = "crates/moth-profiles" }
+moth-tui = { path = "crates/moth-tui" }
+
+[package]
+name = "moth"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+description = "Terminal-first network client for macOS"
+
+[dependencies]
+clap.workspace = true
+libc.workspace = true
+moth-core.workspace = true
+moth-daemon.workspace = true
+moth-profiles.workspace = true
+moth-transport.workspace = true
+moth-tui.workspace = true
+moth-xray.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["rt", "process", "time", "macros"] }
+uuid.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+tokio = { workspace = true, features = ["net"] }

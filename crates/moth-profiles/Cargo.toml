@@ -1,0 +1,19 @@
+[package]
+name = "moth-profiles"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+base64.workspace = true
+libc.workspace = true
+moth-core.workspace = true
+moth-user-paths.workspace = true
+moth-xray.workspace = true
+reqwest = { workspace = true, features = ["blocking"] }
+serde.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+toml.workspace = true
+url.workspace = true
+uuid = { workspace = true, features = ["serde", "v4"] }

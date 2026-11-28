@@ -1,4 +1,5 @@
 use crate::ipc::{Error, Result};
+use moth_user_paths::uid;
 use std::{
     fs::{self, File, OpenOptions},
     io,
@@ -10,10 +11,6 @@ use std::{
 };
 use tokio::net::{UnixListener, UnixStream};
 
-pub(crate) fn uid() -> u32 {
-    // SAFETY: geteuid takes no arguments and only reads the process credential.
-    unsafe { libc::geteuid() }
-}
 fn authorize(peer: u32) -> Result<()> {
     if peer == uid() {
         Ok(())
@@ -48,26 +45,6 @@ fn system_directory() -> Result<PathBuf> {
     buffer.truncate(n - 1);
     Ok(PathBuf::from(OsString::from_vec(buffer)).join("moth"))
 }
-pub(crate) fn private_path(directory: PathBuf) -> Result<PathBuf> {
-    if !directory.is_absolute() {
-        return Err(Error::UnsafeEndpoint);
-    }
-    let parent = directory
-        .parent()
-        .ok_or(Error::UnsafeEndpoint)?
-        .canonicalize()
-        .map_err(|_| Error::UnsafeEndpoint)?;
-    for ancestor in parent.ancestors() {
-        let meta = fs::metadata(ancestor).map_err(|_| Error::UnsafeEndpoint)?;
-        let trusted_owner = meta.uid() == uid() || meta.uid() == 0;
-        let protected = meta.mode() & 0o022 == 0 || (meta.uid() == 0 && meta.mode() & 0o1000 != 0);
-        if !trusted_owner || !protected {
-            return Err(Error::UnsafeEndpoint);
-        }
-    }
-    let directory = parent.join(directory.file_name().ok_or(Error::UnsafeEndpoint)?);
-    Ok(directory)
-}
 pub(crate) struct Endpoint {
     directory: PathBuf,
     socket: PathBuf,
@@ -81,7 +58,8 @@ impl Endpoint {
         Self::at(directory)
     }
     fn at(directory: PathBuf) -> Result<Self> {
-        let directory = private_path(directory)?;
+        let directory =
+            moth_user_paths::private_path(directory).map_err(|_| Error::UnsafeEndpoint)?;
         let socket = directory.join("control.sock");
         if socket.as_os_str().as_bytes().len() >= 104 {
             return Err(Error::UnsafeEndpoint);
@@ -163,14 +141,17 @@ impl Endpoint {
     }
 }
 
-pub(crate) struct Bound {
-    pub(crate) listener: UnixListener,
+pub struct Bound {
+    listener: UnixListener,
     lock: File,
     socket: PathBuf,
     identity: Option<(u64, u64)>,
 }
 impl Bound {
-    pub(crate) fn unlink(&mut self) -> Result<()> {
+    pub async fn accept(&self) -> io::Result<UnixStream> {
+        self.listener.accept().await.map(|(stream, _)| stream)
+    }
+    pub fn unlink(&mut self) -> Result<()> {
         let Some(identity) = self.identity else {
             return Ok(());
         };

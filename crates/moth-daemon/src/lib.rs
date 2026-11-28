@@ -1,18 +1,16 @@
-use crate::{
-    config,
-    endpoint::{Bound, Endpoint, verify_peer},
-    ipc::{self, Error, FRAME_TIME, Request, Status},
+use moth_transport::{
+    ipc::{self, Error, Request, Status},
+    server::{self, Bound},
 };
+use moth_xray::config;
 use std::{sync::Arc, time::Duration};
 use tokio::{
-    io::AsyncReadExt,
-    net::UnixStream,
     signal::unix::{SignalKind, signal},
     task::JoinSet,
     time::timeout,
 };
 
-use crate::{
+use moth_core::{
     controller::Controller,
     lifecycle::{Fault, Input, Snapshot},
 };
@@ -78,13 +76,13 @@ impl Host {
         Ok(state.active.start(input))
     }
     fn switch(self: &Arc<Self>, input: Input) -> ipc::Result<Pending> {
-        self.switch_with(input, crate::engine::staged)
+        self.switch_with(input, staged)
     }
     fn switch_with(
         self: &Arc<Self>,
         input: Input,
         prepare: impl FnOnce(
-            crate::lifecycle::Generation,
+            moth_core::lifecycle::Generation,
         ) -> (Controller, oneshot::Receiver<()>, oneshot::Sender<()>),
     ) -> ipc::Result<Pending> {
         let mut state = self.state.lock().expect("daemon admission");
@@ -93,7 +91,7 @@ impl Host {
         if state.terminating
             || state.stops != 0
             || state.candidate.is_some()
-            || snapshot.phase != crate::lifecycle::Phase::Connected
+            || snapshot.phase != moth_core::lifecycle::Phase::Connected
         {
             return Err(Error::Lifecycle(Fault::Conflict));
         }
@@ -184,68 +182,70 @@ impl Host {
 
 const HANDLERS: usize = 32;
 
-async fn serve_request(mut stream: UnixStream, host: Arc<Host>) {
-    if verify_peer(&stream).is_err() {
-        return;
-    }
-    let request = match timeout(FRAME_TIME, ipc::read_request(&mut stream)).await {
-        Ok(Ok(request)) => request,
-        Ok(Err(error)) => {
-            let _ = timeout(FRAME_TIME, ipc::write_reply(&mut stream, Err(error))).await;
-            return;
+async fn dispatch(request: Request, host: Arc<Host>) -> ipc::Result<Status> {
+    let pending = match request {
+        Request::Observe => return Ok(Status::observed(host.status())),
+        Request::Check(origin) => {
+            let pending = {
+                let state = host.state.lock().expect("daemon admission");
+                if state.stops != 0 || state.terminating {
+                    return Err(Error::Busy);
+                }
+                state.active.check(origin)
+            };
+            return outcome(pending)
+                .await
+                .map(Status::observed)
+                .map_err(Error::Lifecycle);
         }
-        Err(_) => return,
+        Request::Status => return Ok(host.status().into()),
+        Request::Up(input) => {
+            config::endpoint(&input.bytes).map_err(Error::Lifecycle)?;
+            host.up(input)?
+        }
+        Request::Switch(input) => {
+            config::endpoint(&input.bytes).map_err(Error::Lifecycle)?;
+            host.switch(input)?
+        }
+        Request::Down => host.stop(false),
     };
-    let deadline = request.reply_time();
-    let response = async {
-        let pending = match request {
-            Request::Observe => return Ok(Status::observed(host.status())),
-            Request::Check(origin) => {
-                let pending = {
-                    let state = host.state.lock().expect("daemon admission");
-                    if state.stops != 0 || state.terminating {
-                        return Err(Error::Busy);
-                    }
-                    state.active.check(origin)
-                };
-                return outcome(pending)
-                    .await
-                    .map(Status::observed)
-                    .map_err(Error::Lifecycle);
-            }
-            Request::Status => return Ok(host.status().into()),
-            Request::Up(input) => {
-                config::endpoint(&input.bytes).map_err(Error::Lifecycle)?;
-                host.up(input)?
-            }
-            Request::Switch(input) => {
-                config::endpoint(&input.bytes).map_err(Error::Lifecycle)?;
-                host.switch(input)?
-            }
-            Request::Down => host.stop(false),
-        };
-        pending
-            .await
-            .map_err(|_| Error::Unavailable)?
-            .map(Status::from)
-            .map_err(Error::Lifecycle)
-    };
-    let mut extra = [0u8; 1];
-    let result = tokio::select! {
-        biased;
-        result = timeout(deadline, response) => result.unwrap_or(Err(Error::Timeout)),
-        _ = stream.read(&mut extra) => return,
-    };
-    let _ = timeout(FRAME_TIME, ipc::write_reply(&mut stream, result)).await;
+    pending
+        .await
+        .map_err(|_| Error::Unavailable)?
+        .map(Status::from)
+        .map_err(Error::Lifecycle)
+}
+
+fn foreground() -> Controller {
+    Controller::with_runner(|input, effects| moth_xray::run(input, effects, None))
+}
+
+fn staged(
+    generation: moth_core::lifecycle::Generation,
+) -> (
+    Controller,
+    tokio::sync::oneshot::Receiver<()>,
+    tokio::sync::oneshot::Sender<()>,
+) {
+    let (ready_tx, ready) = tokio::sync::oneshot::channel();
+    let (launch, permission) = tokio::sync::oneshot::channel();
+    let mut gate = Some((ready_tx, permission));
+    (
+        Controller::after(generation, move |input, effects| {
+            moth_xray::run(input, effects, gate.take())
+        }),
+        ready,
+        launch,
+    )
 }
 
 pub async fn serve() -> ipc::Result<()> {
     let term = signal(SignalKind::terminate()).map_err(|_| Error::Unavailable)?;
     let interrupt = signal(SignalKind::interrupt()).map_err(|_| Error::Unavailable)?;
-    let Some(bound) = Endpoint::discover()?.bind()? else {
+    let Some(bound) = server::bind()? else {
         return Ok(());
     };
-    let host = Arc::new(Host::new(Controller::foreground()));
+    let host = Arc::new(Host::new(foreground()));
     listen(bound, host, term, interrupt).await
 }
 
@@ -282,16 +282,21 @@ async fn listen(
                 }
             }
             Some(_) = clients.join_next(), if !clients.is_empty() => {}
-            result = bound.listener.accept(), if clients.len() < HANDLERS => {
+            result = bound.accept(), if clients.len() < HANDLERS => {
                 match result {
-                    Ok((stream, _)) => { clients.spawn(serve_request(stream, host.clone())); }
+                    Ok(stream) => {
+                        let host = host.clone();
+                        clients.spawn(server::serve_request(stream, async move |request| {
+                            dispatch(request, host).await
+                        }));
+                    }
                     Err(_) => tokio::time::sleep(Duration::from_millis(50)).await,
                 }
             }
         }
     }
     // Give accepted down waiters their terminal reply before closing the endpoint.
-    if timeout(FRAME_TIME, async {
+    if timeout(server::DRAIN_TIME, async {
         while clients.join_next().await.is_some() {}
     })
     .await
@@ -305,7 +310,7 @@ async fn listen(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::lifecycle::{Event, Phase, Resource};
+    use moth_core::lifecycle::{Event, Phase, Resource};
     use tokio::sync::oneshot;
     #[tokio::test]
     async fn shutdown_closes_up_admission_before_pending_spawn_settles() {
@@ -383,7 +388,7 @@ mod tests {
 #[cfg(test)]
 mod switch_tests {
     use super::*;
-    use crate::lifecycle::{Event, Generation, Phase, ProfileRef, Resource};
+    use moth_core::lifecycle::{Event, Generation, Phase, ProfileRef, Resource};
     use tokio::sync::watch;
 
     fn profile() -> Input {

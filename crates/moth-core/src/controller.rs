@@ -5,36 +5,50 @@ use tokio::time::Instant;
 
 type ResultSnapshot = Result<Snapshot, Fault>;
 type Reply = oneshot::Sender<ResultSnapshot>;
+type CheckFuture = std::pin::Pin<Box<dyn Future<Output = crate::observations::Check> + Send>>;
+type CheckOperation = Box<dyn Fn(url::Url) -> CheckFuture + Send>;
+
 enum Message {
     Up(Input, Reply),
     Down(Reply),
     Observation(Generation, Event),
     Finished(Generation),
     Budget(Generation, Instant, Fault),
-    Client(Generation, Option<reqwest::Client>),
+    Checker(Generation, CheckOperation),
     Check(url::Url, Reply),
     Checked(Generation, crate::observations::Check),
     HostGone,
 }
 
-pub(crate) struct Effects {
+/// Generation-bound channel from a runner to its controller. Acquired handles stay
+/// with the runner until it confirms release, including after cancellation.
+pub struct Effects {
     generation: Generation,
     events: mpsc::UnboundedSender<Message>,
-    pub(crate) stop: watch::Receiver<u64>,
+    /// Each change requests cancellation or another attempt at outstanding cleanup.
+    pub stop: watch::Receiver<u64>,
 }
 
 impl Effects {
-    pub(crate) fn client(&self, client: Option<reqwest::Client>) {
-        let _ = self.events.send(Message::Client(self.generation, client));
+    /// Install the reachability operation owned by this runner generation.
+    pub fn set_checker<F, Fut>(&self, check: F)
+    where
+        F: Fn(url::Url) -> Fut + Send + 'static,
+        Fut: Future<Output = crate::observations::Check> + Send + 'static,
+    {
+        let operation: CheckOperation = Box::new(move |origin| Box::pin(check(origin)));
+        let _ = self
+            .events
+            .send(Message::Checker(self.generation, operation));
     }
-    pub(crate) fn budget(&self, duration: Duration, cause: Fault) {
+    pub fn budget(&self, duration: Duration, cause: Fault) {
         let _ = self.events.send(Message::Budget(
             self.generation,
             Instant::now() + duration,
             cause,
         ));
     }
-    pub(crate) fn report(&self, event: Event) {
+    pub fn report(&self, event: Event) {
         let _ = self
             .events
             .send(Message::Observation(self.generation, event));
@@ -70,14 +84,14 @@ impl Controller {
         rx
     }
 
-    pub(crate) fn with_runner<F, Fut>(run: F) -> Self
+    pub fn with_runner<F, Fut>(run: F) -> Self
     where
         F: FnMut(Input, Effects) -> Fut + Send + 'static,
         Fut: Future<Output = ()> + Send + 'static,
     {
         Self::after(Generation::default(), run)
     }
-    pub(crate) fn after<F, Fut>(generation: Generation, mut run: F) -> Self
+    pub fn after<F, Fut>(generation: Generation, mut run: F) -> Self
     where
         F: FnMut(Input, Effects) -> Fut + Send + 'static,
         Fut: Future<Output = ()> + Send + 'static,
@@ -95,7 +109,7 @@ impl Controller {
             let mut cancel: Option<watch::Sender<u64>> = None;
             let mut deadline = None;
             let mut timeout_cause = Fault::Cleanup;
-            let mut client = None;
+            let mut checker: Option<CheckOperation> = None;
             let mut check = None;
             let mut waiter: Option<Reply> = None;
             let mut host_gone = false;
@@ -119,18 +133,19 @@ impl Controller {
                 };
                 let was = model.status().phase;
                 match message {
-                    Message::Client(g, c) => {
+                    Message::Checker(g, operation) => {
                         if model.status().generation == g {
-                            client = c;
+                            checker = Some(operation);
                         }
                     }
                     Message::Check(origin, reply) => {
                         if model.status().phase != Phase::Connected || waiter.is_some() {
                             let _ = reply.send(Err(Fault::Conflict));
-                        } else {
+                        } else if let Some(operation) = &checker {
                             waiter = Some(reply);
-                            check =
-                                Some(Box::pin(crate::observations::check(client.clone(), origin)));
+                            check = Some(operation(origin));
+                        } else {
+                            let _ = reply.send(Err(Fault::Conflict));
                         }
                     }
                     Message::Checked(g, result) => {
@@ -142,7 +157,7 @@ impl Controller {
                     }
                     Message::Up(input, reply) => match model.up(input.clone()) {
                         Up::Start => {
-                            client = None;
+                            checker = None;
                             starts.push(reply);
                             let generation = model.status().generation;
                             let (signal, stop) = watch::channel(0);
@@ -216,7 +231,7 @@ impl Controller {
                 }
                 let snapshot = model.status();
                 if was == Phase::Connected && snapshot.phase != Phase::Connected {
-                    client = None;
+                    checker = None;
                 }
                 if snapshot.phase != Phase::Connected
                     && let Some(reply) = waiter.take()
@@ -340,6 +355,7 @@ mod diagnostic_tests {
     #[tokio::test]
     async fn serialized_admission_cancels_one_check_and_rejects_overlap() {
         let c = Controller::with_runner(|_, mut effects| async move {
+            effects.set_checker(|_| std::future::pending());
             effects.report(Event::Spawned);
             effects.report(Event::Ready(Duration::ZERO));
             effects.stop.changed().await.unwrap();

@@ -1,4 +1,4 @@
-use crate::lifecycle::*;
+use moth_core::lifecycle::*;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{
     collections::BTreeSet,
@@ -47,6 +47,12 @@ impl fmt::Display for Error {
     }
 }
 impl std::error::Error for Error {}
+
+impl From<moth_core::observations::InvalidOrigin> for Error {
+    fn from(_: moth_core::observations::InvalidOrigin) -> Self {
+        Self::InvalidOrigin
+    }
+}
 pub type Result<T> = std::result::Result<T, Error>;
 
 pub enum Request {
@@ -107,7 +113,7 @@ enum Header {
 pub struct Status {
     pub version: u8,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub observations: Option<crate::observations::Observations>,
+    pub observations: Option<moth_core::observations::Observations>,
     #[serde(default)]
     pub profile: Option<ProfileRef>,
     pub generation: Generation,
@@ -143,14 +149,14 @@ impl From<Snapshot> for Status {
 }
 
 impl Status {
-    pub(crate) fn observed(snapshot: Snapshot) -> Self {
+    pub fn observed(snapshot: Snapshot) -> Self {
         let observations = snapshot.observations;
         let outstanding = snapshot.owned.clone();
         Self {
             version: 3,
             end_to_end: match observations.check.map(|c| c.outcome) {
                 None => Reachability::Untested,
-                Some(crate::observations::CheckOutcome::Reachable) => Reachability::Reachable,
+                Some(moth_core::observations::CheckOutcome::Reachable) => Reachability::Reachable,
                 Some(_) => Reachability::CheckFailed,
             },
             outstanding,
@@ -183,7 +189,7 @@ async fn write_json<T: Serialize>(w: &mut (impl AsyncWrite + Unpin), value: &T) 
 pub(crate) async fn read_request(r: &mut (impl AsyncRead + Unpin)) -> Result<Request> {
     let (directory, length, profile, switch) = match read_json(r).await? {
         Header::Check { version: 3, origin } => {
-            return Ok(Request::Check(crate::observations::origin(&origin)?));
+            return Ok(Request::Check(moth_core::observations::origin(&origin)?));
         }
         Header::Observe { version: 3 } => return Ok(Request::Observe),
         Header::Status { version: VERSION } => return Ok(Request::Status),
@@ -207,7 +213,7 @@ pub(crate) async fn read_request(r: &mut (impl AsyncRead + Unpin)) -> Result<Req
         } => (directory, length, Some(profile), true),
         _ => return Err(Error::InvalidFrame),
     };
-    if length > crate::config::INPUT_LIMIT
+    if length > moth_core::INPUT_LIMIT
         || directory.contains(&0)
         || profile.is_some_and(|p| p.revision == 0 || p.id.is_nil())
     {
@@ -308,6 +314,27 @@ mod tests {
     use std::time::Duration;
 
     #[tokio::test]
+    async fn legacy_binary_request_and_error_reply_match_fixed_frames() {
+        let header = br#"{"command":"up","version":1,"directory":[47],"length":2}"#;
+        let request = [&(header.len() as u32).to_be_bytes()[..], header, &[0, 255]].concat();
+        let response = br#"{"version":1,"result":{"Err":"invalid_frame"}}"#;
+        let reply = [&(response.len() as u32).to_be_bytes()[..], response].concat();
+        let mut encoded = Vec::new();
+        let decoded = read_request(&mut request.as_slice()).await.unwrap();
+        write_request(&mut encoded, &decoded).await.unwrap();
+        assert_eq!(encoded, request);
+        encoded.clear();
+        write_reply(&mut encoded, Err(Error::InvalidFrame))
+            .await
+            .unwrap();
+        assert_eq!(encoded, reply);
+        assert_eq!(
+            read_reply(&mut reply.as_slice(), 1).await.unwrap_err(),
+            Error::InvalidFrame
+        );
+    }
+
+    #[tokio::test]
     async fn fragmented_request_preserves_directory_bytes_and_payload() {
         let (mut a, mut b) = tokio::io::duplex(1);
         let req = Request::Up(Input::new(
@@ -320,6 +347,21 @@ mod tests {
             panic!()
         };
         assert!(actual == expected);
+    }
+
+    #[tokio::test]
+    async fn invalid_check_origin_retains_its_wire_error() {
+        let mut bytes = Vec::new();
+        write_json(
+            &mut bytes,
+            &json!({"version":3,"command":"check","origin":"http://localhost"}),
+        )
+        .await
+        .unwrap();
+        assert!(matches!(
+            read_request(&mut bytes.as_slice()).await,
+            Err(Error::InvalidOrigin)
+        ));
     }
 
     #[tokio::test]
@@ -369,7 +411,7 @@ mod tests {
 #[cfg(test)]
 mod observation_tests {
     use super::*;
-    use crate::observations::{Check, CheckOutcome};
+    use moth_core::observations::{Check, CheckOutcome};
     #[test]
     fn new_snapshot_reports_evidence_and_preserves_legacy_projection() {
         let mut snapshot = Snapshot::default();

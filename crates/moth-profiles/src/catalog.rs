@@ -1,8 +1,6 @@
-use crate::{
-    config,
-    endpoint::{private_path, uid},
-    lifecycle::{Input, ProfileRef},
-};
+use moth_core::lifecycle::{Input, ProfileRef};
+use moth_user_paths::{private_path, uid};
+use moth_xray::config;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
@@ -156,7 +154,7 @@ impl Store {
         if catalog.profiles.values().any(|p| {
             check_name(&p.name).is_err()
                 || p.revision == 0
-                || p.config.len() > config::INPUT_LIMIT
+                || p.config.len() > moth_core::INPUT_LIMIT
                 || !p.directory.starts_with(b"/")
                 || p.directory.contains(&0)
                 || p.source

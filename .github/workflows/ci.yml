@@ -17,17 +17,27 @@ jobs:
       - name: Set up Rust
         run: rustup toolchain install stable --profile minimal --component rustfmt --component clippy
 
+      - name: Check workspace dependency boundaries
+        run: python3 scripts/check-workspace.py
+
       - name: Check formatting
-        run: cargo fmt --check
+        run: |
+          cargo fmt --check
+          cargo fmt --all --check
 
       - name: Lint with Clippy
-        run: cargo clippy --locked --all-targets -- -D warnings
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
       - name: Build
-        run: cargo build --locked
+        run: |
+          cargo build --locked
+          cargo build --workspace --locked
 
       - name: Run baseline tests
-        run: cargo test --locked
+        run: |
+          cargo test --locked
+          cargo test --workspace --locked
+          cargo test --workspace --locked -- --list
 
       - name: Install Xray 26.11.9
         working-directory: ${{ runner.temp }}
@@ -40,4 +50,4 @@ jobs:
           echo "$RUNNER_TEMP/xray-bin" >> "$GITHUB_PATH"
 
       - name: Run installed-engine contract tests
-        run: cargo test --locked -- --ignored
+        run: cargo test --workspace --locked -- --ignored

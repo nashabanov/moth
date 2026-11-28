@@ -1,8 +1,5 @@
-use crate::{
-    config,
-    controller::{Controller, Effects},
-    lifecycle::*,
-};
+use crate::config;
+use moth_core::{controller::Effects, lifecycle::*};
 use std::{
     fs::OpenOptions,
     io::{self, Write},
@@ -25,35 +22,10 @@ const READINESS: Duration = Duration::from_secs(10);
 const GRACE: Duration = Duration::from_secs(2);
 static NEXT_FILE: AtomicU64 = AtomicU64::new(0);
 
-impl Controller {
-    pub fn foreground() -> Self {
-        Self::with_runner(|input, effects| run(input, effects, None))
-    }
-}
-
 type Gate = (
     tokio::sync::oneshot::Sender<()>,
     tokio::sync::oneshot::Receiver<()>,
 );
-pub(crate) fn staged(
-    generation: Generation,
-) -> (
-    Controller,
-    tokio::sync::oneshot::Receiver<()>,
-    tokio::sync::oneshot::Sender<()>,
-) {
-    let (ready_tx, ready) = tokio::sync::oneshot::channel();
-    let (launch, permission) = tokio::sync::oneshot::channel();
-    let mut gate = Some((ready_tx, permission));
-    (
-        Controller::after(generation, move |input, effects| {
-            run(input, effects, gate.take())
-        }),
-        ready,
-        launch,
-    )
-}
-
 fn executable() -> Result<PathBuf, Fault> {
     let paths = std::env::var_os("PATH").ok_or(Fault::MissingBinary)?;
     std::env::split_paths(&paths)
@@ -76,7 +48,9 @@ struct Session {
     child: Option<Child>,
 }
 
-async fn run(input: Input, effects: Effects, gate: Option<Gate>) {
+/// Preflight the exact input, then hold acquired resources through the final drain.
+/// A staged switch signals successful preflight and awaits permission before launch.
+pub async fn run(input: Input, effects: Effects, gate: Option<Gate>) {
     let mut stop = effects.stop.clone();
     let mut session = Session {
         effects,
@@ -220,8 +194,9 @@ impl Session {
         let at = SystemTime::now()
             .duration_since(SystemTime::UNIX_EPOCH)
             .map_err(|_| Fault::ReadinessTimeout)?;
+        let client = crate::observations::http_client(endpoint);
         self.effects
-            .client(crate::observations::http_client(endpoint));
+            .set_checker(move |origin| crate::observations::check(client.clone(), origin));
         self.report(Event::Protocol(endpoint.protocol));
         self.report(Event::Ready(at));
         self.helper_kind = Resource::Sampler;
@@ -262,7 +237,7 @@ impl Session {
         cmd: Command,
         pid: u32,
         limit: Duration,
-    ) -> Result<Option<crate::observations::Bytes>, Fault> {
+    ) -> Result<Option<moth_core::observations::Bytes>, Fault> {
         let sample = timeout(limit, self.helper(cmd, true, Fault::Validation))
             .await
             .ok()
@@ -290,7 +265,7 @@ impl Session {
         let local = stream.local_addr().map_err(|_| Fault::ReadinessTimeout)?;
         // HTTP rejects the challenge and closes the connection, so attribute the
         // established socket before sending it. SOCKS keeps its negotiated socket open.
-        if proxy.protocol == config::Protocol::Http {
+        if proxy.protocol == moth_core::observations::Protocol::Http {
             self.attribute(endpoint, local).await?;
             stream
                 .write_all(b"OPTIONS * HTTP/1.1\r\nHost: localhost\r\n\r\n")
@@ -423,6 +398,7 @@ async fn terminate(child: &mut Child) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use moth_core::controller::Controller;
     use tokio::sync::oneshot;
 
     #[tokio::test]
@@ -465,6 +441,7 @@ mod tests {
 #[cfg(test)]
 mod sampler_tests {
     use super::*;
+    use moth_core::controller::Controller;
     use tokio::sync::oneshot;
     #[tokio::test]
     async fn timeout_and_stop_reap_the_sample_helper() {

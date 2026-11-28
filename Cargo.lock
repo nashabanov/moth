@@ -799,19 +799,105 @@ dependencies = [
 name = "moth"
 version = "0.1.0"
 dependencies = [
- "base64 0.22.1",
  "clap",
- "crossterm",
  "libc",
- "ratatui",
+ "moth-core",
+ "moth-daemon",
+ "moth-profiles",
+ "moth-transport",
+ "moth-tui",
+ "moth-xray",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
+name = "moth-core"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "tokio",
+ "url",
+ "uuid",
+]
+
+[[package]]
+name = "moth-daemon"
+version = "0.1.0"
+dependencies = [
+ "moth-core",
+ "moth-transport",
+ "moth-xray",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
+name = "moth-profiles"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "libc",
+ "moth-core",
+ "moth-user-paths",
+ "moth-xray",
  "reqwest",
  "serde",
  "serde_json",
  "tempfile",
- "tokio",
  "toml",
  "url",
  "uuid",
+]
+
+[[package]]
+name = "moth-transport"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "moth-core",
+ "moth-user-paths",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "url",
+ "uuid",
+]
+
+[[package]]
+name = "moth-tui"
+version = "0.1.0"
+dependencies = [
+ "crossterm",
+ "moth-core",
+ "moth-profiles",
+ "moth-transport",
+ "ratatui",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
+name = "moth-user-paths"
+version = "0.1.0"
+dependencies = [
+ "libc",
+]
+
+[[package]]
+name = "moth-xray"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "moth-core",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tokio",
+ "url",
 ]
 
 [[package]]

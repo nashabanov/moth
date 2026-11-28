@@ -1,0 +1,14 @@
+[package]
+name = "moth-daemon"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+moth-core.workspace = true
+moth-transport.workspace = true
+moth-xray.workspace = true
+tokio = { workspace = true, features = ["rt", "sync", "signal", "time", "macros"] }
+
+[dev-dependencies]
+uuid = { workspace = true, features = ["v4"] }

@@ -1,8 +1,6 @@
 use clap::Subcommand;
-use moth::{
-    catalog::{Error, Profile, Store},
-    config,
-};
+use moth_profiles::catalog::{Error, Profile, Store};
+use moth_xray::config;
 use std::path::PathBuf;
 use uuid::Uuid;
 #[derive(Subcommand)]
@@ -25,17 +23,21 @@ pub enum Profiles {
     },
 }
 impl Profiles {
-    pub fn run(self) -> moth::catalog::Result<()> {
+    pub fn run(self) -> moth_profiles::catalog::Result<()> {
         let store = Store::discover()?;
         match self {
             Self::Add { config: path, name } => {
-                let input = config::read_input(&path).map_err(|_| moth::catalog::INVALID)?;
+                let input =
+                    config::read_input(&path).map_err(|_| moth_profiles::catalog::INVALID)?;
                 println!("{}", store.add(Profile::manual(name, input)?)?);
             }
             Self::Import { name, .. } => {
                 println!(
                     "{}",
-                    store.add(Profile::manual(name, moth::vless::parse(&secret()?)?)?)?
+                    store.add(Profile::manual(
+                        name,
+                        moth_profiles::vless::parse(&secret()?)?
+                    )?)?
                 );
             }
             Self::List => {
@@ -64,15 +66,15 @@ impl Profiles {
         Ok(())
     }
 }
-fn secret() -> moth::catalog::Result<String> {
+fn secret() -> moth_profiles::catalog::Result<String> {
     use std::io::Read;
     let mut data = String::new();
     std::io::stdin()
         .take(8193)
         .read_to_string(&mut data)
-        .map_err(|_| moth::catalog::INVALID)?;
+        .map_err(|_| moth_profiles::catalog::INVALID)?;
     if data.len() > 8192 {
-        return Err(moth::catalog::INVALID);
+        return Err(moth_profiles::catalog::INVALID);
     }
     Ok(data.trim_end_matches(['\r', '\n']).to_owned())
 }
@@ -93,8 +95,8 @@ pub enum Subscriptions {
     },
 }
 impl Subscriptions {
-    pub fn run(self) -> moth::catalog::Result<()> {
-        use moth::subscription;
+    pub fn run(self) -> moth_profiles::catalog::Result<()> {
+        use moth_profiles::subscription;
         let store = Store::discover()?;
         match self {
             Self::Add { name, .. } => println!("{}", subscription::add(&store, name, &secret()?)?),

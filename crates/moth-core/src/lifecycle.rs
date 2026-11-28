@@ -155,7 +155,7 @@ pub enum Event {
     Released(Resource),
     Spawned,
     Ready(Duration),
-    Protocol(crate::config::Protocol),
+    Protocol(crate::observations::Protocol),
     Check(crate::observations::Check),
     Sample(u64, Option<crate::observations::Bytes>),
     Failure(Fault),

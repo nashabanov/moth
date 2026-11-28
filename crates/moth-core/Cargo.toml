@@ -1,0 +1,11 @@
+[package]
+name = "moth-core"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde.workspace = true
+tokio = { workspace = true, features = ["rt", "macros", "sync", "time"] }
+url.workspace = true
+uuid = { workspace = true, features = ["serde"] }

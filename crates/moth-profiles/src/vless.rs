@@ -1,10 +1,8 @@
 //! Convert the supported share-link subset into a self-contained engine input.
-use crate::{
-    catalog::{INVALID, Result},
-    config,
-    lifecycle::Input,
-};
+use crate::catalog::{INVALID, Result};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use moth_core::lifecycle::Input;
+use moth_xray::config;
 use serde_json::json;
 use std::collections::BTreeMap;
 use url::{Host, Url};

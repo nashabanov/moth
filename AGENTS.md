@@ -1,6 +1,6 @@
 # Working on Moth
 
-Write code, documentation and comments in English. Review proposed OpenSpec changes before implementing product behavior. Keep a single Cargo package with modules organized by responsibility. Add dependencies for a current implementation need.
+Write code, documentation and comments in English. Review proposed OpenSpec changes before implementing product behavior. Keep workspace dependencies within the boundaries defined in docs/adr/0005-workspace-boundaries.md. Add dependencies for a current implementation need.
 
 Keep state transitions pure and put clocks, processes and probes at explicit effect boundaries. Use Rust types to represent session identity, readiness and outstanding ownership. Prefer safe Rust. Document the necessity and safety invariants of any unavoidable unsafe operation.
 

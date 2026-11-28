@@ -1,4 +1,8 @@
-use crate::lifecycle::{Fault, Input};
+use moth_core::{
+    INPUT_LIMIT,
+    lifecycle::{Fault, Input},
+    observations::Protocol,
+};
 use serde::Deserialize;
 use std::{
     fs::OpenOptions,
@@ -160,14 +164,8 @@ struct Xhttp {
     path: String,
     mode: String,
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Protocol {
-    Socks5,
-    Http,
-}
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ProxyEndpoint {
+pub(crate) struct ProxyEndpoint {
     pub protocol: Protocol,
     pub address: SocketAddr,
 }
@@ -175,7 +173,7 @@ pub fn endpoint(bytes: &[u8]) -> Result<SocketAddr, Fault> {
     Ok(proxy_endpoint(bytes)?.address)
 }
 
-pub fn proxy_endpoint(bytes: &[u8]) -> Result<ProxyEndpoint, Fault> {
+pub(crate) fn proxy_endpoint(bytes: &[u8]) -> Result<ProxyEndpoint, Fault> {
     let Config {
         inbounds: [inbound],
         outbounds: [outbound],
@@ -258,8 +256,6 @@ pub fn proxy_endpoint(bytes: &[u8]) -> Result<ProxyEndpoint, Fault> {
         address: SocketAddr::new(inbound.listen, inbound.port),
     })
 }
-
-pub(crate) const INPUT_LIMIT: usize = 1024 * 1024;
 
 pub fn read_input(path: &Path) -> Result<Input, Fault> {
     const LIMIT: u64 = INPUT_LIMIT as u64;

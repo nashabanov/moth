@@ -42,7 +42,7 @@ fn independent_clients_reopen_saved_profile() {
     );
     let id = String::from_utf8(out.stdout).unwrap();
     fs::remove_file(dir.join("source.json")).unwrap();
-    let stored = moth::catalog::Store::open(dir.join("catalog"))
+    let stored = moth_profiles::catalog::Store::open(dir.join("catalog"))
         .unwrap()
         .lookup(uuid::Uuid::parse_str(id.trim()).unwrap())
         .unwrap();
@@ -139,7 +139,7 @@ fn share_link_goldens_match_strict_engine_inputs() {
             false,
         ),
     ] {
-        let input = moth::vless::parse(&format!("{base}{query}")).unwrap();
+        let input = moth_profiles::vless::parse(&format!("{base}{query}")).unwrap();
         let mut server = json!({"address":"example.invalid","port":443,"encryption":"none","id":"01234567-89ab-4def-8123-456789abcdef"});
         if vision {
             server["flow"] = json!("xtls-rprx-vision");
@@ -149,7 +149,7 @@ fn share_link_goldens_match_strict_engine_inputs() {
             serde_json::from_slice::<Value>(&input.bytes).unwrap(),
             expected
         );
-        assert!(moth::config::endpoint(&input.bytes).is_ok());
+        assert!(moth_xray::config::endpoint(&input.bytes).is_ok());
     }
 }
 
@@ -167,8 +167,8 @@ fn local_xray_peers() {
 
 #[test]
 fn catalog_serializes_writers_and_preserves_captured_bytes() {
-    use moth::catalog::{Error, Profile, Store};
-    use moth::lifecycle::Input;
+    use moth_core::lifecycle::Input;
+    use moth_profiles::catalog::{Error, Profile, Store};
     use std::os::unix::fs::PermissionsExt;
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("private");
@@ -263,9 +263,9 @@ fn refresh_and_switch_workflow() {
 
 #[test]
 fn equivalent_raw_defaults_normalize_and_invalid_combinations_are_rejected() {
-    let canonical = moth::vless::parse(LINK).unwrap();
+    let canonical = moth_profiles::vless::parse(LINK).unwrap();
     let explicit = format!("{LINK}&sni=EXAMPLE.INVALID&headerType=none&encryption=none&flow=");
-    assert!(moth::vless::parse(&explicit).is_ok_and(|p| p == canonical));
+    assert!(moth_profiles::vless::parse(&explicit).is_ok_and(|p| p == canonical));
     for query in [
         "&path=/secret",
         "&sni=bad..host",
@@ -274,28 +274,28 @@ fn equivalent_raw_defaults_normalize_and_invalid_combinations_are_rejected() {
         "&allowInsecure=1",
         "&unknown=%GG",
     ] {
-        assert!(moth::vless::parse(&format!("{LINK}{query}")).is_err());
+        assert!(moth_profiles::vless::parse(&format!("{LINK}{query}")).is_err());
     }
-    let input = moth::vless::parse(&LINK.replace(
+    let input = moth_profiles::vless::parse(&LINK.replace(
         "type=tcp",
         "type=xhttp&path=/&host=example.invalid&mode=packet-up",
     ))
     .unwrap();
     let mut cfg: serde_json::Value = serde_json::from_slice(&input.bytes).unwrap();
     cfg["outbounds"][0]["settings"]["flow"] = serde_json::json!("xtls-rprx-vision");
-    assert!(moth::config::endpoint(&serde_json::to_vec(&cfg).unwrap()).is_err());
+    assert!(moth_xray::config::endpoint(&serde_json::to_vec(&cfg).unwrap()).is_err());
     cfg["outbounds"][0]["settings"]
         .as_object_mut()
         .unwrap()
         .remove("flow");
     cfg["outbounds"][0]["streamSettings"]["xhttpSettings"]["extra"] = serde_json::json!({});
-    assert!(moth::config::endpoint(&serde_json::to_vec(&cfg).unwrap()).is_err());
+    assert!(moth_xray::config::endpoint(&serde_json::to_vec(&cfg).unwrap()).is_err());
 }
 
 #[test]
 fn http_profile_roundtrip_and_inbound_bounds() {
-    use moth::catalog::{Profile, Store};
-    use moth::lifecycle::Input;
+    use moth_core::lifecycle::Input;
+    use moth_profiles::catalog::{Profile, Store};
     let root = tempfile::tempdir().unwrap();
     let store = Store::open(root.path().join("catalog")).unwrap();
     let cfg = CONFIG.replace("socks", "http");
@@ -308,7 +308,7 @@ fn http_profile_roundtrip_and_inbound_bounds() {
         cfg.replace("\"http\"", "\"http\",\"settings\":{\"auth\":\"noauth\"}"),
         cfg.replace("\"inbounds\":[", "\"inbounds\":[{},"),
     ] {
-        assert!(moth::config::endpoint(bad.as_bytes()).is_err());
+        assert!(moth_xray::config::endpoint(bad.as_bytes()).is_err());
     }
 }
 

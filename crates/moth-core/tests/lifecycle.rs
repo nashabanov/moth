@@ -1,4 +1,4 @@
-use moth::lifecycle::*;
+use moth_core::lifecycle::*;
 use std::{path::PathBuf, time::Duration};
 
 fn input(bytes: &[u8], context: &str) -> Input {
@@ -96,7 +96,7 @@ fn failed_cleanup_retains_primary_cause_and_only_pending_resources() {
 
 #[test]
 fn diagnostic_failures_and_late_samples_cannot_change_session_readiness() {
-    use moth::observations::{Bytes, Check, CheckOutcome};
+    use moth_core::observations::{Bytes, Check, CheckOutcome};
     let mut model = Model::default();
     let input = Input::new(Vec::new(), "/".into());
     assert_eq!(model.up(input.clone()), Up::Start);

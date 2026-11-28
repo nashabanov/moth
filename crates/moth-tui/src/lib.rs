@@ -4,11 +4,11 @@ use crossterm::{
     execute,
     terminal::{self, EnterAlternateScreen, LeaveAlternateScreen},
 };
-use moth::{
-    catalog::Store,
+use moth_core::lifecycle::Phase;
+use moth_profiles::catalog::Store;
+use moth_transport::{
     client,
-    ipc::{Error, Request, Status},
-    lifecycle::Phase,
+    ipc::{self, Error, Request, Status},
 };
 use ratatui::{
     Frame, Terminal,
@@ -170,15 +170,15 @@ enum Update {
     Refresh(Result<Status, Error>, Result<Profiles, String>),
     Action(Result<(), String>),
 }
-async fn request(action: Action) -> Update {
+async fn request(action: Action, launch: fn() -> ipc::Result<()>) -> Update {
     if matches!(action, Action::Refresh) {
         let catalog = tokio::task::spawn_blocking(|| {
             let c = Store::discover()?.read()?;
-            Ok::<_, moth::catalog::Error>(
+            Ok::<_, moth_profiles::catalog::Error>(
                 c.profiles.into_iter().map(|(id, p)| (id, p.name)).collect(),
             )
         });
-        let (status, profiles) = tokio::join!(client::execute(Request::Observe), catalog);
+        let (status, profiles) = tokio::join!(client::execute(Request::Observe, launch), catalog);
         return Update::Refresh(
             status,
             profiles
@@ -202,7 +202,7 @@ async fn request(action: Action) -> Update {
             }
             Action::Refresh => unreachable!(),
         };
-        client::execute(command)
+        client::execute(command, launch)
             .await
             .map(|_| ())
             .map_err(|e| e.to_string())
@@ -210,7 +210,7 @@ async fn request(action: Action) -> Update {
     .await;
     Update::Action(result)
 }
-pub async fn run() -> io::Result<()> {
+pub async fn run(launch: fn() -> ipc::Result<()>) -> io::Result<()> {
     if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
         return Err(io::Error::other("An interactive terminal is required."));
     }
@@ -283,10 +283,10 @@ pub async fn run() -> io::Result<()> {
                 let _ = read.await;
             }
             acting = true;
-            work = Some(tokio::spawn(request(command)));
+            work = Some(tokio::spawn(request(command, launch)));
         } else if work.is_none() && Instant::now() >= refresh {
             refresh = Instant::now() + Duration::from_secs(1);
-            work = Some(tokio::spawn(request(Action::Refresh)));
+            work = Some(tokio::spawn(request(Action::Refresh, launch)));
         }
         tokio::select! {_=term.recv()=>break,_=interrupt.recv()=>break,_=tokio::time::sleep(Duration::from_millis(50))=>{}}
     }
@@ -296,7 +296,7 @@ pub async fn run() -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use moth::{
+    use moth_core::{
         lifecycle::{Fault, Snapshot},
         observations::{Check, CheckOutcome},
     };
@@ -330,7 +330,7 @@ mod tests {
             failure: Some(Fault::Cleanup),
             ..Default::default()
         });
-        status.observations = Some(moth::observations::Observations {
+        status.observations = Some(moth_core::observations::Observations {
             check: Some(Check {
                 outcome: CheckOutcome::Timeout,
                 observed_at_unix_ms: 10,

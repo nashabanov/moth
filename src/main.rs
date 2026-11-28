@@ -1,10 +1,11 @@
-mod dashboard;
+mod launcher;
 mod profile_cli;
 use clap::{Parser, Subcommand};
-use moth::{
-    client, config, daemon,
+use moth_transport::{
+    client,
     ipc::{Error, Request, Status},
 };
+use moth_xray::config;
 use std::{
     io::{self, Write},
     path::PathBuf,
@@ -90,17 +91,19 @@ async fn run(command: Command) -> Result<(), Box<dyn std::error::Error>> {
             cmd.run()?;
             return Ok(());
         }
-        Command::Tui => return Ok(dashboard::run().await?),
-        Command::Daemon => return Ok(daemon::serve().await?),
+        Command::Tui => return Ok(moth_tui::run(launcher::bootstrap).await?),
+        Command::Daemon => return Ok(moth_daemon::serve().await?),
         Command::Observe { .. } => Request::Observe,
-        Command::Check { origin, .. } => Request::Check(moth::observations::origin(&origin)?),
+        Command::Check { origin, .. } => {
+            Request::Check(moth_core::observations::origin(&origin).map_err(Error::from)?)
+        }
         Command::Down => Request::Down,
         Command::Status { .. } => Request::Status,
         Command::Up {
             profile: Some(id), ..
-        } => Request::Up(moth::catalog::Store::discover()?.lookup(id)?),
+        } => Request::Up(moth_profiles::catalog::Store::discover()?.lookup(id)?),
         Command::Switch { profile: id } => {
-            Request::Switch(moth::catalog::Store::discover()?.lookup(id)?)
+            Request::Switch(moth_profiles::catalog::Store::discover()?.lookup(id)?)
         }
         Command::Up { config: None, .. } => return Err(Error::InvalidFrame.into()),
         Command::Up {
@@ -120,12 +123,12 @@ async fn run(command: Command) -> Result<(), Box<dyn std::error::Error>> {
         }
     };
     let checking = matches!(request, Request::Check(_));
-    let status = client::execute(request).await?;
+    let status = client::execute(request, launcher::bootstrap).await?;
     let failed = checking
         && !status
             .observations
             .and_then(|v| v.check)
-            .is_some_and(|v| v.outcome == moth::observations::CheckOutcome::Reachable);
+            .is_some_and(|v| v.outcome == moth_core::observations::CheckOutcome::Reachable);
     display(status, json)?;
     if failed {
         return Err("Destination check failed.".into());

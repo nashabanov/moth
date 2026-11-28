@@ -52,3 +52,35 @@ fn tui_rejects_nonterminal_without_escape_sequences() {
     assert!(out.stdout.is_empty());
     assert!(String::from_utf8_lossy(&out.stderr).contains("terminal"));
 }
+
+#[test]
+fn unsafe_ancestor_is_rejected_by_both_private_stores() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let root = tempfile::tempdir().unwrap();
+    let parent = root.path().join("writable");
+    fs::create_dir(&parent).unwrap();
+    fs::set_permissions(&parent, fs::Permissions::from_mode(0o777)).unwrap();
+    let private = parent.join("private");
+    for (variable, args, diagnostic) in [
+        (
+            "MOTH_RUNTIME_DIR",
+            vec!["status"],
+            "Cannot verify the daemon endpoint",
+        ),
+        (
+            "MOTH_CATALOG_DIR",
+            vec!["profile", "list"],
+            "Check the catalog directory ownership and permissions.",
+        ),
+    ] {
+        let out = Command::new(env!("CARGO_BIN_EXE_moth"))
+            .env(variable, &private)
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(1));
+        assert!(String::from_utf8_lossy(&out.stderr).contains(diagnostic));
+        assert!(!private.exists());
+    }
+}
