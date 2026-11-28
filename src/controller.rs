@@ -59,18 +59,26 @@ impl Controller {
         rx
     }
 
-    pub(crate) fn with_runner<F, Fut>(mut run: F) -> Self
+    pub(crate) fn with_runner<F, Fut>(run: F) -> Self
     where
         F: FnMut(Input, Effects) -> Fut + Send + 'static,
         Fut: Future<Output = ()> + Send + 'static,
     {
+        Self::after(Generation::default(), run)
+    }
+    pub(crate) fn after<F, Fut>(generation: Generation, mut run: F) -> Self
+    where
+        F: FnMut(Input, Effects) -> Fut + Send + 'static,
+        Fut: Future<Output = ()> + Send + 'static,
+    {
+        let model = Model::after(generation);
         let (tx, mut rx) = mpsc::unbounded_channel();
         let events = tx.clone();
-        let (published, status) = watch::channel(Snapshot::default());
+        let (published, status) = watch::channel(model.status().clone());
         let (transitions, _) = broadcast::channel(32);
         let phases = transitions.clone();
         tokio::spawn(async move {
-            let mut model = Model::default();
+            let mut model = model;
             let mut starts = Vec::new();
             let mut stops = Vec::new();
             let mut cancel: Option<watch::Sender<u64>> = None;

@@ -44,16 +44,19 @@ impl fmt::Display for Error {
         })
     }
 }
+impl std::error::Error for Error {}
 pub type Result<T> = std::result::Result<T, Error>;
 
 pub enum Request {
     Up(Input),
+    Switch(Input),
     Status,
     Down,
 }
 impl Request {
     pub(crate) fn reply_time(&self) -> Duration {
         Duration::from_secs(match self {
+            Self::Switch(_) => 65,
             Self::Up(_) => 45,
             Self::Down => 10,
             Self::Status => 2,
@@ -64,6 +67,18 @@ impl Request {
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "command", rename_all = "snake_case", deny_unknown_fields)]
 enum Header {
+    ProfileUp {
+        version: u8,
+        profile: ProfileRef,
+        directory: Vec<u8>,
+        length: usize,
+    },
+    Switch {
+        version: u8,
+        profile: ProfileRef,
+        directory: Vec<u8>,
+        length: usize,
+    },
     Up {
         version: u8,
         directory: Vec<u8>,
@@ -79,6 +94,8 @@ enum Header {
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Status {
     pub version: u8,
+    #[serde(default)]
+    pub profile: Option<ProfileRef>,
     pub generation: Generation,
     pub phase: Phase,
     pub process: Process,
@@ -92,6 +109,7 @@ impl From<Snapshot> for Status {
     fn from(s: Snapshot) -> Self {
         Self {
             version: VERSION,
+            profile: s.profile,
             generation: s.generation,
             phase: s.phase,
             process: s.process,
@@ -126,26 +144,49 @@ async fn write_json<T: Serialize>(w: &mut (impl AsyncWrite + Unpin), value: &T) 
     w.write_all(&bytes).await.map_err(|_| Error::Unavailable)
 }
 pub(crate) async fn read_request(r: &mut (impl AsyncRead + Unpin)) -> Result<Request> {
-    match read_json(r).await? {
-        Header::Status { version: VERSION } => Ok(Request::Status),
-        Header::Down { version: VERSION } => Ok(Request::Down),
+    let (directory, length, profile, switch) = match read_json(r).await? {
+        Header::Status { version: VERSION } => return Ok(Request::Status),
+        Header::Down { version: VERSION } => return Ok(Request::Down),
         Header::Up {
             version: VERSION,
             directory,
             length,
-        } if length <= crate::config::INPUT_LIMIT && !directory.contains(&0) => {
-            let path = PathBuf::from(OsString::from_vec(directory));
-            if !path.is_absolute() {
-                return Err(Error::InvalidFrame);
-            }
-            let mut bytes = vec![0; length];
-            r.read_exact(&mut bytes)
-                .await
-                .map_err(|_| Error::InvalidFrame)?;
-            Ok(Request::Up(Input::new(bytes, path)))
-        }
-        _ => Err(Error::InvalidFrame),
+        } => (directory, length, None, false),
+        Header::ProfileUp {
+            version: 2,
+            directory,
+            length,
+            profile,
+        } => (directory, length, Some(profile), false),
+        Header::Switch {
+            version: 2,
+            directory,
+            length,
+            profile,
+        } => (directory, length, Some(profile), true),
+        _ => return Err(Error::InvalidFrame),
+    };
+    if length > crate::config::INPUT_LIMIT
+        || directory.contains(&0)
+        || profile.is_some_and(|p| p.revision == 0 || p.id.is_nil())
+    {
+        return Err(Error::InvalidFrame);
     }
+    let path = PathBuf::from(OsString::from_vec(directory));
+    if !path.is_absolute() {
+        return Err(Error::InvalidFrame);
+    }
+    let mut bytes = vec![0; length];
+    r.read_exact(&mut bytes)
+        .await
+        .map_err(|_| Error::InvalidFrame)?;
+    let mut input = Input::new(bytes, path);
+    input.profile = profile;
+    Ok(if switch {
+        Request::Switch(input)
+    } else {
+        Request::Up(input)
+    })
 }
 pub(crate) async fn write_request(
     w: &mut (impl AsyncWrite + Unpin),
@@ -154,6 +195,18 @@ pub(crate) async fn write_request(
     let header = match request {
         Request::Status => Header::Status { version: VERSION },
         Request::Down => Header::Down { version: VERSION },
+        Request::Switch(input) => Header::Switch {
+            version: 2,
+            profile: input.profile.ok_or(Error::InvalidFrame)?,
+            directory: input.directory.as_os_str().as_bytes().into(),
+            length: input.bytes.len(),
+        },
+        Request::Up(input) if input.profile.is_some() => Header::ProfileUp {
+            version: 2,
+            profile: input.profile.unwrap(),
+            directory: input.directory.as_os_str().as_bytes().into(),
+            length: input.bytes.len(),
+        },
         Request::Up(input) => Header::Up {
             version: VERSION,
             directory: input.directory.as_os_str().as_bytes().into(),
@@ -161,7 +214,7 @@ pub(crate) async fn write_request(
         },
     };
     write_json(w, &header).await?;
-    if let Request::Up(input) = request {
+    if let Request::Up(input) | Request::Switch(input) = request {
         w.write_all(&input.bytes)
             .await
             .map_err(|_| Error::Unavailable)?;
@@ -241,7 +294,7 @@ mod tests {
     #[test]
     fn machine_status_is_stable() {
         let mut s = Snapshot::default();
-        let initial = json!({"version":1,"generation":0,"phase":"disconnected","process":"absent","ready_at_unix_ms":null,"end_to_end":"untested","failure":null,"cleanup_failed":false,"outstanding":[]});
+        let initial = json!({"version":1,"profile":null,"generation":0,"phase":"disconnected","process":"absent","ready_at_unix_ms":null,"end_to_end":"untested","failure":null,"cleanup_failed":false,"outstanding":[]});
         assert_eq!(
             serde_json::to_value(Status::from(s.clone())).unwrap(),
             initial

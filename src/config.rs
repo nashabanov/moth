@@ -125,6 +125,7 @@ struct Stream {
     security: Option<String>,
     tls_settings: Option<Tls>,
     reality_settings: Option<Reality>,
+    xhttp_settings: Option<Xhttp>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -133,6 +134,7 @@ struct Stream {
     reason = "Accepted JSON fields are validated by deserialization and passed verbatim to Xray."
 )]
 struct Tls {
+    pinned_peer_cert_sha256: Option<String>,
     server_name: Option<String>,
     fingerprint: Option<String>,
     alpn: Option<Vec<String>>,
@@ -152,6 +154,13 @@ struct Reality {
     spider_x: Option<String>,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Xhttp {
+    host: String,
+    path: String,
+    mode: String,
+}
 pub fn endpoint(bytes: &[u8]) -> Result<SocketAddr, Fault> {
     let Config {
         inbounds: [inbound],
@@ -167,23 +176,17 @@ pub fn endpoint(bytes: &[u8]) -> Result<SocketAddr, Fault> {
     {
         return Err(Fault::InvalidConfig);
     }
-    if let Some(stream) = outbound.stream_settings
-        && (!matches!(stream.network.as_deref(), None | Some("tcp" | "raw"))
-            || !matches!(
-                stream.security.as_deref(),
-                None | Some("none" | "tls" | "reality")
-            ))
-    {
-        return Err(Fault::InvalidConfig);
-    }
-    let (address, port) = match (outbound.protocol.as_str(), outbound.settings) {
+    let (address, port, flow) = match (outbound.protocol.as_str(), outbound.settings) {
         (
             "vless",
             Servers::Legacy(LegacyServers {
                 vnext: Some([s]),
                 servers: None,
             }),
-        ) if !s.users[0].id.is_empty() => (s.address, s.port),
+        ) if !s.users[0].id.is_empty() => {
+            let [user] = s.users;
+            (s.address, s.port, user.flow)
+        }
         (
             "trojan",
             Servers::Legacy(LegacyServers {
@@ -194,11 +197,35 @@ pub fn endpoint(bytes: &[u8]) -> Result<SocketAddr, Fault> {
         | ("trojan", Servers::Trojan(s))
             if !s.password.is_empty() =>
         {
-            (s.address, s.port)
+            (s.address, s.port, None)
         }
-        ("vless", Servers::Vless(s)) if !s.id.is_empty() => (s.address, s.port),
+        ("vless", Servers::Vless(s)) if !s.id.is_empty() => (s.address, s.port, s.flow),
         _ => return Err(Fault::InvalidConfig),
     };
+    if let Some(stream) = outbound.stream_settings {
+        let supported = match stream.network.as_deref() {
+            Some("xhttp") => {
+                outbound.protocol == "vless"
+                    && flow.as_deref().unwrap_or_default().is_empty()
+                    && stream.security.as_deref() == Some("tls")
+                    && stream.reality_settings.is_none()
+                    && stream.xhttp_settings.is_some_and(|s| {
+                        !s.host.is_empty() && s.path.starts_with('/') && s.mode == "packet-up"
+                    })
+            }
+            None | Some("tcp" | "raw") => {
+                stream.xhttp_settings.is_none()
+                    && matches!(
+                        stream.security.as_deref(),
+                        None | Some("none" | "tls" | "reality")
+                    )
+            }
+            _ => false,
+        };
+        if !supported {
+            return Err(Fault::InvalidConfig);
+        }
+    }
     if port == 0
         || address.is_empty()
         || !address

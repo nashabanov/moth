@@ -84,10 +84,16 @@ async fn exchange(stream: &mut UnixStream, request: &Request) -> Result<Status> 
         Request::Status => Error::Unavailable,
         _ => Error::OutcomeUnknown,
     };
-    timeout(FRAME_TIME, ipc::write_request(stream, request))
-        .await
-        .map_err(|_| lost)?
-        .map_err(|_| lost)?;
+    if !matches!(
+        timeout(FRAME_TIME, ipc::write_request(stream, request)).await,
+        Ok(Ok(()))
+    ) {
+        // A legacy peer can reject the header and close while the payload is in flight.
+        return match timeout(FRAME_TIME, ipc::read_reply(stream)).await {
+            Ok(Err(Error::InvalidFrame)) => Err(Error::InvalidFrame),
+            _ => Err(lost),
+        };
+    }
     timeout(request.reply_time(), stream.readable())
         .await
         .map_err(|_| lost)?
@@ -116,5 +122,37 @@ mod tests {
         };
         let (result, ()) = tokio::join!(exchange(&mut client, &Request::Status), peer);
         assert_eq!(result.unwrap_err(), Error::InvalidFrame);
+    }
+}
+
+#[cfg(test)]
+mod compatibility_tests {
+    use super::*;
+    use crate::lifecycle::{Input, ProfileRef};
+    use tokio::io::AsyncReadExt;
+    #[tokio::test]
+    async fn legacy_daemon_rejects_profile_request_without_accepting_its_body() {
+        let (mut client, mut daemon) = UnixStream::pair().unwrap();
+        let mut input = Input::new(vec![b' '; 1024 * 1024], "/".into());
+        input.profile = Some(ProfileRef {
+            id: uuid::Uuid::new_v4(),
+            revision: 1,
+        });
+        let peer = async {
+            let n = daemon.read_u32().await.unwrap();
+            let mut header = vec![0; n as usize];
+            daemon.read_exact(&mut header).await.unwrap();
+            assert_eq!(
+                serde_json::from_slice::<serde_json::Value>(&header).unwrap()["version"],
+                2
+            );
+            ipc::write_reply(&mut daemon, Err(Error::InvalidFrame))
+                .await
+                .unwrap();
+            drop(daemon);
+        };
+        let request = Request::Up(input);
+        let (reply, ()) = tokio::join!(exchange(&mut client, &request), peer);
+        assert_eq!(reply.unwrap_err(), Error::InvalidFrame);
     }
 }

@@ -27,8 +27,31 @@ static NEXT_FILE: AtomicU64 = AtomicU64::new(0);
 
 impl Controller {
     pub fn foreground() -> Self {
-        Self::with_runner(run)
+        Self::with_runner(|input, effects| run(input, effects, None))
     }
+}
+
+type Gate = (
+    tokio::sync::oneshot::Sender<()>,
+    tokio::sync::oneshot::Receiver<()>,
+);
+pub(crate) fn staged(
+    generation: Generation,
+) -> (
+    Controller,
+    tokio::sync::oneshot::Receiver<()>,
+    tokio::sync::oneshot::Sender<()>,
+) {
+    let (ready_tx, ready) = tokio::sync::oneshot::channel();
+    let (launch, permission) = tokio::sync::oneshot::channel();
+    let mut gate = Some((ready_tx, permission));
+    (
+        Controller::after(generation, move |input, effects| {
+            run(input, effects, gate.take())
+        }),
+        ready,
+        launch,
+    )
 }
 
 fn executable() -> Result<PathBuf, Fault> {
@@ -52,7 +75,7 @@ struct Session {
     child: Option<Child>,
 }
 
-async fn run(input: Input, effects: Effects) {
+async fn run(input: Input, effects: Effects, gate: Option<Gate>) {
     let mut stop = effects.stop.clone();
     let mut session = Session {
         effects,
@@ -64,7 +87,7 @@ async fn run(input: Input, effects: Effects) {
     let result = tokio::select! {
         biased;
         _=stop.changed()=>Ok(()),
-        result=session.serve(input)=>result,
+        result=session.serve(input,gate)=>result,
     };
     if let Err(error) = result {
         session.report(Event::Failure(error));
@@ -147,7 +170,7 @@ impl Session {
         Ok(bytes)
     }
 
-    async fn serve(&mut self, input: Input) -> Result<(), Fault> {
+    async fn serve(&mut self, input: Input, gate: Option<Gate>) -> Result<(), Fault> {
         let endpoint = config::endpoint(&input.bytes)?;
         let exe = executable()?;
         self.effects.budget(PREFLIGHT, Fault::UnsupportedVersion);
@@ -167,6 +190,12 @@ impl Session {
         let mut validate = self.command(&exe);
         validate.args(["run", "-test", "-config"]).arg(&snapshot);
         self.helper(validate, false, Fault::Validation).await?;
+        if let Some((ready, permission)) = gate {
+            self.effects
+                .budget(Duration::from_secs(10), Fault::Cancelled);
+            ready.send(()).map_err(|_| Fault::Cancelled)?;
+            permission.await.map_err(|_| Fault::Cancelled)?;
+        }
         self.effects.budget(READINESS, Fault::ReadinessTimeout);
         let mut cmd = self.command(&exe);
         cmd.args(["run", "-config"]).arg(&snapshot);

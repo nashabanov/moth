@@ -1,7 +1,14 @@
 use std::{collections::BTreeSet, path::PathBuf, sync::Arc, time::Duration};
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ProfileRef {
+    pub id: uuid::Uuid,
+    pub revision: u64,
+}
+
 #[derive(Clone, PartialEq, Eq)]
 pub struct Input {
+    pub profile: Option<ProfileRef>,
     pub bytes: Arc<[u8]>,
     pub directory: PathBuf,
 }
@@ -9,6 +16,7 @@ pub struct Input {
 impl Input {
     pub fn new(bytes: Vec<u8>, directory: PathBuf) -> Self {
         Self {
+            profile: None,
             bytes: bytes.into(),
             directory,
         }
@@ -106,6 +114,7 @@ pub enum Reachability {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Snapshot {
+    pub profile: Option<ProfileRef>,
     pub generation: Generation,
     pub phase: Phase,
     pub process: Process,
@@ -146,6 +155,15 @@ pub struct Model {
 }
 
 impl Model {
+    pub(crate) fn after(generation: Generation) -> Self {
+        Self {
+            status: Snapshot {
+                generation,
+                ..Default::default()
+            },
+            input: None,
+        }
+    }
     pub fn status(&self) -> &Snapshot {
         &self.status
     }
@@ -155,8 +173,10 @@ impl Model {
             Phase::Connecting if self.input.as_ref() == Some(&input) => Up::Join,
             Phase::Connected if self.input.as_ref() == Some(&input) => Up::Ready,
             Phase::Disconnected | Phase::Failed if self.status.owned.is_empty() => {
+                let profile = input.profile;
                 self.input = Some(input);
                 self.status = Snapshot {
+                    profile,
                     generation: Generation(self.status.generation.0 + 1),
                     phase: Phase::Connecting,
                     owned: BTreeSet::from([Resource::Worker]),
@@ -228,6 +248,7 @@ impl Model {
                     s.phase = if s.failure.is_some() || s.cleanup_failed {
                         Phase::Failed
                     } else {
+                        s.profile = None;
                         Phase::Disconnected
                     };
                 }

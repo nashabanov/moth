@@ -486,3 +486,64 @@ fn stale_socket_is_reported_and_preserved() {
     assert!(socket.exists());
     fs::remove_file(socket).unwrap();
 }
+
+#[test]
+fn profile_bootstrap_and_switch_keep_generation_identity() {
+    let f = Fixture::new();
+    let port = TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let config = f.config(port);
+    std::os::unix::fs::symlink(
+        concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/xray.py"),
+        f.0.join("xray"),
+    )
+    .unwrap();
+    fs::write(f.0.join("mode"), "normal").unwrap();
+    let cli = |args: &[&str]| {
+        f.command()
+            .env("PATH", &f.0)
+            .env("TMPDIR", &f.0)
+            .env("MOTH_CATALOG_DIR", f.0.join("catalog"))
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let add = || {
+        String::from_utf8(
+            cli(&[
+                "profile",
+                "add",
+                "--config",
+                config.to_str().unwrap(),
+                "--name",
+                "Lab",
+            ])
+            .stdout,
+        )
+        .unwrap()
+        .trim()
+        .to_owned()
+    };
+    let a = add();
+    let b = add();
+    assert!(cli(&["up", "--profile", &a]).status.success());
+    let old = f.status();
+    assert_eq!(old["profile"]["id"], a);
+    assert!(cli(&["up", "--profile", &a]).status.success());
+    assert_eq!(f.status(), old);
+    assert!(cli(&["switch", "--profile", &a]).status.success());
+    assert_eq!(f.status()["generation"], old["generation"]);
+    fs::write(f.0.join("mode"), "unsupported").unwrap();
+    assert!(!cli(&["switch", "--profile", &b]).status.success());
+    assert_eq!(f.status(), old);
+    fs::write(f.0.join("mode"), "normal").unwrap();
+    assert!(cli(&["switch", "--profile", &b]).status.success());
+    assert_eq!(f.status()["profile"]["id"], b);
+    assert_ne!(f.status()["generation"], old["generation"]);
+    assert!(cli(&["profile", "remove", &b]).status.success());
+    assert_eq!(f.status()["profile"]["id"], b);
+    assert!(cli(&["down"]).status.success());
+}
