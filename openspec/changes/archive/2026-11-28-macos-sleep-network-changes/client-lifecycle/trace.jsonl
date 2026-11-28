@@ -1,0 +1,242 @@
+{"event": "environment", "macos": "27.0.1", "build": "26A434", "arch": "arm64", "xray": "Xray 26.11.9 (Xray, Penetrates Everything.) Custom (go1.27.3 darwin/arm64)", "topology": "loopback", "cycles": 32}
+{"event": "check_started", "utc_ns": 1795894204062868000, "awake_ns": 46603214063666, "continuous_ns": 244544254717125, "request": "detached-complete"}
+{"event": "origin_received", "utc_ns": 1795894204070345000, "awake_ns": 46603221539208, "continuous_ns": 244544262191958, "request": "detached-complete"}
+{"event": "origin_replied", "utc_ns": 1795894204083731000, "awake_ns": 46603234924916, "continuous_ns": 244544275577625, "request": "detached-complete", "status": 204}
+{"event": "origin_received", "utc_ns": 1795894204097504000, "awake_ns": 46603248697416, "continuous_ns": 244544289350166, "request": "reachable"}
+{"event": "origin_replied", "utc_ns": 1795894204097598000, "awake_ns": 46603248791875, "continuous_ns": 244544289444500, "request": "reachable", "status": 204}
+{"event": "detached-check", "action": "complete", "client_exit": -9, "concurrent_check": "conflict", "recorded_result": "reachable", "fresh_check": "reachable", "drained": true}
+{"event": "check_started", "utc_ns": 1795894204269399000, "awake_ns": 46603420592125, "continuous_ns": 244544461244833, "request": "detached-down"}
+{"event": "origin_received", "utc_ns": 1795894204276220000, "awake_ns": 46603427412791, "continuous_ns": 244544468065458, "request": "detached-down"}
+{"event": "origin_replied", "utc_ns": 1795894204329668000, "awake_ns": 46603480861375, "continuous_ns": 244544521514041, "request": "detached-down", "status": 204}
+{"event": "detached-check", "action": "down", "client_exit": -9, "concurrent_check": "conflict", "recorded_result": null, "fresh_check": null, "drained": true}
+{"event": "check_started", "utc_ns": 1795894204452436000, "awake_ns": 46603603628041, "continuous_ns": 244544644280833, "request": "detached-switch"}
+{"event": "origin_received", "utc_ns": 1795894204459332000, "awake_ns": 46603610523708, "continuous_ns": 244544651176333, "request": "detached-switch"}
+{"event": "origin_replied", "utc_ns": 1795894204565641000, "awake_ns": 46603716833250, "continuous_ns": 244544757486083, "request": "detached-switch", "status": 204}
+{"event": "origin_received", "utc_ns": 1795894204576377000, "awake_ns": 46603727569083, "continuous_ns": 244544768221916, "request": "reachable"}
+{"event": "origin_replied", "utc_ns": 1795894204576459000, "awake_ns": 46603727650500, "continuous_ns": 244544768303208, "request": "reachable", "status": 204}
+{"event": "detached-check", "action": "switch", "client_exit": -9, "concurrent_check": "conflict", "recorded_result": null, "fresh_check": "reachable", "drained": true}
+{"event": "origin_received", "utc_ns": 1795894204850158000, "awake_ns": 46604001349041, "continuous_ns": 244545042001833, "request": "reachable"}
+{"event": "origin_replied", "utc_ns": 1795894204850252000, "awake_ns": 46604001442666, "continuous_ns": 244545042095291, "request": "reachable", "status": 204}
+{"event": "origin_received", "utc_ns": 1795894206952071000, "awake_ns": 46606103253916, "continuous_ns": 244547143906708, "request": "reachable"}
+{"event": "origin_replied", "utc_ns": 1795894206952157000, "awake_ns": 46606103340125, "continuous_ns": 244547143992791, "request": "reachable", "status": 204}
+{"event": "origin_received", "utc_ns": 1795894207130243000, "awake_ns": 46606281425625, "continuous_ns": 244547322078333, "request": "reachable"}
+{"event": "origin_replied", "utc_ns": 1795894207130329000, "awake_ns": 46606281511666, "continuous_ns": 244547322164333, "request": "reachable", "status": 204}
+{"event": "cycle", "trial": 1, "duration_ms": {"up": 89.757, "loss_to_failed_check": 2021.224, "restore_to_reachable": 42.5, "switch": 83.453, "down": 5.659}, "loss_result": "connection", "old_engine_fds": 7, "replacement_engine_fds": 7, "active_daemon_fds": 11, "idle_daemon_fds": 11, "active_snapshots": 1, "final_snapshots": 0, "peer_port_rebound": true, "old_engine_reaped": true, "replacement_engine_reaped": true}
+{"event": "origin_received", "utc_ns": 1795894207375139000, "awake_ns": 46606526320541, "continuous_ns": 244547566973291, "request": "reachable"}
+{"event": "origin_replied", "utc_ns": 1795894207375234000, "awake_ns": 46606526415833, "continuous_ns": 244547567068458, "request": "reachable", "status": 204}
+{"event": "origin_received", "utc_ns": 1795894209514898000, "awake_ns": 46608666073458, "continuous_ns": 244549706726125, "request": "reachable"}
+{"event": "origin_replied", "utc_ns": 1795894209514980000, "awake_ns": 46608666155375, "continuous_ns": 244549706808000, "request": "reachable", "status": 204}
+{"event": "origin_received", "utc_ns": 1795894209694409000, "awake_ns": 46608845583791, "continuous_ns": 244549886236541, "request": "reachable"}
+{"event": "origin_replied", "utc_ns": 1795894209694498000, "awake_ns": 46608845672916, "continuous_ns": 244549886325541, "request": "reachable", "status": 204}
+{"event": "cycle", "trial": 2, "duration_ms": {"up": 89.287, "loss_to_failed_check": 2021.38, "restore_to_reachable": 45.157, "switch": 84.409, "down": 5.609}, "loss_result": "connection", "old_engine_fds": 7, "replacement_engine_fds": 7, "active_daemon_fds": 11, "idle_daemon_fds": 11, "active_snapshots": 1, "final_snapshots": 0, "peer_port_rebound": true, "old_engine_reaped": true, "replacement_engine_reaped": true}
+{"event": "origin_received", "utc_ns": 1795894209936379000, "awake_ns": 46609087552958, "continuous_ns": 244550128205750, "request": "reachable"}
+{"event": "origin_replied", "utc_ns": 1795894209936457000, "awake_ns": 46609087631291, "continuous_ns": 244550128283916, "request": "reachable", "status": 204}
+{"event": "origin_received", "utc_ns": 1795894212059496000, "awake_ns": 46611210664708, "continuous_ns": 244552251317416, "request": "reachable"}
+{"event": "origin_replied", "utc_ns": 1795894212059577000, "awake_ns": 46611210744958, "continuous_ns": 244552251397625, "request": "reachable", "status": 204}
+{"event": "origin_received", "utc_ns": 1795894212239040000, "awake_ns": 46611390208166, "continuous_ns": 244552430860958, "request": "reachable"}
+{"event": "origin_replied", "utc_ns": 1795894212239135000, "awake_ns": 46611390302500, "continuous_ns": 244552430955166, "request": "reachable", "status": 204}
+{"event": "cycle", "trial": 3, "duration_ms": {"up": 86.664, "loss_to_failed_check": 2021.81, "restore_to_reachable": 41.092, "switch": 83.674, "down": 5.637}, "loss_result": "connection", "old_engine_fds": 7, "replacement_engine_fds": 7, "active_daemon_fds": 11, "idle_daemon_fds": 11, "active_snapshots": 1, "final_snapshots": 0, "peer_port_rebound": true, "old_engine_reaped": true, "replacement_engine_reaped": true}
+{"event": "origin_received", "utc_ns": 1795894212481441000, "awake_ns": 46611632609041, "continuous_ns": 244552673261833, "request": "reachable"}
+{"event": "origin_replied", "utc_ns": 1795894212481519000, "awake_ns": 46611632685833, "continuous_ns": 244552673338500, "request": "reachable", "status": 204}
+{"event": "origin_received", "utc_ns": 1795894214620436000, "awake_ns": 46613771599000, "continuous_ns": 244554812252250, "request": "reachable"}
+{"event": "origin_replied", "utc_ns": 1795894214620530000, "awake_ns": 46613771692375, "continuous_ns": 244554812345000, "request": "reachable", "status": 204}
+{"event": "origin_received", "utc_ns": 1795894214801625000, "awake_ns": 46613952787541, "continuous_ns": 244554993440375, "request": "reachable"}
+{"event": "origin_replied", "utc_ns": 1795894214801711000, "awake_ns": 46613952872791, "continuous_ns": 244554993525458, "request": "reachable", "status": 204}
+{"event": "cycle", "trial": 4, "duration_ms": {"up": 86.569, "loss_to_failed_check": 2020.126, "restore_to_reachable": 44.75, "switch": 85.328, "down": 5.174}, "loss_result": "connection", "old_engine_fds": 7, "replacement_engine_fds": 7, "active_daemon_fds": 11, "idle_daemon_fds": 11, "active_snapshots": 1, "final_snapshots": 0, "peer_port_rebound": true, "old_engine_reaped": true, "replacement_engine_reaped": true}
+{"event": "origin_received", "utc_ns": 1795894215050055000, "awake_ns": 46614201216791, "continuous_ns": 244555241869500, "request": "reachable"}
+{"event": "origin_replied", "utc_ns": 1795894215050145000, "awake_ns": 46614201306583, "continuous_ns": 244555241959250, "request": "reachable", "status": 204}
+{"event": "origin_received", "utc_ns": 1795894217193463000, "awake_ns": 46616344620833, "continuous_ns": 244557385273666, "request": "reachable"}
+{"event": "origin_replied", "utc_ns": 1795894217193546000, "awake_ns": 46616344703458, "continuous_ns": 244557385356083, "request": "reachable", "status": 204}
+{"event": "origin_received", "utc_ns": 1795894217374507000, "awake_ns": 46616525664625, "continuous_ns": 244557566317416, "request": "reachable"}
+{"event": "origin_replied", "utc_ns": 1795894217374578000, "awake_ns": 46616525735250, "continuous_ns": 244557566387875, "request": "reachable", "status": 204}
+{"event": "cycle", "trial": 5, "duration_ms": {"up": 89.108, "loss_to_failed_check": 2021.773, "restore_to_reachable": 45.215, "switch": 85.66, "down": 5.145}, "loss_result": "connection", "old_engine_fds": 7, "replacement_engine_fds": 7, "active_daemon_fds": 11, "idle_daemon_fds": 11, "active_snapshots": 1, "final_snapshots": 0, "peer_port_rebound": true, "old_engine_reaped": true, "replacement_engine_reaped": true}
+{"event": "origin_received", "utc_ns": 1795894217620830000, "awake_ns": 46616771987166, "continuous_ns": 244557812639958, "request": "reachable"}
+{"event": "origin_replied", "utc_ns": 1795894217620910000, "awake_ns": 46616772066208, "continuous_ns": 244557812718875, "request": "reachable", "status": 204}
+{"event": "origin_received", "utc_ns": 1795894219752117000, "awake_ns": 46618903270375, "continuous_ns": 244559943923208, "request": "reachable"}
+{"event": "origin_replied", "utc_ns": 1795894219752198000, "awake_ns": 46618903351583, "continuous_ns": 244559944004250, "request": "reachable", "status": 204}
+{"event": "origin_received", "utc_ns": 1795894219932001000, "awake_ns": 46619083154541, "continuous_ns": 244560123807250, "request": "reachable"}
+{"event": "origin_replied", "utc_ns": 1795894219932077000, "awake_ns": 46619083230083, "continuous_ns": 244560123882708, "request": "reachable", "status": 204}
+{"event": "cycle", "trial": 6, "duration_ms": {"up": 87.17, "loss_to_failed_check": 2022.533, "restore_to_reachable": 44.545, "switch": 82.681, "down": 4.568}, "loss_result": "connection", "old_engine_fds": 7, "replacement_engine_fds": 7, "active_daemon_fds": 11, "idle_daemon_fds": 11, "active_snapshots": 1, "final_snapshots": 0, "peer_port_rebound": true, "old_engine_reaped": true, "replacement_engine_reaped": true}
+{"event": "origin_received", "utc_ns": 1795894220176010000, "awake_ns": 46619327162375, "continuous_ns": 244560367815208, "request": "reachable"}
+{"event": "origin_replied", "utc_ns": 1795894220176096000, "awake_ns": 46619327248125, "continuous_ns": 244560367900791, "request": "reachable", "status": 204}
+{"event": "origin_received", "utc_ns": 1795894222292617000, "awake_ns": 46621443766916, "continuous_ns": 244562484419708, "request": "reachable"}
+{"event": "origin_replied", "utc_ns": 1795894222292706000, "awake_ns": 46621443855208, "continuous_ns": 244562484507875, "request": "reachable", "status": 204}
+{"event": "origin_received", "utc_ns": 1795894222469463000, "awake_ns": 46621620612500, "continuous_ns": 244562661265250, "request": "reachable"}
+{"event": "origin_replied", "utc_ns": 1795894222469536000, "awake_ns": 46621620685000, "continuous_ns": 244562661337666, "request": "reachable", "status": 204}
+{"event": "cycle", "trial": 7, "duration_ms": {"up": 87.49, "loss_to_failed_check": 2019.982, "restore_to_reachable": 44.828, "switch": 82.898, "down": 4.567}, "loss_result": "connection", "old_engine_fds": 7, "replacement_engine_fds": 7, "active_daemon_fds": 11, "idle_daemon_fds": 11, "active_snapshots": 1, "final_snapshots": 0, "peer_port_rebound": true, "old_engine_reaped": true, "replacement_engine_reaped": true}
+{"event": "origin_received", "utc_ns": 1795894222716038000, "awake_ns": 46621867187125, "continuous_ns": 244562907839916, "request": "reachable"}
+{"event": "origin_replied", "utc_ns": 1795894222716124000, "awake_ns": 46621867272916, "continuous_ns": 244562907925541, "request": "reachable", "status": 204}
+{"event": "origin_received", "utc_ns": 1795894224859667000, "awake_ns": 46624010813625, "continuous_ns": 244565051466375, "request": "reachable"}
+{"event": "origin_replied", "utc_ns": 1795894224859752000, "awake_ns": 46624010897875, "continuous_ns": 244565051550500, "request": "reachable", "status": 204}
+{"event": "origin_received", "utc_ns": 1795894225040798000, "awake_ns": 46624191944333, "continuous_ns": 244565232597041, "request": "reachable"}
+{"event": "origin_replied", "utc_ns": 1795894225040881000, "awake_ns": 46624192026458, "continuous_ns": 244565232679125, "request": "reachable", "status": 204}
+{"event": "cycle", "trial": 8, "duration_ms": {"up": 87.33, "loss_to_failed_check": 2022.781, "restore_to_reachable": 45.643, "switch": 86.365, "down": 5.083}, "loss_result": "connection", "old_engine_fds": 7, "replacement_engine_fds": 7, "active_daemon_fds": 11, "idle_daemon_fds": 11, "active_snapshots": 1, "final_snapshots": 0, "peer_port_rebound": true, "old_engine_reaped": true, "replacement_engine_reaped": true}
+{"event": "origin_received", "utc_ns": 1795894225283961000, "awake_ns": 46624435107166, "continuous_ns": 244565475759875, "request": "reachable"}
+{"event": "origin_replied", "utc_ns": 1795894225284041000, "awake_ns": 46624435186291, "continuous_ns": 244565475838958, "request": "reachable", "status": 204}
+{"event": "origin_received", "utc_ns": 1795894227392160000, "awake_ns": 46626543303791, "continuous_ns": 244567583956458, "request": "reachable"}
+{"event": "origin_replied", "utc_ns": 1795894227392253000, "awake_ns": 46626543396708, "continuous_ns": 244567584049375, "request": "reachable", "status": 204}
+{"event": "origin_received", "utc_ns": 1795894227572094000, "awake_ns": 46626723237791, "continuous_ns": 244567763890583, "request": "reachable"}
+{"event": "origin_replied", "utc_ns": 1795894227572185000, "awake_ns": 46626723328166, "continuous_ns": 244567763980791, "request": "reachable", "status": 204}
+{"event": "cycle", "trial": 9, "duration_ms": {"up": 86.46, "loss_to_failed_check": 2019.731, "restore_to_reachable": 44.994, "switch": 86.079, "down": 5.097}, "loss_result": "connection", "old_engine_fds": 7, "replacement_engine_fds": 7, "active_daemon_fds": 11, "idle_daemon_fds": 11, "active_snapshots": 1, "final_snapshots": 0, "peer_port_rebound": true, "old_engine_reaped": true, "replacement_engine_reaped": true}
+{"event": "origin_received", "utc_ns": 1795894227818192000, "awake_ns": 46626969335583, "continuous_ns": 244568009988416, "request": "reachable"}
+{"event": "origin_replied", "utc_ns": 1795894227818279000, "awake_ns": 46626969422041, "continuous_ns": 244568010074708, "request": "reachable", "status": 204}
+{"event": "origin_received", "utc_ns": 1795894229919008000, "awake_ns": 46629070149666, "continuous_ns": 244570110802416, "request": "reachable"}
+{"event": "origin_replied", "utc_ns": 1795894229919103000, "awake_ns": 46629070243958, "continuous_ns": 244570110896583, "request": "reachable", "status": 204}
+{"event": "origin_received", "utc_ns": 1795894230101567000, "awake_ns": 46629252708083, "continuous_ns": 244570293360875, "request": "reachable"}
+{"event": "origin_replied", "utc_ns": 1795894230101646000, "awake_ns": 46629252786291, "continuous_ns": 244570293438958, "request": "reachable", "status": 204}
+{"event": "cycle", "trial": 10, "duration_ms": {"up": 88.02, "loss_to_failed_check": 2019.868, "restore_to_reachable": 43.097, "switch": 86.534, "down": 5.193}, "loss_result": "connection", "old_engine_fds": 7, "replacement_engine_fds": 7, "active_daemon_fds": 11, "idle_daemon_fds": 11, "active_snapshots": 1, "final_snapshots": 0, "peer_port_rebound": true, "old_engine_reaped": true, "replacement_engine_reaped": true}
+{"event": "origin_received", "utc_ns": 1795894230344292000, "awake_ns": 46629495432500, "continuous_ns": 244570536085291, "request": "reachable"}
+{"event": "origin_replied", "utc_ns": 1795894230344375000, "awake_ns": 46629495515666, "continuous_ns": 244570536168291, "request": "reachable", "status": 204}
+{"event": "origin_received", "utc_ns": 1795894232485623000, "awake_ns": 46631636762166, "continuous_ns": 244572677415000, "request": "reachable"}
+{"event": "origin_replied", "utc_ns": 1795894232485708000, "awake_ns": 46631636846625, "continuous_ns": 244572677499291, "request": "reachable", "status": 204}
+{"event": "origin_received", "utc_ns": 1795894232665135000, "awake_ns": 46631816273958, "continuous_ns": 244572856926666, "request": "reachable"}
+{"event": "origin_replied", "utc_ns": 1795894232665222000, "awake_ns": 46631816360333, "continuous_ns": 244572857012958, "request": "reachable", "status": 204}
+{"event": "cycle", "trial": 11, "duration_ms": {"up": 87.62, "loss_to_failed_check": 2020.566, "restore_to_reachable": 42.89, "switch": 84.946, "down": 5.392}, "loss_result": "connection", "old_engine_fds": 7, "replacement_engine_fds": 7, "active_daemon_fds": 11, "idle_daemon_fds": 11, "active_snapshots": 1, "final_snapshots": 0, "peer_port_rebound": true, "old_engine_reaped": true, "replacement_engine_reaped": true}
+{"event": "origin_received", "utc_ns": 1795894232914823000, "awake_ns": 46632065961791, "continuous_ns": 244573106614541, "request": "reachable"}
+{"event": "origin_replied", "utc_ns": 1795894232914900000, "awake_ns": 46632066038833, "continuous_ns": 244573106691500, "request": "reachable", "status": 204}
+{"event": "origin_received", "utc_ns": 1795894235012259000, "awake_ns": 46634163396375, "continuous_ns": 244575204049166, "request": "reachable"}
+{"event": "origin_replied", "utc_ns": 1795894235012339000, "awake_ns": 46634163475416, "continuous_ns": 244575204128041, "request": "reachable", "status": 204}
+{"event": "origin_received", "utc_ns": 1795894235195223000, "awake_ns": 46634346360458, "continuous_ns": 244575387013166, "request": "reachable"}
+{"event": "origin_replied", "utc_ns": 1795894235195306000, "awake_ns": 46634346442458, "continuous_ns": 244575387095083, "request": "reachable", "status": 204}
+{"event": "cycle", "trial": 12, "duration_ms": {"up": 89.639, "loss_to_failed_check": 2019.017, "restore_to_reachable": 39.969, "switch": 84.528, "down": 5.451}, "loss_result": "connection", "old_engine_fds": 7, "replacement_engine_fds": 7, "active_daemon_fds": 11, "idle_daemon_fds": 11, "active_snapshots": 1, "final_snapshots": 0, "peer_port_rebound": true, "old_engine_reaped": true, "replacement_engine_reaped": true}
+{"event": "origin_received", "utc_ns": 1795894235438768000, "awake_ns": 46634589905291, "continuous_ns": 244575630558041, "request": "reachable"}
+{"event": "origin_replied", "utc_ns": 1795894235438849000, "awake_ns": 46634589985166, "continuous_ns": 244575630637791, "request": "reachable", "status": 204}
+{"event": "origin_received", "utc_ns": 1795894237563853000, "awake_ns": 46636714988416, "continuous_ns": 244577755641250, "request": "reachable"}
+{"event": "origin_replied", "utc_ns": 1795894237563935000, "awake_ns": 46636715069750, "continuous_ns": 244577755722416, "request": "reachable", "status": 204}
+{"event": "origin_received", "utc_ns": 1795894237746821000, "awake_ns": 46636897956416, "continuous_ns": 244577938609125, "request": "reachable"}
+{"event": "origin_replied", "utc_ns": 1795894237746923000, "awake_ns": 46636898058208, "continuous_ns": 244577938710875, "request": "reachable", "status": 204}
+{"event": "cycle", "trial": 13, "duration_ms": {"up": 88.096, "loss_to_failed_check": 2020.481, "restore_to_reachable": 44.958, "switch": 85.496, "down": 5.901}, "loss_result": "connection", "old_engine_fds": 7, "replacement_engine_fds": 7, "active_daemon_fds": 11, "idle_daemon_fds": 11, "active_snapshots": 1, "final_snapshots": 0, "peer_port_rebound": true, "old_engine_reaped": true, "replacement_engine_reaped": true}
+{"event": "origin_received", "utc_ns": 1795894237995379000, "awake_ns": 46637146514500, "continuous_ns": 244578187167291, "request": "reachable"}
+{"event": "origin_replied", "utc_ns": 1795894237995458000, "awake_ns": 46637146593250, "continuous_ns": 244578187245916, "request": "reachable", "status": 204}
+{"event": "origin_received", "utc_ns": 1795894240107538000, "awake_ns": 46639258672333, "continuous_ns": 244580299325125, "request": "reachable"}
+{"event": "origin_replied", "utc_ns": 1795894240107632000, "awake_ns": 46639258765500, "continuous_ns": 244580299418166, "request": "reachable", "status": 204}
+{"event": "origin_received", "utc_ns": 1795894240286177000, "awake_ns": 46639437310541, "continuous_ns": 244580477963333, "request": "reachable"}
+{"event": "origin_replied", "utc_ns": 1795894240286262000, "awake_ns": 46639437395250, "continuous_ns": 244580478047875, "request": "reachable", "status": 204}
+{"event": "cycle", "trial": 14, "duration_ms": {"up": 86.795, "loss_to_failed_check": 2021.576, "restore_to_reachable": 40.206, "switch": 82.84, "down": 5.015}, "loss_result": "connection", "old_engine_fds": 7, "replacement_engine_fds": 7, "active_daemon_fds": 11, "idle_daemon_fds": 11, "active_snapshots": 1, "final_snapshots": 0, "peer_port_rebound": true, "old_engine_reaped": true, "replacement_engine_reaped": true}
+{"event": "origin_received", "utc_ns": 1795894240532694000, "awake_ns": 46639683828208, "continuous_ns": 244580724481000, "request": "reachable"}
+{"event": "origin_replied", "utc_ns": 1795894240532778000, "awake_ns": 46639683911333, "continuous_ns": 244580724563958, "request": "reachable", "status": 204}
+{"event": "origin_received", "utc_ns": 1795894242649365000, "awake_ns": 46641800497833, "continuous_ns": 244582841150541, "request": "reachable"}
+{"event": "origin_replied", "utc_ns": 1795894242649450000, "awake_ns": 46641800582291, "continuous_ns": 244582841234958, "request": "reachable", "status": 204}
+{"event": "origin_received", "utc_ns": 1795894242829702000, "awake_ns": 46641980834708, "continuous_ns": 244583021487500, "request": "reachable"}
+{"event": "origin_replied", "utc_ns": 1795894242829775000, "awake_ns": 46641980907833, "continuous_ns": 244583021560458, "request": "reachable", "status": 204}
+{"event": "cycle", "trial": 15, "duration_ms": {"up": 87.283, "loss_to_failed_check": 2020.233, "restore_to_reachable": 43.552, "switch": 84.564, "down": 4.817}, "loss_result": "connection", "old_engine_fds": 7, "replacement_engine_fds": 7, "active_daemon_fds": 11, "idle_daemon_fds": 11, "active_snapshots": 1, "final_snapshots": 0, "peer_port_rebound": true, "old_engine_reaped": true, "replacement_engine_reaped": true}
+{"event": "origin_received", "utc_ns": 1795894243076567000, "awake_ns": 46642227699375, "continuous_ns": 244583268352083, "request": "reachable"}
+{"event": "origin_replied", "utc_ns": 1795894243076647000, "awake_ns": 46642227779041, "continuous_ns": 244583268431666, "request": "reachable", "status": 204}
+{"event": "origin_received", "utc_ns": 1795894245202643000, "awake_ns": 46644353774208, "continuous_ns": 244585394427041, "request": "reachable"}
+{"event": "origin_replied", "utc_ns": 1795894245202735000, "awake_ns": 46644353865666, "continuous_ns": 244585394518333, "request": "reachable", "status": 204}
+{"event": "origin_received", "utc_ns": 1795894245383234000, "awake_ns": 46644534365833, "continuous_ns": 244585575018625, "request": "reachable"}
+{"event": "origin_replied", "utc_ns": 1795894245383315000, "awake_ns": 46644534445791, "continuous_ns": 244585575098458, "request": "reachable", "status": 204}
+{"event": "cycle", "trial": 16, "duration_ms": {"up": 87.692, "loss_to_failed_check": 2020.028, "restore_to_reachable": 44.397, "switch": 84.207, "down": 4.585}, "loss_result": "connection", "old_engine_fds": 7, "replacement_engine_fds": 7, "active_daemon_fds": 11, "idle_daemon_fds": 11, "active_snapshots": 1, "final_snapshots": 0, "peer_port_rebound": true, "old_engine_reaped": true, "replacement_engine_reaped": true}
+{"event": "origin_received", "utc_ns": 1795894245628966000, "awake_ns": 46644780097625, "continuous_ns": 244585820750291, "request": "reachable"}
+{"event": "origin_replied", "utc_ns": 1795894245629038000, "awake_ns": 46644780169125, "continuous_ns": 244585820821750, "request": "reachable", "status": 204}
+{"event": "origin_received", "utc_ns": 1795894247764413000, "awake_ns": 46646915543000, "continuous_ns": 244587956195916, "request": "reachable"}
+{"event": "origin_replied", "utc_ns": 1795894247764511000, "awake_ns": 46646915641000, "continuous_ns": 244587956293625, "request": "reachable", "status": 204}
+{"event": "origin_received", "utc_ns": 1795894247946259000, "awake_ns": 46647097389500, "continuous_ns": 244588138042333, "request": "reachable"}
+{"event": "origin_replied", "utc_ns": 1795894247946336000, "awake_ns": 46647097466208, "continuous_ns": 244588138118833, "request": "reachable", "status": 204}
+{"event": "cycle", "trial": 17, "duration_ms": {"up": 87.862, "loss_to_failed_check": 2021.442, "restore_to_reachable": 45.376, "switch": 86.031, "down": 4.502}, "loss_result": "connection", "old_engine_fds": 7, "replacement_engine_fds": 7, "active_daemon_fds": 11, "idle_daemon_fds": 11, "active_snapshots": 1, "final_snapshots": 0, "peer_port_rebound": true, "old_engine_reaped": true, "replacement_engine_reaped": true}
+{"event": "origin_received", "utc_ns": 1795894248189291000, "awake_ns": 46647340421375, "continuous_ns": 244588381074125, "request": "reachable"}
+{"event": "origin_replied", "utc_ns": 1795894248189363000, "awake_ns": 46647340492916, "continuous_ns": 244588381145500, "request": "reachable", "status": 204}
+{"event": "origin_received", "utc_ns": 1795894250331068000, "awake_ns": 46649482197250, "continuous_ns": 244590522850041, "request": "reachable"}
+{"event": "origin_replied", "utc_ns": 1795894250331162000, "awake_ns": 46649482291291, "continuous_ns": 244590522943958, "request": "reachable", "status": 204}
+{"event": "origin_received", "utc_ns": 1795894250510303000, "awake_ns": 46649661432708, "continuous_ns": 244590702085416, "request": "reachable"}
+{"event": "origin_replied", "utc_ns": 1795894250510385000, "awake_ns": 46649661514166, "continuous_ns": 244590702166833, "request": "reachable", "status": 204}
+{"event": "cycle", "trial": 18, "duration_ms": {"up": 87.86, "loss_to_failed_check": 2021.847, "restore_to_reachable": 45.857, "switch": 83.532, "down": 4.7}, "loss_result": "connection", "old_engine_fds": 7, "replacement_engine_fds": 7, "active_daemon_fds": 11, "idle_daemon_fds": 11, "active_snapshots": 1, "final_snapshots": 0, "peer_port_rebound": true, "old_engine_reaped": true, "replacement_engine_reaped": true}
+{"event": "origin_received", "utc_ns": 1795894250751191000, "awake_ns": 46649902320583, "continuous_ns": 244590942973375, "request": "reachable"}
+{"event": "origin_replied", "utc_ns": 1795894250751271000, "awake_ns": 46649902399833, "continuous_ns": 244590943052500, "request": "reachable", "status": 204}
+{"event": "origin_received", "utc_ns": 1795894252881541000, "awake_ns": 46652032669750, "continuous_ns": 244593073322666, "request": "reachable"}
+{"event": "origin_replied", "utc_ns": 1795894252881633000, "awake_ns": 46652032761458, "continuous_ns": 244593073414125, "request": "reachable", "status": 204}
+{"event": "origin_received", "utc_ns": 1795894253061333000, "awake_ns": 46652212461458, "continuous_ns": 244593253114250, "request": "reachable"}
+{"event": "origin_replied", "utc_ns": 1795894253061412000, "awake_ns": 46652212539958, "continuous_ns": 244593253192583, "request": "reachable", "status": 204}
+{"event": "cycle", "trial": 19, "duration_ms": {"up": 86.642, "loss_to_failed_check": 2021.57, "restore_to_reachable": 45.64, "switch": 84.043, "down": 5.338}, "loss_result": "connection", "old_engine_fds": 7, "replacement_engine_fds": 7, "active_daemon_fds": 11, "idle_daemon_fds": 11, "active_snapshots": 1, "final_snapshots": 0, "peer_port_rebound": true, "old_engine_reaped": true, "replacement_engine_reaped": true}
+{"event": "origin_received", "utc_ns": 1795894253304465000, "awake_ns": 46652455594125, "continuous_ns": 244593496246833, "request": "reachable"}
+{"event": "origin_replied", "utc_ns": 1795894253304539000, "awake_ns": 46652455667208, "continuous_ns": 244593496319875, "request": "reachable", "status": 204}
+{"event": "origin_received", "utc_ns": 1795894255444987000, "awake_ns": 46654596114666, "continuous_ns": 244595636767416, "request": "reachable"}
+{"event": "origin_replied", "utc_ns": 1795894255445081000, "awake_ns": 46654596207750, "continuous_ns": 244595636860375, "request": "reachable", "status": 204}
+{"event": "origin_received", "utc_ns": 1795894255626120000, "awake_ns": 46654777247166, "continuous_ns": 244595817899958, "request": "reachable"}
+{"event": "origin_replied", "utc_ns": 1795894255626198000, "awake_ns": 46654777325291, "continuous_ns": 244595817977958, "request": "reachable", "status": 204}
+{"event": "cycle", "trial": 20, "duration_ms": {"up": 86.903, "loss_to_failed_check": 2021.95, "restore_to_reachable": 46.075, "switch": 85.954, "down": 4.914}, "loss_result": "connection", "old_engine_fds": 7, "replacement_engine_fds": 7, "active_daemon_fds": 11, "idle_daemon_fds": 11, "active_snapshots": 1, "final_snapshots": 0, "peer_port_rebound": true, "old_engine_reaped": true, "replacement_engine_reaped": true}
+{"event": "origin_received", "utc_ns": 1795894255871328000, "awake_ns": 46655022454833, "continuous_ns": 244596063107625, "request": "reachable"}
+{"event": "origin_replied", "utc_ns": 1795894255871407000, "awake_ns": 46655022534458, "continuous_ns": 244596063187083, "request": "reachable", "status": 204}
+{"event": "origin_received", "utc_ns": 1795894257990719000, "awake_ns": 46657141846041, "continuous_ns": 244598182498750, "request": "reachable"}
+{"event": "origin_replied", "utc_ns": 1795894257990804000, "awake_ns": 46657141930125, "continuous_ns": 244598182582750, "request": "reachable", "status": 204}
+{"event": "origin_received", "utc_ns": 1795894258169091000, "awake_ns": 46657320217708, "continuous_ns": 244598360870500, "request": "reachable"}
+{"event": "origin_replied", "utc_ns": 1795894258169164000, "awake_ns": 46657320290416, "continuous_ns": 244598360943041, "request": "reachable", "status": 204}
+{"event": "cycle", "trial": 21, "duration_ms": {"up": 87.654, "loss_to_failed_check": 2021.003, "restore_to_reachable": 42.522, "switch": 83.043, "down": 4.468}, "loss_result": "connection", "old_engine_fds": 7, "replacement_engine_fds": 7, "active_daemon_fds": 11, "idle_daemon_fds": 11, "active_snapshots": 1, "final_snapshots": 0, "peer_port_rebound": true, "old_engine_reaped": true, "replacement_engine_reaped": true}
+{"event": "origin_received", "utc_ns": 1795894258414520000, "awake_ns": 46657565646208, "continuous_ns": 244598606298916, "request": "reachable"}
+{"event": "origin_replied", "utc_ns": 1795894258414608000, "awake_ns": 46657565734208, "continuous_ns": 244598606386875, "request": "reachable", "status": 204}
+{"event": "origin_received", "utc_ns": 1795894260554226000, "awake_ns": 46659705351541, "continuous_ns": 244600746004333, "request": "reachable"}
+{"event": "origin_replied", "utc_ns": 1795894260554323000, "awake_ns": 46659705448666, "continuous_ns": 244600746101291, "request": "reachable", "status": 204}
+{"event": "origin_received", "utc_ns": 1795894260729916000, "awake_ns": 46659881041625, "continuous_ns": 244600921694333, "request": "reachable"}
+{"event": "origin_replied", "utc_ns": 1795894260729999000, "awake_ns": 46659881124750, "continuous_ns": 244600921777416, "request": "reachable", "status": 204}
+{"event": "cycle", "trial": 22, "duration_ms": {"up": 87.835, "loss_to_failed_check": 2020.634, "restore_to_reachable": 43.635, "switch": 83.124, "down": 4.591}, "loss_result": "connection", "old_engine_fds": 7, "replacement_engine_fds": 7, "active_daemon_fds": 11, "idle_daemon_fds": 11, "active_snapshots": 1, "final_snapshots": 0, "peer_port_rebound": true, "old_engine_reaped": true, "replacement_engine_reaped": true}
+{"event": "origin_received", "utc_ns": 1795894260969669000, "awake_ns": 46660120795041, "continuous_ns": 244601161447833, "request": "reachable"}
+{"event": "origin_replied", "utc_ns": 1795894260969741000, "awake_ns": 46660120866833, "continuous_ns": 244601161519458, "request": "reachable", "status": 204}
+{"event": "origin_received", "utc_ns": 1795894263104338000, "awake_ns": 46662255463333, "continuous_ns": 244603296116166, "request": "reachable"}
+{"event": "origin_replied", "utc_ns": 1795894263104429000, "awake_ns": 46662255553458, "continuous_ns": 244603296206125, "request": "reachable", "status": 204}
+{"event": "origin_received", "utc_ns": 1795894263283384000, "awake_ns": 46662434508666, "continuous_ns": 244603475161458, "request": "reachable"}
+{"event": "origin_replied", "utc_ns": 1795894263283460000, "awake_ns": 46662434584416, "continuous_ns": 244603475237041, "request": "reachable", "status": 204}
+{"event": "cycle", "trial": 23, "duration_ms": {"up": 85.938, "loss_to_failed_check": 2020.859, "restore_to_reachable": 45.421, "switch": 82.866, "down": 4.577}, "loss_result": "connection", "old_engine_fds": 7, "replacement_engine_fds": 7, "active_daemon_fds": 11, "idle_daemon_fds": 11, "active_snapshots": 1, "final_snapshots": 0, "peer_port_rebound": true, "old_engine_reaped": true, "replacement_engine_reaped": true}
+{"event": "origin_received", "utc_ns": 1795894263530203000, "awake_ns": 46662681328333, "continuous_ns": 244603721981125, "request": "reachable"}
+{"event": "origin_replied", "utc_ns": 1795894263530281000, "awake_ns": 46662681406125, "continuous_ns": 244603722058750, "request": "reachable", "status": 204}
+{"event": "origin_received", "utc_ns": 1795894265654492000, "awake_ns": 46664805616333, "continuous_ns": 244605846269041, "request": "reachable"}
+{"event": "origin_replied", "utc_ns": 1795894265654579000, "awake_ns": 46664805703250, "continuous_ns": 244605846355916, "request": "reachable", "status": 204}
+{"event": "origin_received", "utc_ns": 1795894265836817000, "awake_ns": 46664987941458, "continuous_ns": 244606028594250, "request": "reachable"}
+{"event": "origin_replied", "utc_ns": 1795894265836890000, "awake_ns": 46664988014458, "continuous_ns": 244606028667083, "request": "reachable", "status": 204}
+{"event": "cycle", "trial": 24, "duration_ms": {"up": 88.255, "loss_to_failed_check": 2018.802, "restore_to_reachable": 45.221, "switch": 84.436, "down": 4.62}, "loss_result": "connection", "old_engine_fds": 7, "replacement_engine_fds": 7, "active_daemon_fds": 11, "idle_daemon_fds": 11, "active_snapshots": 1, "final_snapshots": 0, "peer_port_rebound": true, "old_engine_reaped": true, "replacement_engine_reaped": true}
+{"event": "origin_received", "utc_ns": 1795894266085005000, "awake_ns": 46665236129791, "continuous_ns": 244606276782583, "request": "reachable"}
+{"event": "origin_replied", "utc_ns": 1795894266085090000, "awake_ns": 46665236214291, "continuous_ns": 244606276866916, "request": "reachable", "status": 204}
+{"event": "origin_received", "utc_ns": 1795894268217945000, "awake_ns": 46667369068916, "continuous_ns": 244608409721750, "request": "reachable"}
+{"event": "origin_replied", "utc_ns": 1795894268218028000, "awake_ns": 46667369151416, "continuous_ns": 244608409804083, "request": "reachable", "status": 204}
+{"event": "origin_received", "utc_ns": 1795894268393957000, "awake_ns": 46667545081250, "continuous_ns": 244608585734041, "request": "reachable"}
+{"event": "origin_replied", "utc_ns": 1795894268394039000, "awake_ns": 46667545162208, "continuous_ns": 244608585814875, "request": "reachable", "status": 204}
+{"event": "cycle", "trial": 25, "duration_ms": {"up": 88.903, "loss_to_failed_check": 2018.974, "restore_to_reachable": 45.031, "switch": 83.208, "down": 5.465}, "loss_result": "connection", "old_engine_fds": 7, "replacement_engine_fds": 7, "active_daemon_fds": 11, "idle_daemon_fds": 11, "active_snapshots": 1, "final_snapshots": 0, "peer_port_rebound": true, "old_engine_reaped": true, "replacement_engine_reaped": true}
+{"event": "origin_received", "utc_ns": 1795894268641476000, "awake_ns": 46667792599291, "continuous_ns": 244608833252041, "request": "reachable"}
+{"event": "origin_replied", "utc_ns": 1795894268641552000, "awake_ns": 46667792674958, "continuous_ns": 244608833327583, "request": "reachable", "status": 204}
+{"event": "origin_received", "utc_ns": 1795894270779558000, "awake_ns": 46669930681208, "continuous_ns": 244610971334041, "request": "reachable"}
+{"event": "origin_replied", "utc_ns": 1795894270779668000, "awake_ns": 46669930791333, "continuous_ns": 244610971443958, "request": "reachable", "status": 204}
+{"event": "origin_received", "utc_ns": 1795894270960482000, "awake_ns": 46670111604791, "continuous_ns": 244611152257583, "request": "reachable"}
+{"event": "origin_replied", "utc_ns": 1795894270960556000, "awake_ns": 46670111678875, "continuous_ns": 244611152331500, "request": "reachable", "status": 204}
+{"event": "cycle", "trial": 26, "duration_ms": {"up": 89.658, "loss_to_failed_check": 2020.757, "restore_to_reachable": 45.458, "switch": 85.208, "down": 4.86}, "loss_result": "connection", "old_engine_fds": 7, "replacement_engine_fds": 7, "active_daemon_fds": 11, "idle_daemon_fds": 11, "active_snapshots": 1, "final_snapshots": 0, "peer_port_rebound": true, "old_engine_reaped": true, "replacement_engine_reaped": true}
+{"event": "origin_received", "utc_ns": 1795894271205096000, "awake_ns": 46670356218791, "continuous_ns": 244611396871583, "request": "reachable"}
+{"event": "origin_replied", "utc_ns": 1795894271205167000, "awake_ns": 46670356289708, "continuous_ns": 244611396942333, "request": "reachable", "status": 204}
+{"event": "origin_received", "utc_ns": 1795894273302493000, "awake_ns": 46672453615625, "continuous_ns": 244613494268333, "request": "reachable"}
+{"event": "origin_replied", "utc_ns": 1795894273302581000, "awake_ns": 46672453703500, "continuous_ns": 244613494356166, "request": "reachable", "status": 204}
+{"event": "origin_received", "utc_ns": 1795894273485889000, "awake_ns": 46672637011625, "continuous_ns": 244613677664375, "request": "reachable"}
+{"event": "origin_replied", "utc_ns": 1795894273485969000, "awake_ns": 46672637091333, "continuous_ns": 244613677743958, "request": "reachable", "status": 204}
+{"event": "cycle", "trial": 27, "duration_ms": {"up": 86.357, "loss_to_failed_check": 2019.696, "restore_to_reachable": 38.774, "switch": 85.191, "down": 4.65}, "loss_result": "connection", "old_engine_fds": 7, "replacement_engine_fds": 7, "active_daemon_fds": 11, "idle_daemon_fds": 11, "active_snapshots": 1, "final_snapshots": 0, "peer_port_rebound": true, "old_engine_reaped": true, "replacement_engine_reaped": true}
+{"event": "origin_received", "utc_ns": 1795894273731392000, "awake_ns": 46672882514208, "continuous_ns": 244613923167000, "request": "reachable"}
+{"event": "origin_replied", "utc_ns": 1795894273731473000, "awake_ns": 46672882595416, "continuous_ns": 244613923248041, "request": "reachable", "status": 204}
+{"event": "origin_received", "utc_ns": 1795894275866065000, "awake_ns": 46675017186875, "continuous_ns": 244616057839541, "request": "reachable"}
+{"event": "origin_replied", "utc_ns": 1795894275866154000, "awake_ns": 46675017276166, "continuous_ns": 244616057928791, "request": "reachable", "status": 204}
+{"event": "origin_received", "utc_ns": 1795894276046426000, "awake_ns": 46675197547708, "continuous_ns": 244616238200500, "request": "reachable"}
+{"event": "origin_replied", "utc_ns": 1795894276046521000, "awake_ns": 46675197642208, "continuous_ns": 244616238294875, "request": "reachable", "status": 204}
+{"event": "cycle", "trial": 28, "duration_ms": {"up": 89.493, "loss_to_failed_check": 2022.322, "restore_to_reachable": 45.218, "switch": 83.634, "down": 5.52}, "loss_result": "connection", "old_engine_fds": 7, "replacement_engine_fds": 7, "active_daemon_fds": 11, "idle_daemon_fds": 11, "active_snapshots": 1, "final_snapshots": 0, "peer_port_rebound": true, "old_engine_reaped": true, "replacement_engine_reaped": true}
+{"event": "origin_received", "utc_ns": 1795894276292015000, "awake_ns": 46675443137166, "continuous_ns": 244616483789958, "request": "reachable"}
+{"event": "origin_replied", "utc_ns": 1795894276292103000, "awake_ns": 46675443224458, "continuous_ns": 244616483877083, "request": "reachable", "status": 204}
+{"event": "origin_received", "utc_ns": 1795894278429997000, "awake_ns": 46677581118583, "continuous_ns": 244618621771375, "request": "reachable"}
+{"event": "origin_replied", "utc_ns": 1795894278430075000, "awake_ns": 46677581196333, "continuous_ns": 244618621849000, "request": "reachable", "status": 204}
+{"event": "origin_received", "utc_ns": 1795894278606568000, "awake_ns": 46677757689291, "continuous_ns": 244618798342083, "request": "reachable"}
+{"event": "origin_replied", "utc_ns": 1795894278606662000, "awake_ns": 46677757783375, "continuous_ns": 244618798436041, "request": "reachable", "status": 204}
+{"event": "cycle", "trial": 29, "duration_ms": {"up": 87.62, "loss_to_failed_check": 2020.404, "restore_to_reachable": 45.257, "switch": 81.637, "down": 4.818}, "loss_result": "connection", "old_engine_fds": 7, "replacement_engine_fds": 7, "active_daemon_fds": 11, "idle_daemon_fds": 11, "active_snapshots": 1, "final_snapshots": 0, "peer_port_rebound": true, "old_engine_reaped": true, "replacement_engine_reaped": true}
+{"event": "origin_received", "utc_ns": 1795894278853043000, "awake_ns": 46678004165833, "continuous_ns": 244619044819666, "request": "reachable"}
+{"event": "origin_replied", "utc_ns": 1795894278853163000, "awake_ns": 46678004284500, "continuous_ns": 244619044937166, "request": "reachable", "status": 204}
+{"event": "origin_received", "utc_ns": 1795894280983764000, "awake_ns": 46680134885250, "continuous_ns": 244621175537958, "request": "reachable"}
+{"event": "origin_replied", "utc_ns": 1795894280983863000, "awake_ns": 46680134983375, "continuous_ns": 244621175636041, "request": "reachable", "status": 204}
+{"event": "origin_received", "utc_ns": 1795894281162506000, "awake_ns": 46680313627041, "continuous_ns": 244621354279916, "request": "reachable"}
+{"event": "origin_replied", "utc_ns": 1795894281162597000, "awake_ns": 46680313718041, "continuous_ns": 244621354370708, "request": "reachable", "status": 204}
+{"event": "cycle", "trial": 30, "duration_ms": {"up": 89.138, "loss_to_failed_check": 2022.112, "restore_to_reachable": 42.587, "switch": 83.125, "down": 5.019}, "loss_result": "connection", "old_engine_fds": 7, "replacement_engine_fds": 7, "active_daemon_fds": 11, "idle_daemon_fds": 11, "active_snapshots": 1, "final_snapshots": 0, "peer_port_rebound": true, "old_engine_reaped": true, "replacement_engine_reaped": true}
+{"event": "origin_received", "utc_ns": 1795894281408563000, "awake_ns": 46680559683583, "continuous_ns": 244621600336250, "request": "reachable"}
+{"event": "origin_replied", "utc_ns": 1795894281408639000, "awake_ns": 46680559759791, "continuous_ns": 244621600412458, "request": "reachable", "status": 204}
+{"event": "origin_received", "utc_ns": 1795894283543887000, "awake_ns": 46682695007458, "continuous_ns": 244623735660125, "request": "reachable"}
+{"event": "origin_replied", "utc_ns": 1795894283543972000, "awake_ns": 46682695092000, "continuous_ns": 244623735744666, "request": "reachable", "status": 204}
+{"event": "origin_received", "utc_ns": 1795894283724281000, "awake_ns": 46682875401250, "continuous_ns": 244623916054041, "request": "reachable"}
+{"event": "origin_replied", "utc_ns": 1795894283724360000, "awake_ns": 46682875479958, "continuous_ns": 244623916132583, "request": "reachable", "status": 204}
+{"event": "cycle", "trial": 31, "duration_ms": {"up": 87.942, "loss_to_failed_check": 2021.438, "restore_to_reachable": 45.588, "switch": 83.862, "down": 4.947}, "loss_result": "connection", "old_engine_fds": 7, "replacement_engine_fds": 7, "active_daemon_fds": 11, "idle_daemon_fds": 11, "active_snapshots": 1, "final_snapshots": 0, "peer_port_rebound": true, "old_engine_reaped": true, "replacement_engine_reaped": true}
+{"event": "origin_received", "utc_ns": 1795894283970219000, "awake_ns": 46683121338833, "continuous_ns": 244624161991583, "request": "reachable"}
+{"event": "origin_replied", "utc_ns": 1795894283970302000, "awake_ns": 46683121421875, "continuous_ns": 244624162074541, "request": "reachable", "status": 204}
+{"event": "origin_received", "utc_ns": 1795894286108016000, "awake_ns": 46685259136125, "continuous_ns": 244626299789000, "request": "reachable"}
+{"event": "origin_replied", "utc_ns": 1795894286108139000, "awake_ns": 46685259258666, "continuous_ns": 244626299911333, "request": "reachable", "status": 204}
+{"event": "origin_received", "utc_ns": 1795894286289395000, "awake_ns": 46685440515083, "continuous_ns": 244626481167875, "request": "reachable"}
+{"event": "origin_replied", "utc_ns": 1795894286289477000, "awake_ns": 46685440596583, "continuous_ns": 244626481249250, "request": "reachable", "status": 204}
+{"event": "cycle", "trial": 32, "duration_ms": {"up": 86.384, "loss_to_failed_check": 2021.515, "restore_to_reachable": 46.264, "switch": 85.601, "down": 4.925}, "loss_result": "connection", "old_engine_fds": 7, "replacement_engine_fds": 7, "active_daemon_fds": 11, "idle_daemon_fds": 11, "active_snapshots": 1, "final_snapshots": 0, "peer_port_rebound": true, "old_engine_reaped": true, "replacement_engine_reaped": true}
+{"event": "summary", "timing_ms": {"up": {"min": 85.938, "median": 87.673, "p95": 89.658, "max": 89.757}, "loss_to_failed_check": {"min": 2018.802, "median": 2020.931, "p95": 2022.533, "max": 2022.781}, "restore_to_reachable": {"min": 38.774, "median": 44.976, "p95": 46.075, "max": 46.264}, "switch": {"min": 81.637, "median": 84.30799999999999, "p95": 86.365, "max": 86.534}, "down": {"min": 4.468, "median": 4.981, "p95": 5.659, "max": 5.901}}, "teardown": true}
