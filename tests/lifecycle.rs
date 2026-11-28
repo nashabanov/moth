@@ -93,3 +93,40 @@ fn failed_cleanup_retains_primary_cause_and_only_pending_resources() {
     m.observe(g, Event::Released(Resource::Worker));
     assert_eq!(m.status().phase, Phase::Failed);
 }
+
+#[test]
+fn diagnostic_failures_and_late_samples_cannot_change_session_readiness() {
+    use moth::observations::{Bytes, Check, CheckOutcome};
+    let mut model = Model::default();
+    let input = Input::new(Vec::new(), "/".into());
+    assert_eq!(model.up(input.clone()), Up::Start);
+    let old = model.status().generation;
+    model.observe(old, Event::Spawned);
+    model.observe(old, Event::Ready(Duration::ZERO));
+    let timed_out = Check {
+        observed_at_unix_ms: 7,
+        outcome: CheckOutcome::Timeout,
+        elapsed_ms: None,
+    };
+    model.observe(old, Event::Check(timed_out));
+    assert_eq!(model.status().phase, Phase::Connected);
+    model.down();
+    model.observe(old, Event::Released(Resource::Child));
+    model.observe(old, Event::Released(Resource::Worker));
+    model.up(input);
+    let current = model.status().generation;
+    model.observe(current, Event::Spawned);
+    model.observe(current, Event::Ready(Duration::ZERO));
+    model.observe(old, Event::Check(timed_out));
+    model.observe(
+        old,
+        Event::Sample(
+            8,
+            Some(Bytes {
+                received: 72,
+                sent: 82,
+            }),
+        ),
+    );
+    assert_eq!(model.status().observations, Default::default());
+}

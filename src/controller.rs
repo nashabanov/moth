@@ -11,6 +11,9 @@ enum Message {
     Observation(Generation, Event),
     Finished(Generation),
     Budget(Generation, Instant, Fault),
+    Client(Generation, Option<reqwest::Client>),
+    Check(url::Url, Reply),
+    Checked(Generation, crate::observations::Check),
     HostGone,
 }
 
@@ -21,6 +24,9 @@ pub(crate) struct Effects {
 }
 
 impl Effects {
+    pub(crate) fn client(&self, client: Option<reqwest::Client>) {
+        let _ = self.events.send(Message::Client(self.generation, client));
+    }
     pub(crate) fn budget(&self, duration: Duration, cause: Fault) {
         let _ = self.events.send(Message::Budget(
             self.generation,
@@ -51,6 +57,11 @@ impl Controller {
     pub fn start(&self, input: Input) -> oneshot::Receiver<ResultSnapshot> {
         let (reply, rx) = oneshot::channel();
         let _ = self.commands.send(Message::Up(input, reply));
+        rx
+    }
+    pub fn check(&self, origin: url::Url) -> oneshot::Receiver<ResultSnapshot> {
+        let (reply, rx) = oneshot::channel();
+        let _ = self.commands.send(Message::Check(origin, reply));
         rx
     }
     pub fn stop(&self) -> oneshot::Receiver<ResultSnapshot> {
@@ -84,6 +95,9 @@ impl Controller {
             let mut cancel: Option<watch::Sender<u64>> = None;
             let mut deadline = None;
             let mut timeout_cause = Fault::Cleanup;
+            let mut client = None;
+            let mut check = None;
+            let mut waiter: Option<Reply> = None;
             let mut host_gone = false;
             loop {
                 let message = tokio::select! {
@@ -101,11 +115,34 @@ impl Controller {
                         Message::Observation(model.status().generation, event)
                     }
                     Some(message) = rx.recv() => message,
+                    result=async{check.as_mut().expect("pending check").await},if check.is_some()=>Message::Checked(model.status().generation,result),
                 };
                 let was = model.status().phase;
                 match message {
+                    Message::Client(g, c) => {
+                        if model.status().generation == g {
+                            client = c;
+                        }
+                    }
+                    Message::Check(origin, reply) => {
+                        if model.status().phase != Phase::Connected || waiter.is_some() {
+                            let _ = reply.send(Err(Fault::Conflict));
+                        } else {
+                            waiter = Some(reply);
+                            check =
+                                Some(Box::pin(crate::observations::check(client.clone(), origin)));
+                        }
+                    }
+                    Message::Checked(g, result) => {
+                        check = None;
+                        model.observe(g, Event::Check(result));
+                        if let Some(reply) = waiter.take() {
+                            let _ = reply.send(Ok(model.status().clone()));
+                        }
+                    }
                     Message::Up(input, reply) => match model.up(input.clone()) {
                         Up::Start => {
+                            client = None;
                             starts.push(reply);
                             let generation = model.status().generation;
                             let (signal, stop) = watch::channel(0);
@@ -178,6 +215,15 @@ impl Controller {
                     }
                 }
                 let snapshot = model.status();
+                if was == Phase::Connected && snapshot.phase != Phase::Connected {
+                    client = None;
+                }
+                if snapshot.phase != Phase::Connected
+                    && let Some(reply) = waiter.take()
+                {
+                    check = None;
+                    let _ = reply.send(Err(Fault::Cancelled));
+                }
                 published.send_replace(snapshot.clone());
                 if was != snapshot.phase {
                     let _ = phases.send(snapshot.clone());
@@ -285,5 +331,38 @@ mod tests {
         assert!(stop.await.unwrap().is_ok());
         assert!(joined.await.unwrap().is_ok());
         assert_eq!(c.status().phase, Phase::Disconnected);
+    }
+}
+
+#[cfg(test)]
+mod diagnostic_tests {
+    use super::*;
+    #[tokio::test]
+    async fn serialized_admission_cancels_one_check_and_rejects_overlap() {
+        let c = Controller::with_runner(|_, mut effects| async move {
+            effects.report(Event::Spawned);
+            effects.report(Event::Ready(Duration::ZERO));
+            effects.stop.changed().await.unwrap();
+            effects.report(Event::Released(Resource::Child));
+        });
+        let origin = crate::observations::origin("https://localhost").unwrap();
+        let input = Input::new(vec![], "/".into());
+        c.start(input.clone()).await.unwrap().unwrap();
+        let first = c.check(origin.clone());
+        let overlap = c.check(origin);
+        let down = c.stop();
+        assert_eq!(overlap.await.unwrap(), Err(Fault::Conflict));
+        assert_eq!(first.await.unwrap(), Err(Fault::Cancelled));
+        down.await.unwrap().unwrap();
+        assert!(
+            c.start(input)
+                .await
+                .unwrap()
+                .unwrap()
+                .observations
+                .check
+                .is_none()
+        );
+        c.stop().await.unwrap().unwrap();
     }
 }

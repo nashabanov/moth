@@ -25,6 +25,11 @@ impl Input {
 
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Generation(u64);
+impl std::fmt::Display for Generation {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
 
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -45,6 +50,7 @@ pub enum Resource {
     Worker,
     Snapshot,
     Helper,
+    Sampler,
     Spawn,
     Child,
     Probe,
@@ -96,7 +102,9 @@ impl Fault {
             Self::EndpointConflict => {
                 "Check the loopback port and the availability of system lsof."
             }
-            Self::ReadinessRejected => "Configure the loopback SOCKS inbound for no-auth TCP.",
+            Self::ReadinessRejected => {
+                "Check that the loopback listener speaks the configured HTTP or unauthenticated SOCKS5 protocol."
+            }
             Self::ReadinessTimeout => "Check the configured loopback listener and retry.",
             Self::Exited => "Check the local engine and port availability before retrying.",
             Self::Cleanup => "Retry shutdown to release the outstanding resources.",
@@ -110,10 +118,13 @@ impl Fault {
 pub enum Reachability {
     #[default]
     Untested,
+    Reachable,
+    CheckFailed,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Snapshot {
+    pub observations: crate::observations::Observations,
     pub profile: Option<ProfileRef>,
     pub generation: Generation,
     pub phase: Phase,
@@ -144,6 +155,9 @@ pub enum Event {
     Released(Resource),
     Spawned,
     Ready(Duration),
+    Protocol(crate::config::Protocol),
+    Check(crate::observations::Check),
+    Sample(u64, Option<crate::observations::Bytes>),
     Failure(Fault),
     CleanupFailed,
 }
@@ -217,6 +231,15 @@ impl Model {
             return;
         }
         match event {
+            Event::Protocol(protocol) if s.phase == Phase::Connecting => {
+                s.observations.protocol = Some(protocol)
+            }
+            Event::Sample(at, bytes) if s.phase == Phase::Connected => {
+                s.observations.sample(at, bytes)
+            }
+            Event::Check(result) if s.phase == Phase::Connected => {
+                s.observations.check = Some(result)
+            }
             Event::Acquired(kind) => {
                 s.owned.insert(kind);
             }
@@ -248,6 +271,7 @@ impl Model {
                     s.phase = if s.failure.is_some() || s.cleanup_failed {
                         Phase::Failed
                     } else {
+                        s.observations = Default::default();
                         s.profile = None;
                         Phase::Disconnected
                     };

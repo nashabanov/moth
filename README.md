@@ -9,7 +9,7 @@ cargo run --locked -- status --json
 cargo run --locked -- down
 ```
 
-The first valid `up` starts a detached user daemon on demand. The command exits when the owned Xray listener completes a local SOCKS5 no-auth handshake and socket ownership is verified. Closing the terminal leaves the session running. Scripts migrating from foreground mode should call `moth down` explicitly. Down waits for cleanup and leaves the daemon available. Login registration is outside the MVP.
+The first valid `up` starts a detached user daemon on demand. The command exits when the owned Xray listener passes the local protocol check and the daemon verifies listener and connection ownership. Closing the terminal leaves the session running. Scripts migrating from foreground mode should call `moth down` explicitly. Down waits for cleanup and leaves the daemon available. Login registration is outside the MVP.
 
 `status --json` prints one versioned snapshot. For example, a freshly started daemon with no session reports:
 
@@ -23,7 +23,7 @@ The daemon uses a private Unix socket under the macOS per-user temporary directo
 
 ## Configuration
 
-Use one explicit loopback TCP SOCKS inbound and one outbound. Moth accepts raw TCP for VLESS and Trojan, plus VLESS over XHTTP/TLS in packet-up mode. Import a regular JSON file up to 1 MiB. It supports flat server settings and the single-server Xray forms `vnext/users` and `servers`. The supported stream settings include inline TLS or REALITY client parameters. The schema rejects unknown fields, external file references, custom routing, UDP and additional listeners.
+Use one explicit unauthenticated loopback TCP inbound (SOCKS5 or HTTP) and one outbound. Moth accepts raw TCP for VLESS and Trojan, plus VLESS over XHTTP/TLS in packet-up mode. Import a regular JSON file up to 1 MiB. It supports flat server settings and the single-server Xray forms `vnext/users` and `servers`. The supported stream settings include inline TLS or REALITY client parameters. The schema rejects unknown fields, external file references, custom routing, UDP and additional listeners.
 
 This synthetic Trojan configuration exercises local readiness. Replace the outbound values with your server configuration for actual use.
 
@@ -77,8 +77,29 @@ Switch checks the candidate while the old session is ready, then drains the old 
 
 Config-file commands continue to use IPC v1. New profile requests require a compatible daemon. To upgrade a running older daemon, run `moth down`, send SIGTERM to that user's Moth daemon and wait for its socket to close. The next up starts the installed version. JSON status includes a nullable `profile` with the generation's ID and revision.
 
+## HTTP proxy and session observations
+
+To use an HTTP proxy, set the single inbound in a file or saved JSON profile to `{"protocol":"http","listen":"127.0.0.1","port":8080}`. Xray supports absolute-form HTTP requests and CONNECT for HTTPS. At startup Moth attributes the listener and accepted socket to the live child, sends a local `OPTIONS *` challenge and checks the expected rejection. This works with the remote peer offline. Generated VLESS profiles continue to use SOCKS5.
+
+```sh
+moth up --config http-client.json
+moth check --origin https://example.org --json
+moth observe --json
+moth tui
+```
+
+`check` sends one HEAD request through the active proxy, resolves the destination through the proxy and verifies TLS. Supply an HTTPS host with an optional port. A 2xx response records elapsed milliseconds from the start of the proxy request until response headers arrive. Redirects, connection failures and the ten-second total timeout produce a failed observation and a nonzero exit. One check can run at a time. Losing the client leaves an accepted check running. Down or replacement cancels the old generation's check.
+
+`observe` reads the latest generation snapshot, including local protocol, check outcome and timestamped traffic. Snapshot version 3 requires a compatible daemon. The legacy `status --json` reply keeps version 1. Observe and check contact a running daemon. Neither command sends the destination to other clients in its output.
+
+Traffic shows bytes received and sent across the Xray process's currently observable sockets. It includes loopback traffic and protocol overhead. On macOS the daemon samples nettop at up to one sample per second. A missing row produces null byte counts. A decrease, missing row or reappearance sets `discontinuity` on that sample. Closing a socket can lower either count. Sampling begins anew for each generation.
+
+In `moth tui`, use the arrow keys to select a saved profile, Enter to start or switch, and **d** to stop. **q**, Escape or Ctrl-C closes the dashboard and restores the terminal. Other clients and the daemon can continue using the session. Opening the dashboard reads local state without probing any remote origin.
+
 ## Verification
 
 Run `cargo fmt --check`, `cargo build --locked` and `cargo test --locked`. The macOS baseline uses a synthetic Python 3 engine, loopback sockets and the system lsof. The HTTPS fixture uses OpenSSL and an ephemeral test root. Run the installed-engine suite with `cargo test --locked -- --ignored` on a machine with Python 3.11+, curl and loopback port 1080 available. The transport suite validates generated configs, negotiates SOCKS, sends an HTTP request through a local Xray peer, then checks listener release. Both VLESS and Trojan passed validation, local negotiation, socket attribution and teardown on macOS 27.0.1 arm64 with Xray 26.11.9.
+
+The dashboard workflow exercises HTTP forwarding, HTTPS CONNECT, TLS verification, cancellation and socket byte sampling against a controlled peer. It runs the TUI in a pseudo-terminal alongside an independent CLI and checks terminal settings, listener release, daemon exit and private snapshot removal.
 
 The project declares the Rust toolchain in mise.toml. See the [product baseline](docs/baseline.md), [decision records](docs/adr), [foreground connection proposal](openspec/changes/archive/2026-11-28-foreground-connection/proposal.md) and [research plan](docs/research.md).

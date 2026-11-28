@@ -24,6 +24,7 @@ pub enum Error {
     Timeout,
     OutcomeUnknown,
     Busy,
+    InvalidOrigin,
     Lifecycle(Fault),
 }
 impl fmt::Display for Error {
@@ -39,6 +40,7 @@ impl fmt::Display for Error {
             Self::OutcomeUnknown => {
                 "Reply unavailable after submission. Check moth status before retrying."
             }
+            Self::InvalidOrigin=>"Specify an HTTPS origin with only a host and optional port.",
             Self::Busy => "Daemon is shutting down or busy. Retry after checking status.",
             Self::Lifecycle(fault) => return write!(f, "{fault:?}. {}", fault.guidance()),
         })
@@ -50,6 +52,8 @@ pub type Result<T> = std::result::Result<T, Error>;
 pub enum Request {
     Up(Input),
     Switch(Input),
+    Observe,
+    Check(url::Url),
     Status,
     Down,
 }
@@ -59,7 +63,8 @@ impl Request {
             Self::Switch(_) => 65,
             Self::Up(_) => 45,
             Self::Down => 10,
-            Self::Status => 2,
+            Self::Status | Self::Observe => 2,
+            Self::Check(_) => 12,
         })
     }
 }
@@ -67,6 +72,13 @@ impl Request {
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "command", rename_all = "snake_case", deny_unknown_fields)]
 enum Header {
+    Observe {
+        version: u8,
+    },
+    Check {
+        version: u8,
+        origin: String,
+    },
     ProfileUp {
         version: u8,
         profile: ProfileRef,
@@ -94,6 +106,8 @@ enum Header {
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Status {
     pub version: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub observations: Option<crate::observations::Observations>,
     #[serde(default)]
     pub profile: Option<ProfileRef>,
     pub generation: Generation,
@@ -106,9 +120,15 @@ pub struct Status {
     pub outstanding: BTreeSet<Resource>,
 }
 impl From<Snapshot> for Status {
-    fn from(s: Snapshot) -> Self {
+    fn from(mut s: Snapshot) -> Self {
+        // Legacy clients only know the lifecycle resource kinds. A sampler is
+        // covered by the live worker until shutdown needs to report its cleanup.
+        if s.owned.remove(&Resource::Sampler) && s.phase != Phase::Connected {
+            s.owned.insert(Resource::Helper);
+        }
         Self {
             version: VERSION,
+            observations: None,
             profile: s.profile,
             generation: s.generation,
             phase: s.phase,
@@ -122,6 +142,23 @@ impl From<Snapshot> for Status {
     }
 }
 
+impl Status {
+    pub(crate) fn observed(snapshot: Snapshot) -> Self {
+        let observations = snapshot.observations;
+        let outstanding = snapshot.owned.clone();
+        Self {
+            version: 3,
+            end_to_end: match observations.check.map(|c| c.outcome) {
+                None => Reachability::Untested,
+                Some(crate::observations::CheckOutcome::Reachable) => Reachability::Reachable,
+                Some(_) => Reachability::CheckFailed,
+            },
+            outstanding,
+            observations: Some(observations),
+            ..snapshot.into()
+        }
+    }
+}
 async fn read_json<T: DeserializeOwned>(r: &mut (impl AsyncRead + Unpin)) -> Result<T> {
     let length = r.read_u32().await.map_err(|_| Error::Unavailable)? as usize;
     if length > HEADER_LIMIT {
@@ -145,6 +182,10 @@ async fn write_json<T: Serialize>(w: &mut (impl AsyncWrite + Unpin), value: &T) 
 }
 pub(crate) async fn read_request(r: &mut (impl AsyncRead + Unpin)) -> Result<Request> {
     let (directory, length, profile, switch) = match read_json(r).await? {
+        Header::Check { version: 3, origin } => {
+            return Ok(Request::Check(crate::observations::origin(&origin)?));
+        }
+        Header::Observe { version: 3 } => return Ok(Request::Observe),
         Header::Status { version: VERSION } => return Ok(Request::Status),
         Header::Down { version: VERSION } => return Ok(Request::Down),
         Header::Up {
@@ -193,6 +234,11 @@ pub(crate) async fn write_request(
     request: &Request,
 ) -> Result<()> {
     let header = match request {
+        Request::Observe => Header::Observe { version: 3 },
+        Request::Check(origin) => Header::Check {
+            version: 3,
+            origin: origin.to_string(),
+        },
         Request::Status => Header::Status { version: VERSION },
         Request::Down => Header::Down { version: VERSION },
         Request::Switch(input) => Header::Switch {
@@ -240,13 +286,16 @@ pub(crate) async fn write_reply(
     )
     .await
 }
-pub(crate) async fn read_reply(r: &mut (impl AsyncRead + Unpin)) -> Result<Status> {
+pub(crate) async fn read_reply(
+    r: &mut (impl AsyncRead + Unpin),
+    expected_version: u8,
+) -> Result<Status> {
     let reply: Reply = read_json(r).await?;
     if reply.version != VERSION {
         return Err(Error::InvalidFrame);
     }
     let s = reply.result?;
-    if s.version != VERSION {
+    if s.version != expected_version || (s.version == 3) != s.observations.is_some() {
         return Err(Error::InvalidFrame);
     }
     Ok(s)
@@ -314,5 +363,25 @@ mod tests {
         assert_eq!(value["failure"], "endpoint_conflict");
         assert_eq!(value["outstanding"], json!(["child"]));
         assert_eq!(value["cleanup_failed"], true);
+    }
+}
+
+#[cfg(test)]
+mod observation_tests {
+    use super::*;
+    use crate::observations::{Check, CheckOutcome};
+    #[test]
+    fn new_snapshot_reports_evidence_and_preserves_legacy_projection() {
+        let mut snapshot = Snapshot::default();
+        snapshot.observations.check = Some(Check {
+            outcome: CheckOutcome::Reachable,
+            elapsed_ms: Some(12),
+            observed_at_unix_ms: 42,
+        });
+        let legacy = serde_json::to_value(Status::from(snapshot.clone())).unwrap();
+        assert!(legacy.get("observations").is_none());
+        assert_eq!(legacy["end_to_end"], "untested");
+        let rich = serde_json::to_value(Status::observed(snapshot)).unwrap();
+        assert_eq!(rich["end_to_end"], "reachable");
     }
 }

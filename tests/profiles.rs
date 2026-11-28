@@ -291,3 +291,39 @@ fn equivalent_raw_defaults_normalize_and_invalid_combinations_are_rejected() {
     cfg["outbounds"][0]["streamSettings"]["xhttpSettings"]["extra"] = serde_json::json!({});
     assert!(moth::config::endpoint(&serde_json::to_vec(&cfg).unwrap()).is_err());
 }
+
+#[test]
+fn http_profile_roundtrip_and_inbound_bounds() {
+    use moth::catalog::{Profile, Store};
+    use moth::lifecycle::Input;
+    let root = tempfile::tempdir().unwrap();
+    let store = Store::open(root.path().join("catalog")).unwrap();
+    let cfg = CONFIG.replace("socks", "http");
+    let profile =
+        Profile::manual("HTTP".into(), Input::new(cfg.as_bytes().into(), "/".into())).unwrap();
+    let id = store.add(profile).unwrap();
+    assert_eq!(&*store.lookup(id).unwrap().bytes, cfg.as_bytes());
+    for bad in [
+        cfg.replace("127.0.0.1", "0.0.0.0"),
+        cfg.replace("\"http\"", "\"http\",\"settings\":{\"auth\":\"noauth\"}"),
+        cfg.replace("\"inbounds\":[", "\"inbounds\":[{},"),
+    ] {
+        assert!(moth::config::endpoint(bad.as_bytes()).is_err());
+    }
+}
+
+#[test]
+#[ignore = "requires installed Xray, macOS nettop and a pseudo-terminal"]
+fn dashboard_http_and_observation_workflow() {
+    assert!(
+        Command::new("python3")
+            .args([
+                "-B",
+                "tests/fixtures/dashboard_workflow.py",
+                env!("CARGO_BIN_EXE_moth")
+            ])
+            .status()
+            .unwrap()
+            .success()
+    );
+}

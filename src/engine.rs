@@ -72,6 +72,7 @@ struct Session {
     directory: PathBuf,
     file: Option<PathBuf>,
     helper: Option<Child>,
+    helper_kind: Resource,
     child: Option<Child>,
 }
 
@@ -82,6 +83,7 @@ async fn run(input: Input, effects: Effects, gate: Option<Gate>) {
         directory: input.directory.clone(),
         file: None,
         helper: None,
+        helper_kind: Resource::Helper,
         child: None,
     };
     let result = tokio::select! {
@@ -147,7 +149,7 @@ impl Session {
             command.stdout(Stdio::piped());
         }
         self.helper = Some(command.spawn().map_err(|_| stage)?);
-        self.report(Event::Acquired(Resource::Helper));
+        self.report(Event::Acquired(self.helper_kind));
         let child = self.helper.as_mut().unwrap();
         let mut bytes = Vec::new();
         let status = timeout(PREFLIGHT, async {
@@ -163,7 +165,7 @@ impl Session {
         .map_err(|_| stage)?
         .map_err(|_| stage)?;
         self.helper = None;
-        self.report(Event::Released(Resource::Helper));
+        self.report(Event::Released(self.helper_kind));
         if !status.success() {
             return Err(stage);
         }
@@ -171,7 +173,7 @@ impl Session {
     }
 
     async fn serve(&mut self, input: Input, gate: Option<Gate>) -> Result<(), Fault> {
-        let endpoint = config::endpoint(&input.bytes)?;
+        let endpoint = config::proxy_endpoint(&input.bytes)?;
         let exe = executable()?;
         self.effects.budget(PREFLIGHT, Fault::UnsupportedVersion);
         let mut version = self.command(&exe);
@@ -218,16 +220,57 @@ impl Session {
         let at = SystemTime::now()
             .duration_since(SystemTime::UNIX_EPOCH)
             .map_err(|_| Fault::ReadinessTimeout)?;
+        self.effects
+            .client(crate::observations::http_client(endpoint));
+        self.report(Event::Protocol(endpoint.protocol));
         self.report(Event::Ready(at));
-        self.child
-            .as_mut()
-            .unwrap()
-            .wait()
-            .await
-            .map_err(|_| Fault::Exited)?;
-        Err(Fault::Exited)
+        self.helper_kind = Resource::Sampler;
+        let mut interval = tokio::time::interval(Duration::from_secs(1));
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            tokio::select! {
+                biased;
+                _=self.child.as_mut().unwrap().wait()=>return Err(Fault::Exited),
+                _=interval.tick()=>{}
+            }
+            self.check_alive()?;
+            let pid = self
+                .child
+                .as_ref()
+                .and_then(Child::id)
+                .ok_or(Fault::Exited)?;
+            let mut cmd = self.command(Path::new("/usr/bin/nettop"));
+            cmd.args([
+                "-n",
+                "-P",
+                "-p",
+                &pid.to_string(),
+                "-L",
+                "1",
+                "-x",
+                "-J",
+                "bytes_in,bytes_out",
+            ]);
+            let sample = self.sample(cmd, pid, Duration::from_secs(2)).await?;
+            self.check_alive()?;
+            self.report(Event::Sample(crate::observations::now(), sample));
+        }
     }
 
+    async fn sample(
+        &mut self,
+        cmd: Command,
+        pid: u32,
+        limit: Duration,
+    ) -> Result<Option<crate::observations::Bytes>, Fault> {
+        let sample = timeout(limit, self.helper(cmd, true, Fault::Validation))
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .and_then(|output| crate::observations::parse_sample(&output, pid));
+        self.release_helper().await.map_err(|_| Fault::Cleanup)?;
+        Ok(sample)
+    }
     fn check_alive(&mut self) -> Result<(), Fault> {
         match self.child.as_mut().unwrap().try_wait() {
             Ok(None) => Ok(()),
@@ -235,7 +278,8 @@ impl Session {
         }
     }
 
-    async fn probe(&mut self, endpoint: SocketAddr) -> Result<(), Fault> {
+    async fn probe(&mut self, proxy: config::ProxyEndpoint) -> Result<(), Fault> {
+        let endpoint = proxy.address;
         let mut stream = loop {
             self.check_alive()?;
             match TcpStream::connect(endpoint).await {
@@ -244,6 +288,37 @@ impl Session {
             }
         };
         let local = stream.local_addr().map_err(|_| Fault::ReadinessTimeout)?;
+        // HTTP rejects the challenge and closes the connection, so attribute the
+        // established socket before sending it. SOCKS keeps its negotiated socket open.
+        if proxy.protocol == config::Protocol::Http {
+            self.attribute(endpoint, local).await?;
+            stream
+                .write_all(b"OPTIONS * HTTP/1.1\r\nHost: localhost\r\n\r\n")
+                .await
+                .map_err(|_| Fault::ReadinessRejected)?;
+            let mut response = String::new();
+            stream
+                .take(1024)
+                .read_to_string(&mut response)
+                .await
+                .map_err(|_| Fault::ReadinessRejected)?;
+            let headers = response
+                .strip_prefix("HTTP/1.1 400 Bad Request\r\n")
+                .and_then(|s| s.strip_suffix("\r\n\r\n"))
+                .ok_or(Fault::ReadinessRejected)?;
+            let mut fields: Vec<_> = headers.split("\r\n").collect();
+            fields.sort_unstable();
+            return if fields
+                == [
+                    "Connection: close",
+                    "Content-Length: 0",
+                    "Proxy-Connection: close",
+                ] {
+                Ok(())
+            } else {
+                Err(Fault::ReadinessRejected)
+            };
+        }
         stream
             .write_all(&[5, 1, 0])
             .await
@@ -256,6 +331,10 @@ impl Session {
         if reply != [5, 0] {
             return Err(Fault::ReadinessRejected);
         }
+        self.attribute(endpoint, local).await
+    }
+
+    async fn attribute(&mut self, endpoint: SocketAddr, local: SocketAddr) -> Result<(), Fault> {
         self.check_alive()?;
         let pid = self
             .child
@@ -279,17 +358,21 @@ impl Session {
         Ok(())
     }
 
-    async fn cleanup(&mut self) -> io::Result<()> {
-        // Dropping the startup future closes any probe socket and helper reader.
-        self.report(Event::Released(Resource::Probe));
+    async fn release_helper(&mut self) -> io::Result<()> {
         if let Some(helper) = self.helper.as_mut() {
             if helper.try_wait()?.is_none() {
                 helper.start_kill()?;
             }
             timeout(GRACE, helper.wait()).await??;
             self.helper = None;
-            self.report(Event::Released(Resource::Helper));
+            self.report(Event::Released(self.helper_kind));
         }
+        Ok(())
+    }
+    async fn cleanup(&mut self) -> io::Result<()> {
+        // Dropping the startup future closes any probe socket and helper reader.
+        self.report(Event::Released(Resource::Probe));
+        self.release_helper().await?;
         if let Some(child) = self.child.as_mut() {
             terminate(child).await?;
             self.child = None;
@@ -357,6 +440,7 @@ mod tests {
                     directory: std::env::temp_dir(),
                     file: Some(path),
                     helper: None,
+                    helper_kind: Resource::Helper,
                     child: None,
                 };
                 session.report(Event::Acquired(Resource::Snapshot));
@@ -375,5 +459,67 @@ mod tests {
         assert!(c.status().owned.contains(&Resource::Snapshot));
         std::fs::remove_dir(&path).unwrap();
         assert_eq!(c.stop().await.unwrap().unwrap().phase, Phase::Disconnected);
+    }
+}
+
+#[cfg(test)]
+mod sampler_tests {
+    use super::*;
+    use tokio::sync::oneshot;
+    #[tokio::test]
+    async fn timeout_and_stop_reap_the_sample_helper() {
+        for cancel in [true, false] {
+            let (done, finished) = oneshot::channel();
+            let mut report = Some(done);
+            let c = Controller::with_runner(move |_, effects| {
+                let done = report.take().unwrap();
+                async move {
+                    let mut stop = effects.stop.clone();
+                    let mut session = Session {
+                        effects,
+                        directory: "/".into(),
+                        child: None,
+                        file: None,
+                        helper: None,
+                        helper_kind: Resource::Sampler,
+                    };
+                    session.report(Event::Spawned);
+                    session.report(Event::Ready(Duration::ZERO));
+                    let mut cmd = session.command(Path::new("/bin/sleep"));
+                    cmd.arg("30");
+                    tokio::select! {
+                        result=session.sample(cmd,1,if cancel{Duration::from_secs(10)}else{Duration::from_millis(30)})=>assert!(result.unwrap().is_none()),
+                        _=stop.changed()=>{}
+                    }
+                    session.release_helper().await.unwrap();
+                    assert!(session.helper.is_none());
+                    done.send(()).unwrap();
+                    if !cancel {
+                        stop.changed().await.unwrap();
+                    }
+                    session.report(Event::Released(Resource::Child));
+                }
+            });
+            c.start(Input::new(vec![], "/".into()))
+                .await
+                .unwrap()
+                .unwrap();
+            if cancel {
+                timeout(Duration::from_secs(2), async {
+                    while !c.status().owned.contains(&Resource::Sampler) {
+                        tokio::task::yield_now().await;
+                    }
+                })
+                .await
+                .unwrap();
+                let down = c.stop();
+                finished.await.unwrap();
+                assert!(down.await.unwrap().unwrap().owned.is_empty());
+            } else {
+                finished.await.unwrap();
+                assert_eq!(c.status().phase, Phase::Connected);
+                assert!(c.stop().await.unwrap().unwrap().owned.is_empty());
+            }
+        }
     }
 }

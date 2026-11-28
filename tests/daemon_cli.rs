@@ -24,3 +24,31 @@ fn usage_errors_omit_untrusted_arguments() {
     assert_eq!(output.status.code(), Some(2));
     assert!(!String::from_utf8_lossy(&output.stderr).contains("fixture-secret"));
 }
+
+#[test]
+fn observation_commands_validate_origins_and_do_not_bootstrap() {
+    let dir = tempfile::tempdir().unwrap();
+    for args in [
+        vec!["observe", "--json"],
+        vec!["check", "--origin", "https://example.invalid"],
+    ] {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_moth"))
+            .env("MOTH_RUNTIME_DIR", dir.path().join("run"))
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(1));
+        assert!(!dir.path().join("run/control.sock").exists());
+    }
+}
+
+#[test]
+fn tui_rejects_nonterminal_without_escape_sequences() {
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_moth"))
+        .arg("tui")
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    assert!(out.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("terminal"));
+}

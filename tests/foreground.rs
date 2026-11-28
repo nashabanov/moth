@@ -547,3 +547,54 @@ fn profile_bootstrap_and_switch_keep_generation_identity() {
     assert_eq!(f.status()["profile"]["id"], b);
     assert!(cli(&["down"]).status.success());
 }
+
+fn http_config(f: &Fixture, port: u16) -> PathBuf {
+    let path = f.config(port);
+    let mut value: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    value["inbounds"][0] = serde_json::json!({"listen":"127.0.0.1","protocol":"http","port":port});
+    fs::write(&path, serde_json::to_vec(&value).unwrap()).unwrap();
+    path
+}
+#[test]
+fn http_probe_rejects_malformed_local_response_and_settles_cancelled_socket() {
+    for mode in ["http-truncated", "http-reject", "http-pause"] {
+        let f = Fixture::new();
+        let port = new_port();
+        let path = http_config(&f, port);
+        let mut up = start_session(&f, &path, mode, false);
+        if mode == "http-pause" {
+            let until = Instant::now() + Duration::from_secs(5);
+            while !f.0.join("probe-started").exists() {
+                assert!(Instant::now() < until);
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert!(f.command().arg("down").output().unwrap().status.success());
+        }
+        assert!(!wait(&mut up).success());
+        let out = up.wait_with_output().unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            err.contains(if mode == "http-pause" {
+                "Cancelled"
+            } else {
+                "ReadinessRejected"
+            }),
+            "{err}"
+        );
+        assert!(TcpListener::bind(("127.0.0.1", port)).is_ok());
+    }
+}
+#[test]
+fn http_probe_refuses_a_foreign_listener() {
+    let f = Fixture::new();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let path = http_config(&f, listener.local_addr().unwrap().port());
+    fs::write(f.0.join("occupied"), "").unwrap();
+    let mut up = start_session(&f, &path, "foreign", false);
+    assert!(!wait(&mut up).success());
+    assert!(
+        String::from_utf8_lossy(&up.wait_with_output().unwrap().stderr)
+            .contains("EndpointConflict")
+    );
+    assert!(listener.local_addr().is_ok());
+}

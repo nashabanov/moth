@@ -80,8 +80,13 @@ pub async fn execute(request: Request) -> Result<Status> {
 }
 
 async fn exchange(stream: &mut UnixStream, request: &Request) -> Result<Status> {
+    let version = if matches!(request, Request::Check(_) | Request::Observe) {
+        3
+    } else {
+        1
+    };
     let lost = match request {
-        Request::Status => Error::Unavailable,
+        Request::Status | Request::Observe => Error::Unavailable,
         _ => Error::OutcomeUnknown,
     };
     if !matches!(
@@ -89,7 +94,7 @@ async fn exchange(stream: &mut UnixStream, request: &Request) -> Result<Status> 
         Ok(Ok(()))
     ) {
         // A legacy peer can reject the header and close while the payload is in flight.
-        return match timeout(FRAME_TIME, ipc::read_reply(stream)).await {
+        return match timeout(FRAME_TIME, ipc::read_reply(stream, version)).await {
             Ok(Err(Error::InvalidFrame)) => Err(Error::InvalidFrame),
             _ => Err(lost),
         };
@@ -98,7 +103,7 @@ async fn exchange(stream: &mut UnixStream, request: &Request) -> Result<Status> 
         .await
         .map_err(|_| lost)?
         .map_err(|_| lost)?;
-    timeout(FRAME_TIME, ipc::read_reply(stream))
+    timeout(FRAME_TIME, ipc::read_reply(stream, version))
         .await
         .map_err(|_| lost)?
         .map_err(|e| if e == Error::Unavailable { lost } else { e })
@@ -154,5 +159,34 @@ mod compatibility_tests {
         let request = Request::Up(input);
         let (reply, ()) = tokio::join!(exchange(&mut client, &request), peer);
         assert_eq!(reply.unwrap_err(), Error::InvalidFrame);
+    }
+}
+
+#[cfg(test)]
+mod observation_tests {
+    use super::*;
+    use tokio::io::AsyncReadExt;
+    #[tokio::test]
+    async fn legacy_peer_rejects_observation_commands_without_replay() {
+        for req in [
+            Request::Observe,
+            Request::Check(crate::observations::origin("https://localhost").unwrap()),
+        ] {
+            let (mut client, mut daemon) = UnixStream::pair().unwrap();
+            let peer = async {
+                let size = daemon.read_u32().await.unwrap();
+                let mut bytes = vec![0; size as usize];
+                daemon.read_exact(&mut bytes).await.unwrap();
+                assert_eq!(
+                    serde_json::from_slice::<serde_json::Value>(&bytes).unwrap()["version"],
+                    3
+                );
+                ipc::write_reply(&mut daemon, Err(Error::InvalidFrame))
+                    .await
+                    .unwrap();
+            };
+            let (result, ()) = tokio::join!(exchange(&mut client, &req), peer);
+            assert_eq!(result.unwrap_err(), Error::InvalidFrame);
+        }
     }
 }

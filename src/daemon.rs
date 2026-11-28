@@ -199,6 +199,20 @@ async fn serve_request(mut stream: UnixStream, host: Arc<Host>) {
     let deadline = request.reply_time();
     let response = async {
         let pending = match request {
+            Request::Observe => return Ok(Status::observed(host.status())),
+            Request::Check(origin) => {
+                let pending = {
+                    let state = host.state.lock().expect("daemon admission");
+                    if state.stops != 0 || state.terminating {
+                        return Err(Error::Busy);
+                    }
+                    state.active.check(origin)
+                };
+                return outcome(pending)
+                    .await
+                    .map(Status::observed)
+                    .map_err(Error::Lifecycle);
+            }
             Request::Status => return Ok(host.status().into()),
             Request::Up(input) => {
                 config::endpoint(&input.bytes).map_err(Error::Lifecycle)?;

@@ -47,8 +47,7 @@ struct Inbound {
 #[serde(deny_unknown_fields)]
 struct Socks {
     auth: Option<String>,
-    #[serde(default)]
-    udp: bool,
+    udp: Option<bool>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -161,21 +160,41 @@ struct Xhttp {
     path: String,
     mode: String,
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Protocol {
+    Socks5,
+    Http,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ProxyEndpoint {
+    pub protocol: Protocol,
+    pub address: SocketAddr,
+}
 pub fn endpoint(bytes: &[u8]) -> Result<SocketAddr, Fault> {
+    Ok(proxy_endpoint(bytes)?.address)
+}
+
+pub fn proxy_endpoint(bytes: &[u8]) -> Result<ProxyEndpoint, Fault> {
     let Config {
         inbounds: [inbound],
         outbounds: [outbound],
         ..
     } = serde_json::from_slice(bytes).map_err(|_| Fault::InvalidConfig)?;
     let socks = inbound.settings.unwrap_or_default();
-    if !inbound.listen.is_loopback()
-        || inbound.port == 0
-        || inbound.protocol != "socks"
-        || socks.udp
-        || socks.auth.as_deref().is_some_and(|s| s != "noauth")
-    {
+    if !inbound.listen.is_loopback() || inbound.port == 0 {
         return Err(Fault::InvalidConfig);
     }
+    let protocol = match inbound.protocol.as_str() {
+        "socks"
+            if !socks.udp.unwrap_or(false)
+                && socks.auth.as_deref().is_none_or(|v| v == "noauth") =>
+        {
+            Protocol::Socks5
+        }
+        "http" if socks.udp.is_none() && socks.auth.is_none() => Protocol::Http,
+        _ => return Err(Fault::InvalidConfig),
+    };
     let (address, port, flow) = match (outbound.protocol.as_str(), outbound.settings) {
         (
             "vless",
@@ -234,7 +253,10 @@ pub fn endpoint(bytes: &[u8]) -> Result<SocketAddr, Fault> {
     {
         return Err(Fault::InvalidConfig);
     }
-    Ok(SocketAddr::new(inbound.listen, inbound.port))
+    Ok(ProxyEndpoint {
+        protocol,
+        address: SocketAddr::new(inbound.listen, inbound.port),
+    })
 }
 
 pub(crate) const INPUT_LIMIT: usize = 1024 * 1024;

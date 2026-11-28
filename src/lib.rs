@@ -8,5 +8,6 @@ pub mod ipc;
 pub mod lifecycle;
 
 pub mod catalog;
+pub mod observations;
 pub mod subscription;
 pub mod vless;

@@ -51,6 +51,16 @@ with socket.socket() as sock:
     while True:
         conn, _ = sock.accept()
         with conn:
+            if mode in ("http-pause", "http-reject", "http-truncated"):
+                conn.recv(1024)
+                (root / "probe-started").touch()
+                if mode == "http-pause":
+                    time.sleep(30)
+                elif mode == "http-truncated":
+                    conn.sendall(b"HTTP/1.1 400 Bad Request\r\n")
+                else:
+                    conn.sendall(b"HTTP/1.1 200 Bad Response\r\n")
+                continue
             conn.recv(3)
             if mode == "exit-probe":
                 os._exit(1)
