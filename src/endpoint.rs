@@ -153,7 +153,7 @@ impl Endpoint {
         let m = fs::symlink_metadata(&self.socket).map_err(|_| Error::UnsafeEndpoint)?;
         let bound = Bound {
             listener,
-            _lock: lock,
+            lock,
             socket: self.socket.clone(),
             identity: Some((m.dev(), m.ino())),
         };
@@ -165,7 +165,7 @@ impl Endpoint {
 
 pub(crate) struct Bound {
     pub(crate) listener: UnixListener,
-    _lock: File,
+    lock: File,
     socket: PathBuf,
     identity: Option<(u64, u64)>,
 }
@@ -188,6 +188,8 @@ impl Bound {
 impl Drop for Bound {
     fn drop(&mut self) {
         let _ = self.unlink();
+        // A concurrently spawned child can retain a duplicate descriptor until exec.
+        let _ = self.lock.unlock();
     }
 }
 #[cfg(test)]
@@ -196,6 +198,16 @@ mod tests {
     #[test]
     fn refuses_credentials_for_a_different_user() {
         assert_eq!(authorize(uid().wrapping_add(1)), Err(Error::UnsafeEndpoint));
+    }
+    #[tokio::test]
+    async fn dropping_endpoint_releases_lock_while_a_duplicate_descriptor_exists() {
+        let root = tempfile::tempdir().unwrap();
+        let ep = Endpoint::at(root.path().join("run")).unwrap();
+        let bound = ep.bind().unwrap().unwrap();
+        let duplicate = bound.lock.try_clone().unwrap();
+        drop(bound);
+        assert!(ep.bind().unwrap().is_some());
+        drop(duplicate);
     }
     #[tokio::test]
     async fn lock_and_socket_are_private_and_foreign_entries_survive() {
