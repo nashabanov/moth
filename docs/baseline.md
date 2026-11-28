@@ -14,12 +14,16 @@ macOS first, terminal first, reliability first and local first. Favor native pla
 
 Rust with Tokio owns the control plane. The official external Xray-core process handles network traffic. CLI (Clap), TUI (Ratatui and Crossterm) and a possible native SwiftUI client reach the independent daemon through a Unix domain socket. App configuration uses TOML and Xray consumes JSON. Use mise for development and prefer Homebrew for distribution. See the [accepted decisions](adr/).
 
-## Proposed MVP and milestones
+## MVP scope and milestones
+
+The MVP covers all four milestones.
 
 1. Review the lifecycle contract. Demonstrate one foreground session using an existing JSON file, an installed engine and a local SOCKS5 readiness check.
-2. Move ownership into a user daemon. Deliver independent up, status and down invocations and machine-readable status. Verify disconnecting a client leaves the session intact. Proposed MVP ends here.
+2. Move ownership into a user daemon. Deliver independent up, status and down invocations and machine-readable status. Verify disconnecting a client leaves the session intact.
 3. Introduce profiles, server switching, VLESS links and subscription refresh including 3x-ui. Exercise VLESS, REALITY, XTLS Vision and XHTTP configurations against supported engine versions.
-4. Extend proxy support to HTTP, add latency and reachability diagnostics, traffic statistics and a minimal TUI. Gate TUN, system routing and crash restoration on separate macOS experiments.
+4. Extend proxy support to HTTP, add latency and reachability diagnostics, traffic statistics and a minimal TUI.
+
+The [research plan](research.md) tracks the separate macOS experiments for TUN, system routing and crash restoration.
 
 ## Non-goals
 
