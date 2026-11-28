@@ -389,6 +389,7 @@ mod tests {
 mod switch_tests {
     use super::*;
     use moth_core::lifecycle::{Event, Generation, Phase, ProfileRef, Resource};
+    use moth_core::observations::{CheckProgress, origin};
     use tokio::sync::watch;
 
     fn profile() -> Input {
@@ -403,6 +404,7 @@ mod switch_tests {
     async fn connected(fail_cleanup: bool) -> Arc<Host> {
         let host = Arc::new(Host::new(Controller::with_runner(
             move |_, mut effects| async move {
+                effects.set_checker(|_| std::future::pending());
                 effects.report(Event::Spawned);
                 effects.report(Event::Ready(Duration::ZERO));
                 effects.stop.changed().await.unwrap();
@@ -465,6 +467,37 @@ mod switch_tests {
             }
         }
     }
+    #[tokio::test]
+    async fn successful_switch_settles_pending_check_before_replacement() {
+        let host = connected(false).await;
+        let old = host.status().generation;
+        let endpoint = origin("https://localhost").unwrap();
+        let check = host.state.lock().unwrap().active.check(endpoint.clone());
+        let overlap = host.state.lock().unwrap().active.check(endpoint);
+        assert_eq!(outcome(overlap).await, Err(Fault::CheckInProgress));
+        assert_eq!(
+            host.status().observations.check_progress,
+            Some(CheckProgress::Checking)
+        );
+        let fixture = Fixture::new(old, false);
+        let replacement = host
+            .switch_with(profile(), |_| {
+                (fixture.candidate, fixture.ready, fixture.permit)
+            })
+            .unwrap();
+        fixture.prepare.send(()).unwrap();
+        assert_eq!(outcome(check).await, Err(Fault::Cancelled));
+        let active = outcome(replacement).await.unwrap();
+        assert_ne!(active.generation, old);
+        assert_eq!(active.phase, Phase::Connected);
+        assert_eq!(
+            active.observations.check_progress,
+            Some(CheckProgress::Idle)
+        );
+        assert!(active.observations.check.is_none());
+        outcome(host.stop(false)).await.unwrap();
+    }
+
     #[tokio::test]
     async fn down_fences_pending_switch_and_conflicts() {
         let host = connected(false).await;

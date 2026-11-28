@@ -126,6 +126,7 @@ class Lab:
         for fragment, label in (
             (b"after submission", "outcome-unknown"),
             (b"socket is unreachable", "endpoint-occupied"),
+            (b"ProxyPortOccupied", "proxy-port-occupied"),
             (b"endpoint", "unsafe-endpoint"),
             (b"Exited", "child-exited"),
             (b"Validation", "validation-failed"),
@@ -177,7 +178,7 @@ class Lab:
         assert all(not listening(p) for p in self.ports), "Fixture listener survived cleanup"
 
 
-def crash_case(binary, stage, victim):
+def crash_case(binary, stage, victim, verify_recovery=False):
     with owner(binary) as lab:
         port, config = lab.config()
         daemon = lab.daemon()
@@ -222,11 +223,26 @@ def crash_case(binary, stage, victim):
                 "daemon to report exited child",
             )
         residual = lab.inventory()
-        status = lab.result(lab.start("status", "--json"))
-        down = lab.result(lab.start("down"))
         for marker in lab.root.glob("*-pause-*"):
             marker.unlink()
-        up = lab.result(lab.start("up", "--config", str(config)))
+        commands = (
+            ("status", "--json"), ("down",), ("up", "--config", str(config)),
+        )
+        if victim == "daemon" and verify_recovery:
+            identity_before = identity(lab.endpoint)
+            for command in commands:
+                client = lab.start(*command)
+                stdout, stderr = client.communicate(timeout=6)
+                assert client.returncode == 1 and not stdout
+                assert stderr == (
+                    b"Moth: Daemon control socket is unreachable. Proxy state is unknown. "
+                    b"Inspect the runtime endpoint before retrying.\n"
+                )
+                assert identity(lab.endpoint) == identity_before
+                assert lab.inventory() == residual
+            status = down = up = "endpoint-occupied"
+        else:
+            status, down, up = (lab.result(lab.start(*command)) for command in commands)
         if victim == "daemon":
             assert before["socket"] and residual["socket"] and not residual["lock-held"]
             assert status == down == up == "endpoint-occupied"
@@ -284,8 +300,11 @@ def decoy_case(binary):
                 "foreign-listener": "preserved", "pid-reuse": "identity-changed"}
 
 
-def concurrency_case(binary):
-    with owner(binary) as lab:
+def concurrency_case(binary, verify_recovery=False):
+    with owner(binary) as lab, socket.socket() as decoy:
+        decoy.bind(("127.0.0.1", 0))
+        decoy.listen()
+        decoy_port = decoy.getsockname()[1]
         port, config = lab.config()
         predecessor = lab.daemon()
         lab.pause(port, "drain")
@@ -316,8 +335,19 @@ def concurrency_case(binary):
 
         # Successor sees no legitimate connected session while the old engine
         # owns the port. Only the independent lab can release that engine.
-        blocked = lab.result(lab.start("up", "--config", str(config)))
-        assert blocked in ("readiness-failed", "child-exited", "conflict")
+        client = lab.start("up", "--config", str(config))
+        if verify_recovery:
+            stdout, stderr = client.communicate(timeout=12)
+            assert client.returncode == 1 and not stdout
+            assert b"ProxyPortOccupied" in stderr
+            assert b"Inspect the configured loopback proxy listener" in stderr
+            assert b"fixture-only" not in stderr and str(lab.root).encode() not in stderr
+            assert locked(worker / "lease") and listening(port)
+            assert listening(decoy_port)
+            blocked = "proxy-port-occupied"
+        else:
+            blocked = lab.result(client)
+            assert blocked in ("readiness-failed", "child-exited", "conflict", "proxy-port-occupied")
         (worker / "release").touch()
         wait_for(lambda: not locked(worker / "lease"), "orphan drain completion")
         assert not listening(port)
@@ -326,7 +356,18 @@ def concurrency_case(binary):
 
         assert lab.result(lab.start("down")) == "disconnected"
         assert lab.result(lab.start("up", "--config", str(config))) == "connected"
+        status_client = lab.start("status", "--json")
+        stdout, stderr = status_client.communicate(timeout=4)
+        assert status_client.returncode == 0 and not stderr
+        active = json.loads(stdout)
+        assert active["phase"] == "connected" and active["ready_at_unix_ms"]
         assert lab.result(lab.start("down")) == "disconnected"
+        ledger = lab.start("status", "--json")
+        stdout, stderr = ledger.communicate(timeout=4)
+        assert ledger.returncode == 0 and not stderr
+        drained = json.loads(stdout)
+        assert drained["phase"] == "disconnected" and drained["outstanding"] == []
+        assert listening(decoy_port)
         live = next(p for p in contenders if p.poll() is None)
         live.terminate()
         assert lab.result(live) == "ok"
@@ -338,12 +379,15 @@ def concurrency_case(binary):
         assert assess(old_socket, identity(lab.endpoint)) == "absent"
         assert assess(None, identity(snapshots[0])) == "absent"
         return {"case": "concurrent-start-and-interrupted-drain",
-                "while-orphan-listens": blocked, "final": final}
+                "while-orphan-listens": blocked, "final": final,
+                "fresh-client-ready": True, "decoy-preserved": True, "outstanding": []}
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", type=Path, required=True)
+    parser.add_argument("--verify-recovery", action="store_true",
+                        help="require exact recovery diagnostics and verify an explicit retry")
     args = parser.parse_args()
     if platform.system() != "Darwin":
         parser.error("The experiment requires macOS")
@@ -355,10 +399,10 @@ def main():
     }), flush=True)
     for stage in STAGES:
         for victim in ("child", "daemon"):
-            print(json.dumps(crash_case(binary, stage, victim)), flush=True)
+            print(json.dumps(crash_case(binary, stage, victim, args.verify_recovery)), flush=True)
     print(json.dumps(decoy_case(binary)), flush=True)
     for trial in (1, 2, 3):
-        print(json.dumps(dict(concurrency_case(binary), trial=trial)), flush=True)
+        print(json.dumps(dict(concurrency_case(binary, args.verify_recovery), trial=trial)), flush=True)
 
 
 if __name__ == "__main__":

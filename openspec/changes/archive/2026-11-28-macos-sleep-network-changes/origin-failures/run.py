@@ -1,5 +1,6 @@
 """Compare the CLI and terminal dashboard against two loopback HTTPS origins."""
 
+import argparse
 import contextlib
 import fcntl
 import http.server
@@ -112,7 +113,7 @@ def screen(raw):
     return "\n".join("".join(row) for row in rows)
 
 
-def dashboard(binary, env, snapshot, private):
+def dashboard(binary, env, snapshot, private, verify_progress):
     master, slave = pty.openpty()
     try:
         original = termios.tcgetattr(slave)
@@ -125,10 +126,15 @@ def dashboard(binary, env, snapshot, private):
         result = snapshot["observations"]["check"]
         if result is None:
             expected.append("Check: Untested")
+        elif verify_progress:
+            expected.append(f"Check: {result['outcome'].title()}")
+            expected.append(str(result["observed_at_unix_ms"]))
         else:
             expected.append(f"Check: {result['outcome'].title()} at {result['observed_at_unix_ms']}")
             if result["elapsed_ms"] is not None:
                 expected[-1] += f" ({result['elapsed_ms']} ms elapsed)"
+        if verify_progress:
+            expected.append("Check progress: " + snapshot["observations"]["check_progress"].title())
         with subprocess.Popen([binary, "tui"], env=env, stdin=slave, stdout=slave, stderr=slave) as tui:
             output = bytearray()
             try:
@@ -157,7 +163,7 @@ def dashboard(binary, env, snapshot, private):
         os.close(slave)
 
 
-def verify(binary, root, stack):
+def verify(binary, root, stack, verify_progress):
     context, cert = tls(root)
     untrusted = root / "untrusted"
     untrusted.mkdir()
@@ -225,7 +231,9 @@ def verify(binary, root, stack):
         assert generation > previous and ready_at is not None
         assert baseline["observations"]["protocol"] == expected_protocol
         assert baseline["observations"]["check"] is None
-        dashboard(binary, env, baseline, private)
+        if verify_progress:
+            assert baseline["observations"]["check_progress"] == "idle"
+        dashboard(binary, env, baseline, private, verify_progress)
         record("ready", protocol=expected_protocol, generation=generation, tui_match=True)
         previous = generation
 
@@ -250,7 +258,14 @@ def verify(binary, root, stack):
             assert (result["elapsed_ms"] is not None) == (expected == "reachable")
             if expected == "timeout":
                 assert 9500 <= wall_ms <= 12000, (label, wall_ms)
-            dashboard(binary, env, observed, private)
+            if verify_progress:
+                assert reply["observations"]["check_progress"] == "idle"
+                assert observed["observations"]["check_progress"] == "idle"
+                human, _ = cli("observe")
+                assert b"Check progress: Idle" in human
+                assert str(result["observed_at_unix_ms"]).encode() in human
+            dashboard(binary, env, observed, private, verify_progress)
+            assert after == (a.heads, b.heads, b.tls_errors, a.handshakes, b.handshakes)
             record("check", protocol=expected_protocol, case=label,
                    generation=generation, outcome=expected, cli_exit=code,
                    elapsed_ms=result["elapsed_ms"], wall_ms=wall_ms, heads_a=counts[0],
@@ -281,6 +296,8 @@ def verify(binary, root, stack):
             observed, _ = cli("observe", "--json")
             assert observed["generation"] == generation
             assert observed["observations"]["check"] == fresh["observations"]["check"]
+            if verify_progress:
+                assert observed["observations"]["check_progress"] == "idle"
         record("late_response", protocol=expected_protocol, generation=generation,
                attempted_status=503, retained_outcome="reachable", samples=5)
         b.code = 204
@@ -297,8 +314,10 @@ def verify(binary, root, stack):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 2:
-        raise SystemExit("usage: run.py /path/to/moth")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("binary")
+    parser.add_argument("--verify-progress", action="store_true")
+    args = parser.parse_args()
     version = subprocess.check_output(["xray", "version"], text=True).splitlines()[0]
     assert version.split()[:2] == ["Xray", "26.11.9"], "requires Xray 26.11.9"
     record("environment", xray=version, os=subprocess.check_output(
@@ -306,4 +325,4 @@ if __name__ == "__main__":
         topology="loopback", revision=subprocess.check_output(
             ["git", "rev-parse", "--short", "HEAD"], text=True).strip())
     with tempfile.TemporaryDirectory(prefix="moth-origins-") as path, contextlib.ExitStack() as stack:
-        verify(os.path.abspath(sys.argv[1]), Path(path), stack)
+        verify(os.path.abspath(args.binary), Path(path), stack, args.verify_progress)

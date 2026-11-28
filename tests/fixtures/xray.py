@@ -10,6 +10,15 @@ import time
 
 root = Path.cwd()
 mode = (root / "mode").read_text()
+
+
+def exit_after_closing(connection):
+    # Exercise EOF arriving before the process exit is observable.
+    connection.shutdown(socket.SHUT_RDWR)
+    time.sleep(0.01)
+    os._exit(1)
+
+
 if sys.argv[1] == "version":
     print("Xray", "0.0.0" if mode == "unsupported" else "26.11.9")
     sys.exit(0)
@@ -36,7 +45,7 @@ with (root / "launches").open("a") as launches:
     print(os.getpid(), file=launches)
 if mode == "exit":
     sys.exit(1)
-if mode == "foreign":
+if mode in ("foreign", "foreign-after-launch"):
     time.sleep(30)
 if mode == "delay":
     time.sleep(0.15)
@@ -51,18 +60,22 @@ with socket.socket() as sock:
     while True:
         conn, _ = sock.accept()
         with conn:
-            if mode in ("http-pause", "http-reject", "http-truncated"):
+            if config["inbounds"][0]["protocol"] == "http":
                 conn.recv(1024)
                 (root / "probe-started").touch()
+                if mode == "http-exit-probe":
+                    exit_after_closing(conn)
                 if mode == "http-pause":
                     time.sleep(30)
                 elif mode == "http-truncated":
                     conn.sendall(b"HTTP/1.1 400 Bad Request\r\n")
-                else:
+                elif mode == "http-reject":
                     conn.sendall(b"HTTP/1.1 200 Bad Response\r\n")
+                else:
+                    conn.sendall(b"HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: 0\r\nProxy-Connection: close\r\n\r\n")
                 continue
             conn.recv(3)
             if mode == "exit-probe":
-                os._exit(1)
+                exit_after_closing(conn)
             conn.sendall(bytes([5,255 if mode == "reject" else 0]))
             conn.recv(1)

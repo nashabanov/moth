@@ -2,7 +2,7 @@
 
 ## Why
 
-In five abrupt daemon exits, the leftover control socket prevented the client from obtaining a session snapshot. Even after the fixture owner moved the socket, a surviving engine could still occupy the configured port. Users need to know which check failed and how to verify recovery. [Crash study](../archive/2026-11-28-macos-crash-recovery/results.md)
+In five abrupt daemon exits, the leftover control socket prevented the client from obtaining a session snapshot. Even after the fixture owner moved the socket, a surviving engine could still occupy the configured port. Users need to know which check failed and how to verify recovery. [Crash study](../2026-11-28-macos-crash-recovery/results.md)
 
 ## What Changes
 

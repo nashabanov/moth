@@ -14,11 +14,12 @@ use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::TcpStream,
     process::{Child, Command},
-    time::{sleep, timeout},
+    time::{Instant, sleep, timeout, timeout_at},
 };
 
 const PREFLIGHT: Duration = Duration::from_secs(5);
 const READINESS: Duration = Duration::from_secs(10);
+const PROBE_EXIT_GRACE: Duration = Duration::from_millis(100);
 const GRACE: Duration = Duration::from_secs(2);
 static NEXT_FILE: AtomicU64 = AtomicU64::new(0);
 
@@ -172,25 +173,10 @@ impl Session {
             ready.send(()).map_err(|_| Fault::Cancelled)?;
             permission.await.map_err(|_| Fault::Cancelled)?;
         }
-        self.effects.budget(READINESS, Fault::ReadinessTimeout);
-        let mut cmd = self.command(&exe);
-        cmd.args(["run", "-config"]).arg(&snapshot);
-        self.report(Event::Acquired(Resource::Spawn));
-        match cmd.spawn() {
-            Ok(child) => self.child = Some(child),
-            Err(_) => {
-                self.report(Event::Released(Resource::Spawn));
-                return Err(Fault::Spawn);
-            }
-        }
-        self.report(Event::Spawned);
-        self.report(Event::Acquired(Resource::Probe));
-        let result = timeout(READINESS, self.probe(endpoint))
-            .await
-            .unwrap_or(Err(Fault::ReadinessTimeout));
-        self.report(Event::Released(Resource::Probe));
-        self.check_alive()?;
-        result?;
+        let deadline = Instant::now() + READINESS;
+        self.effects.budget_until(deadline, Fault::ReadinessTimeout);
+        self.start_proxy(&exe, &snapshot, endpoint, deadline)
+            .await?;
         let at = SystemTime::now()
             .duration_since(SystemTime::UNIX_EPOCH)
             .map_err(|_| Fault::ReadinessTimeout)?;
@@ -232,6 +218,59 @@ impl Session {
         }
     }
 
+    async fn start_proxy(
+        &mut self,
+        exe: &Path,
+        snapshot: &Path,
+        endpoint: config::ProxyEndpoint,
+        deadline: Instant,
+    ) -> Result<(), Fault> {
+        // A successful connection is positive evidence of a listener before
+        // spawn. Refusal is transient, so the owned-child probe still decides readiness.
+        self.report(Event::Acquired(Resource::Probe));
+        let occupancy = timeout(PREFLIGHT, TcpStream::connect(endpoint.address)).await;
+        self.report(Event::Released(Resource::Probe));
+        match occupancy {
+            Ok(Ok(_)) => return Err(Fault::ProxyPortOccupied),
+            Ok(Err(error)) if error.kind() == io::ErrorKind::ConnectionRefused => {}
+            _ => return Err(Fault::EndpointConflict),
+        }
+        let mut cmd = self.command(exe);
+        cmd.args(["run", "-config"]).arg(snapshot);
+        self.report(Event::Acquired(Resource::Spawn));
+        match cmd.spawn() {
+            Ok(child) => self.child = Some(child),
+            Err(_) => {
+                self.report(Event::Released(Resource::Spawn));
+                return Err(Fault::Spawn);
+            }
+        }
+        self.report(Event::Spawned);
+        self.report(Event::Acquired(Resource::Probe));
+        let result = match timeout_at(deadline, self.probe(endpoint, deadline)).await {
+            Ok(result) => result,
+            Err(_) if self.helper.is_some() => Err(Fault::EndpointConflict),
+            Err(_) => Err(Fault::ReadinessTimeout),
+        };
+        self.report(Event::Released(Resource::Probe));
+        self.check_alive()?;
+        if matches!(
+            result,
+            Err(Fault::ReadinessTimeout | Fault::ReadinessRejected)
+        ) {
+            // Socket EOF can precede the child becoming waitable. Confirm an
+            // exit within the readiness budget before preferring that diagnosis.
+            let settle_by = deadline.min(Instant::now() + PROBE_EXIT_GRACE);
+            if matches!(
+                timeout_at(settle_by, self.child.as_mut().unwrap().wait()).await,
+                Ok(Ok(_))
+            ) {
+                return Err(Fault::Exited);
+            }
+        }
+        result
+    }
+
     async fn sample(
         &mut self,
         cmd: Command,
@@ -253,7 +292,11 @@ impl Session {
         }
     }
 
-    async fn probe(&mut self, proxy: config::ProxyEndpoint) -> Result<(), Fault> {
+    async fn probe(
+        &mut self,
+        proxy: config::ProxyEndpoint,
+        deadline: Instant,
+    ) -> Result<(), Fault> {
         let endpoint = proxy.address;
         let mut stream = loop {
             self.check_alive()?;
@@ -266,7 +309,7 @@ impl Session {
         // HTTP rejects the challenge and closes the connection, so attribute the
         // established socket before sending it. SOCKS keeps its negotiated socket open.
         if proxy.protocol == moth_core::observations::Protocol::Http {
-            self.attribute(endpoint, local).await?;
+            self.attribute(endpoint, local, deadline).await?;
             stream
                 .write_all(b"OPTIONS * HTTP/1.1\r\nHost: localhost\r\n\r\n")
                 .await
@@ -306,10 +349,15 @@ impl Session {
         if reply != [5, 0] {
             return Err(Fault::ReadinessRejected);
         }
-        self.attribute(endpoint, local).await
+        self.attribute(endpoint, local, deadline).await
     }
 
-    async fn attribute(&mut self, endpoint: SocketAddr, local: SocketAddr) -> Result<(), Fault> {
+    async fn attribute(
+        &mut self,
+        endpoint: SocketAddr,
+        local: SocketAddr,
+        deadline: Instant,
+    ) -> Result<(), Fault> {
         self.check_alive()?;
         let pid = self
             .child
@@ -318,6 +366,20 @@ impl Session {
             .ok_or(Fault::Exited)?;
         let mut inspect = self.command(Path::new("/usr/sbin/lsof"));
         inspect.args(["-nP", "-a", "-p", &pid.to_string(), "-iTCP", "-FnT"]);
+        self.inspect_ownership(inspect, endpoint, local, deadline)
+            .await?;
+        self.effects.budget_until(deadline, Fault::ReadinessTimeout);
+        Ok(())
+    }
+
+    async fn inspect_ownership(
+        &mut self,
+        inspect: Command,
+        endpoint: SocketAddr,
+        local: SocketAddr,
+        deadline: Instant,
+    ) -> Result<(), Fault> {
+        self.effects.budget_until(deadline, Fault::EndpointConflict);
         let bytes = self.helper(inspect, true, Fault::EndpointConflict).await?;
         let records = std::str::from_utf8(&bytes).map_err(|_| Fault::EndpointConflict)?;
         let listener = format!("n{endpoint}");
@@ -400,6 +462,83 @@ mod tests {
     use super::*;
     use moth_core::controller::Controller;
     use tokio::sync::oneshot;
+
+    #[tokio::test]
+    async fn pending_ownership_inspection_settles_on_down_or_deadline() {
+        for cancel in [true, false] {
+            let (settled, finished) = oneshot::channel();
+            let (started, entered) = oneshot::channel();
+            let mut signals = Some((settled, started));
+            let controller = Controller::with_runner(move |_, effects| {
+                let (settled, started) = signals.take().unwrap();
+                async move {
+                    let mut stop = effects.stop.clone();
+                    let mut session = Session {
+                        effects,
+                        directory: "/".into(),
+                        file: None,
+                        helper: None,
+                        helper_kind: Resource::Helper,
+                        child: None,
+                    };
+                    let budget = if cancel {
+                        Duration::from_secs(5)
+                    } else {
+                        Duration::from_millis(50)
+                    };
+                    let deadline = Instant::now() + budget;
+                    session
+                        .effects
+                        .budget_until(deadline, Fault::ReadinessTimeout);
+                    session.report(Event::Acquired(Resource::Probe));
+                    let mut inspect = session.command(Path::new("/bin/sleep"));
+                    inspect.arg("30");
+                    {
+                        let inspection = session.inspect_ownership(
+                            inspect,
+                            "127.0.0.1:1080".parse().unwrap(),
+                            "127.0.0.1:1081".parse().unwrap(),
+                            deadline,
+                        );
+                        tokio::pin!(inspection);
+                        // First poll acquires the helper and blocks on its output.
+                        std::future::poll_fn(|cx| {
+                            assert!(inspection.as_mut().poll(cx).is_pending());
+                            std::task::Poll::Ready(())
+                        })
+                        .await;
+                        started.send(()).unwrap();
+                        tokio::select! {
+                            biased;
+                            _ = stop.changed() => {}
+                            result = inspection => panic!("slow inspection completed unexpectedly: {result:?}"),
+                        }
+                    }
+                    assert!(session.helper.is_some());
+                    session.cleanup().await.unwrap();
+                    assert!(session.helper.is_none());
+                    settled.send(()).unwrap();
+                }
+            });
+            let up = controller.start(Input::new(vec![], "/".into()));
+            timeout(Duration::from_secs(2), entered)
+                .await
+                .unwrap()
+                .unwrap();
+            if cancel {
+                let down = controller.stop();
+                assert_eq!(up.await.unwrap(), Err(Fault::Cancelled));
+                assert!(down.await.unwrap().unwrap().owned.is_empty());
+            } else {
+                assert_eq!(up.await.unwrap(), Err(Fault::EndpointConflict));
+            }
+            timeout(Duration::from_secs(2), finished)
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(controller.stop().await.unwrap().unwrap().owned.is_empty());
+        }
+    }
 
     #[tokio::test]
     async fn failed_file_removal_can_be_retried_by_the_same_owner() {

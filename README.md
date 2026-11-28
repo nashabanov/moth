@@ -21,6 +21,26 @@ A successful status query exits zero, including when the reported phase is `fail
 
 The daemon uses a private Unix socket under the macOS per-user temporary directory and inherits its initial engine search path from the client that started it. SIGINT or SIGTERM sent to the daemon drains the session and closes the socket. If cleanup fails, inspect the outstanding resources with status and retry down. Forced termination can leave a stale endpoint or child. Moth preserves entries whose ownership it cannot establish.
 
+### Recovering after an interrupted daemon
+
+If the control socket is unreachable, Moth cannot report the proxy state. Inspect the private runtime directory, using the configured `MOTH_RUNTIME_DIR` when set.
+
+```sh
+runtime_dir=${MOTH_RUNTIME_DIR:-"$(getconf DARWIN_USER_TEMP_DIR)moth"}
+ls -ld "$runtime_dir" "$runtime_dir/control.sock"
+lsof -nP -a -U -- "$runtime_dir/control.sock"
+```
+
+Check the directory and socket types, owners and permissions. Compare any live socket holder with the Moth daemon you started or with the service owner's records. A filename, executable name, PID or free advisory lock alone cannot establish ownership. If evidence remains inconclusive, leave the entry in place and contact the operator responsible for the service. Once that operator resolves the verified conflict, explicitly retry the original `moth up` command.
+
+If startup reports an occupied proxy port or cannot verify its listener, inspect TCP listeners on the configured port. Substitute your local inbound port for 1080.
+
+```sh
+lsof -nP -a -iTCP:1080 -sTCP:LISTEN
+```
+
+Compare the loopback address and port with your inbound configuration and confirm which service owns the listener. If ownership is unclear, leave it running and consult the responsible operator. After the owner resolves the conflict, run `moth up --config /path/to/config.json` or `moth up --profile ID` again. From a second shell, run `moth status --json` and confirm that `phase` is `connected` and `ready_at_unix_ms` has a value.
+
 ## Configuration
 
 Use one explicit unauthenticated loopback TCP inbound (SOCKS5 or HTTP) and one outbound. Moth accepts raw TCP for VLESS and Trojan, plus VLESS over XHTTP/TLS in packet-up mode. Import a regular JSON file up to 1 MiB. It supports flat server settings and the single-server Xray forms `vnext/users` and `servers`. The supported stream settings include inline TLS or REALITY client parameters. The schema rejects unknown fields, external file references, custom routing, UDP and additional listeners.
@@ -90,7 +110,9 @@ moth tui
 
 `check` sends one HEAD request through the active proxy, resolves the destination through the proxy and verifies TLS. Supply an HTTPS host with an optional port. A 2xx response records elapsed milliseconds from the start of the proxy request until response headers arrive. Redirects, connection failures and the ten-second total timeout produce a failed observation and a nonzero exit. One check can run at a time. Losing the client leaves an accepted check running. Down or replacement cancels the old generation's check.
 
-`observe` reads the latest generation snapshot, including local protocol, check outcome and timestamped traffic. Snapshot version 3 requires a compatible daemon. The legacy `status --json` reply keeps version 1. Observe and check contact a running daemon. Neither command sends the destination to other clients in its output.
+`observe` reads the latest generation snapshot, including local protocol, the last check result and timestamp, current check progress, and timestamped traffic. The human-readable view shows the result's age when the client clock can determine it. A new check can be in progress while the previous result remains visible. A failed check describes that request, and local readiness is reported separately. Run an explicit check when you want fresh evidence after the path recovers.
+
+Snapshot version 3 requires a compatible daemon. Older daemons that support the snapshot may omit progress, which the human-readable view shows as unknown. The legacy `status --json` reply keeps version 1. Observe and check contact a running daemon. Neither command includes the destination in its output.
 
 Traffic shows bytes received and sent across the Xray process's currently observable sockets. It includes loopback traffic and protocol overhead. On macOS the daemon samples nettop at up to one sample per second. A missing row produces null byte counts. A decrease, missing row or reappearance sets `discontinuity` on that sample. Closing a socket can lower either count. Sampling begins anew for each generation.
 
@@ -101,5 +123,13 @@ In `moth tui`, use the arrow keys to select a saved profile, Enter to start or s
 Run `cargo fmt --check`, `cargo build --locked` and `cargo test --locked`. The macOS baseline uses a synthetic Python 3 engine, loopback sockets and the system lsof. The HTTPS fixture uses OpenSSL and an ephemeral test root. Run the installed-engine suite with `cargo test --locked -- --ignored` on a machine with Python 3.11+, curl and loopback port 1080 available. The transport suite validates generated configs, negotiates SOCKS, sends an HTTP request through a local Xray peer, then checks listener release. Both VLESS and Trojan passed validation, local negotiation, socket attribution and teardown on macOS 27.0.1 arm64 with Xray 26.11.9.
 
 The dashboard workflow exercises HTTP forwarding, HTTPS CONNECT, TLS verification, cancellation and socket byte sampling against a controlled peer. It runs the TUI in a pseudo-terminal alongside an independent CLI and checks terminal settings, listener release, daemon exit and private snapshot removal.
+
+The opt-in recovery fixtures use a locally built binary and private loopback resources.
+
+```sh
+python3 openspec/changes/archive/2026-11-28-macos-crash-recovery/experiment/run.py --binary target/debug/moth --verify-recovery
+python3 openspec/changes/archive/2026-11-28-macos-sleep-network-changes/origin-failures/run.py target/debug/moth --verify-progress
+python3 openspec/changes/archive/2026-11-28-macos-sleep-network-changes/client-lifecycle/run.py target/debug/moth --verify-progress
+```
 
 The project declares the Rust toolchain in mise.toml. See the [product baseline](docs/baseline.md), [decision records](docs/adr), [foreground connection proposal](openspec/changes/archive/2026-11-28-foreground-connection/proposal.md) and [research plan](docs/research.md).

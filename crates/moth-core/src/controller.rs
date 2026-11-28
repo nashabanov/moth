@@ -8,6 +8,12 @@ type Reply = oneshot::Sender<ResultSnapshot>;
 type CheckFuture = std::pin::Pin<Box<dyn Future<Output = crate::observations::Check> + Send>>;
 type CheckOperation = Box<dyn Fn(url::Url) -> CheckFuture + Send>;
 
+struct PendingCheck {
+    id: CheckId,
+    future: CheckFuture,
+    reply: Reply,
+}
+
 enum Message {
     Up(Input, Reply),
     Down(Reply),
@@ -16,7 +22,7 @@ enum Message {
     Budget(Generation, Instant, Fault),
     Checker(Generation, CheckOperation),
     Check(url::Url, Reply),
-    Checked(Generation, crate::observations::Check),
+    Checked(CheckId, crate::observations::Check),
     HostGone,
 }
 
@@ -42,11 +48,12 @@ impl Effects {
             .send(Message::Checker(self.generation, operation));
     }
     pub fn budget(&self, duration: Duration, cause: Fault) {
-        let _ = self.events.send(Message::Budget(
-            self.generation,
-            Instant::now() + duration,
-            cause,
-        ));
+        self.budget_until(Instant::now() + duration, cause);
+    }
+    pub fn budget_until(&self, deadline: Instant, cause: Fault) {
+        let _ = self
+            .events
+            .send(Message::Budget(self.generation, deadline, cause));
     }
     pub fn report(&self, event: Event) {
         let _ = self
@@ -110,8 +117,7 @@ impl Controller {
             let mut deadline = None;
             let mut timeout_cause = Fault::Cleanup;
             let mut checker: Option<CheckOperation> = None;
-            let mut check = None;
-            let mut waiter: Option<Reply> = None;
+            let mut check: Option<PendingCheck> = None;
             let mut host_gone = false;
             loop {
                 let message = tokio::select! {
@@ -129,9 +135,13 @@ impl Controller {
                         Message::Observation(model.status().generation, event)
                     }
                     Some(message) = rx.recv() => message,
-                    result=async{check.as_mut().expect("pending check").await},if check.is_some()=>Message::Checked(model.status().generation,result),
+                    completed = async {
+                        let check = check.as_mut().expect("pending check");
+                        Message::Checked(check.id, check.future.as_mut().await)
+                    }, if check.is_some() => completed,
                 };
                 let was = model.status().phase;
+                let mut check_reply = None;
                 match message {
                     Message::Checker(g, operation) => {
                         if model.status().generation == g {
@@ -139,20 +149,28 @@ impl Controller {
                         }
                     }
                     Message::Check(origin, reply) => {
-                        if model.status().phase != Phase::Connected || waiter.is_some() {
-                            let _ = reply.send(Err(Fault::Conflict));
-                        } else if let Some(operation) = &checker {
-                            waiter = Some(reply);
-                            check = Some(operation(origin));
+                        if let Some(operation) = &checker {
+                            match model.begin_check() {
+                                Ok(id) => {
+                                    check = Some(PendingCheck {
+                                        id,
+                                        future: operation(origin),
+                                        reply,
+                                    })
+                                }
+                                Err(fault) => {
+                                    let _ = reply.send(Err(fault));
+                                }
+                            }
                         } else {
                             let _ = reply.send(Err(Fault::Conflict));
                         }
                     }
-                    Message::Checked(g, result) => {
-                        check = None;
-                        model.observe(g, Event::Check(result));
-                        if let Some(reply) = waiter.take() {
-                            let _ = reply.send(Ok(model.status().clone()));
+                    Message::Checked(id, result) => {
+                        if model.complete_check(id, result)
+                            && let Some(completed) = check.take()
+                        {
+                            check_reply = Some((completed.reply, Ok(model.status().clone())));
                         }
                     }
                     Message::Up(input, reply) => match model.up(input.clone()) {
@@ -234,12 +252,15 @@ impl Controller {
                     checker = None;
                 }
                 if snapshot.phase != Phase::Connected
-                    && let Some(reply) = waiter.take()
+                    && let Some(cancelled) = check.take()
                 {
-                    check = None;
-                    let _ = reply.send(Err(Fault::Cancelled));
+                    drop(cancelled.future);
+                    check_reply = Some((cancelled.reply, Err(Fault::Cancelled)));
                 }
                 published.send_replace(snapshot.clone());
+                if let Some((reply, result)) = check_reply {
+                    let _ = reply.send(result);
+                }
                 if was != snapshot.phase {
                     let _ = phases.send(snapshot.clone());
                 }
@@ -353,6 +374,32 @@ mod tests {
 mod diagnostic_tests {
     use super::*;
     #[tokio::test]
+    async fn admitted_check_is_visible_after_its_waiter_exits() {
+        let c = Controller::with_runner(|_, mut effects| async move {
+            effects.set_checker(|_| std::future::pending());
+            effects.report(Event::Spawned);
+            effects.report(Event::Ready(Duration::ZERO));
+            effects.stop.changed().await.unwrap();
+            effects.report(Event::Released(Resource::Child));
+        });
+        let origin = crate::observations::origin("https://localhost").unwrap();
+        c.start(Input::new(vec![], "/".into()))
+            .await
+            .unwrap()
+            .unwrap();
+        drop(c.check(origin.clone()));
+        assert_eq!(c.check(origin).await.unwrap(), Err(Fault::CheckInProgress));
+        assert_eq!(
+            c.status().observations.check_progress,
+            Some(crate::observations::CheckProgress::Checking)
+        );
+        let stopped = c.stop().await.unwrap().unwrap();
+        assert!(
+            stopped.observations.check_progress == Some(crate::observations::CheckProgress::Idle)
+        );
+    }
+
+    #[tokio::test]
     async fn serialized_admission_cancels_one_check_and_rejects_overlap() {
         let c = Controller::with_runner(|_, mut effects| async move {
             effects.set_checker(|_| std::future::pending());
@@ -366,8 +413,8 @@ mod diagnostic_tests {
         c.start(input.clone()).await.unwrap().unwrap();
         let first = c.check(origin.clone());
         let overlap = c.check(origin);
+        assert_eq!(overlap.await.unwrap(), Err(Fault::CheckInProgress));
         let down = c.stop();
-        assert_eq!(overlap.await.unwrap(), Err(Fault::Conflict));
         assert_eq!(first.await.unwrap(), Err(Fault::Cancelled));
         down.await.unwrap().unwrap();
         assert!(

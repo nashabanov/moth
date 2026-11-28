@@ -57,7 +57,7 @@ impl Endpoint {
         };
         Self::at(directory)
     }
-    fn at(directory: PathBuf) -> Result<Self> {
+    pub(crate) fn at(directory: PathBuf) -> Result<Self> {
         let directory =
             moth_user_paths::private_path(directory).map_err(|_| Error::UnsafeEndpoint)?;
         let socket = directory.join("control.sock");

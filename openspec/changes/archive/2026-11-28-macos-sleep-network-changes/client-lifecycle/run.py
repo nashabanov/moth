@@ -45,8 +45,9 @@ def listener_owner(number):
 
 
 class Lab:
-    def __init__(self, binary, root, stack):
+    def __init__(self, binary, root, stack, verify_progress):
         self.binary, self.root = binary, root
+        self.verify_progress = verify_progress
         self.runtime = root / "run"
         self.runtime.mkdir(mode=0o700)
         key, cert = certificate(root)
@@ -153,16 +154,34 @@ def disconnect_cases(lab):
     for action in ("complete", "down", "switch"):
         old = lab.up()
         old_pid = lab.engine(lab.initial)
+        previous = None
+        if lab.verify_progress:
+            assert lab.observe()["observations"]["check_progress"] == "idle"
+            seeded = lab.check("reachable")
+            assert seeded.returncode == 0
+            previous = json.loads(seeded.stdout)["observations"]["check"]
         origin = lab.origins[f"detached-{action}"]
         with held_check(lab.binary, lab.env, origin) as initiating:
             initiating.kill()
             assert initiating.wait(2) == -9
             assert lab.cli("status", "--json")["generation"] == old["generation"]
-            assert lab.observe()["observations"]["check"] is None
+            pending = lab.observe()
+            assert pending["observations"]["check"] == previous
+            if lab.verify_progress:
+                assert pending["observations"]["check_progress"] == "checking"
+                human = lab.cli("observe")
+                assert "Check progress: Checking" in human
+                assert str(previous["observed_at_unix_ms"]) in human
+                assert "127.0.0.1" not in human
+                assert not lab.origins["detached-overlap"].received.is_set()
             overlapping = lab.check("detached-overlap")
             assert overlapping.returncode != 0 and not overlapping.stdout
             assert not lab.origins["detached-overlap"].received.is_set()
-            assert b"conflict" in overlapping.stderr.lower()
+            if lab.verify_progress:
+                assert b"check" in overlapping.stderr.lower()
+                assert b"already in progress" in overlapping.stderr.lower()
+            else:
+                assert b"conflict" in overlapping.stderr.lower()
             independent = "conflict"
             if action == "down":
                 lab.cli("down")
@@ -177,13 +196,15 @@ def disconnect_cases(lab):
             origin.release.set()
             assert origin.finished.wait(3)
             if action == "complete":
-                eventual(lambda: lab.observe()["observations"]["check"] is not None,
+                eventual(lambda: lab.observe()["observations"]["check"] != previous,
                          "detached check did not publish")
                 current = lab.observe()
                 assert current["generation"] == old["generation"]
                 assert current["observations"]["check"]["outcome"] == "reachable"
             else:
                 assert lab.observe()["observations"]["check"] is None
+            if lab.verify_progress:
+                assert lab.observe()["observations"]["check_progress"] == "idle"
             if action != "down":
                 fresh = lab.check("reachable")
                 assert fresh.returncode == 0
@@ -226,6 +247,10 @@ def cycle(lab, trial):
         assert loss_result != "reachable" and not lab.origins["offline"].received.is_set()
         still = lab.cli("status", "--json")
         assert still["phase"] == "connected" and still["ready_at_unix_ms"] == old["ready_at_unix_ms"]
+        if lab.verify_progress:
+            observed = lab.observe()["observations"]
+            assert observed["check_progress"] == "idle"
+            assert observed["check"] == json.loads(loss.stdout)["observations"]["check"]
         assert lab.engine(lab.initial) == old_pid and lab.snapshots() == 1
         started = time.monotonic_ns()
         with process("xray", "run", "-config", lab.server) as restored:
@@ -233,6 +258,10 @@ def cycle(lab, trial):
             success = lab.check("reachable")
             timings["restore_to_reachable"] = round((time.monotonic_ns() - started) / 1e6, 3)
             assert success.returncode == 0 and outcome(success) == (old["generation"], "reachable")
+            if lab.verify_progress:
+                observed = lab.observe()["observations"]
+                assert observed["check_progress"] == "idle"
+                assert observed["check"] == json.loads(success.stdout)["observations"]["check"]
             assert lab.engine(lab.initial) == old_pid
             measure(timings, "switch", lambda: lab.cli("switch", "--profile", lab.profile))
             new = lab.observe()
@@ -259,6 +288,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=lambda p: str(Path(p).resolve(strict=True)))
     parser.add_argument("--cycles", type=int, default=32)
+    parser.add_argument("--verify-progress", action="store_true")
     args = parser.parse_args()
     if args.cycles < 1:
         parser.error("cycle count must be positive")
@@ -270,7 +300,7 @@ def main():
            topology="loopback", cycles=args.cycles)
     with tempfile.TemporaryDirectory(prefix="moth-client-", dir="/private/tmp") as directory:
         with contextlib.ExitStack() as stack:
-            lab = Lab(args.binary, Path(directory), stack)
+            lab = Lab(args.binary, Path(directory), stack, args.verify_progress)
             with process("xray", "run", "-config", lab.server) as peer:
                 wait_port(lab.remote, peer)
                 disconnect_cases(lab)

@@ -6,6 +6,7 @@ import http.server
 import json
 import os
 import pty
+import re
 import select
 import socket
 import ssl
@@ -72,8 +73,30 @@ def until(read, accept, seconds=6):
     raise AssertionError("Timed out waiting for fixture state")
 
 
+def screen(raw):
+    rows = [[" "] * 140 for _ in range(30)]
+    row, column = 0, 0
+    for token in re.split(r"(\x1b\[[0-?]*[ -/]*[@-~])", raw.decode(errors="ignore")):
+        if token.startswith("\x1b["):
+            if token.endswith(("H", "f")):
+                position = (token[2:-1] or "1;1").split(";")
+                row, column = (int(value or "1") - 1 for value in (position + ["1"])[:2])
+            elif token == "\x1b[2J":
+                rows = [[" "] * 140 for _ in range(30)]
+            continue
+        for character in token:
+            if character == "\r":
+                column = 0
+            elif character == "\n":
+                row += 1
+            elif character.isprintable() and 0 <= row < 30 and 0 <= column < 140:
+                rows[row][column] = character
+                column += 1
+    return "\n".join("".join(row) for row in rows)
+
+
 @contextlib.contextmanager
-def dashboard(binary, env):
+def dashboard(binary, env, expected=(), private=()):
     master, slave = pty.openpty()
     original = termios.tcgetattr(slave)
     fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 30, 140, 0, 0))
@@ -86,9 +109,10 @@ def dashboard(binary, env):
             def read():
                 if select.select([master], [], [], 0.1)[0]:
                     stream.extend(os.read(master, 16384))
-                return stream
+                return screen(stream)
 
-            until(read, lambda data: b"Fixture" in data)
+            until(read, lambda visible: all(item in visible for item in ("Fixture", *expected)))
+            assert all(item.encode() not in stream for item in private)
             finished = threading.Event()
 
             def drain():
@@ -262,6 +286,8 @@ def verify(root, binary):
             )
             assert active["observations"]["protocol"] == "http"
             assert active["observations"]["check"] is None
+            assert active["observations"]["check_progress"] == "idle"
+            assert "Check: Untested\nCheck progress: Idle" in cli("observe")
 
             def counters(snapshot):
                 return (snapshot["observations"]["traffic"] or {}).get("bytes")
@@ -303,7 +329,9 @@ def verify(root, binary):
             assert check(tls, False)["outcome"] == "response"
             tls.code = 204
             tls.delay = True
-            assert check(tls, False)["outcome"] == "timeout"
+            timed_out = check(tls, False)
+            assert timed_out["outcome"] == "timeout"
+            local_ready = observe()["ready_at_unix_ms"]
             assert observe()["phase"] == "connected"
             tls.entered.clear()
             with subprocess.Popen(
@@ -321,7 +349,28 @@ def verify(root, binary):
                     f"https://127.0.0.1:{tls.server_port}",
                     ok=False,
                 )
-                assert observe()["phase"] == "connected"
+                pending = observe()
+                assert pending["phase"] == "connected"
+                assert pending["ready_at_unix_ms"] == local_ready
+                assert pending["observations"]["check_progress"] == "checking"
+                assert pending["observations"]["check"] == timed_out
+                timestamp = timed_out["observed_at_unix_ms"]
+                private = f"127.0.0.1:{tls.server_port}"
+                cli_view = cli("observe")
+                assert f"Check: Timeout at {timestamp} (" in cli_view
+                assert "ms ago)" in cli_view and "Check progress: Checking" in cli_view
+                assert private not in cli_view
+                with dashboard(
+                    binary, env,
+                    expected=(
+                        f"Local ready: {local_ready}",
+                        f"Check: Timeout at {timestamp} (",
+                        "ms ago)",
+                        "Check progress: Checking",
+                    ),
+                    private=(private,),
+                ):
+                    pass
                 cli("down")
                 tls.release.set()
         assert observe()["phase"] == "disconnected"

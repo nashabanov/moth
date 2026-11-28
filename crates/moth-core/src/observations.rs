@@ -33,11 +33,29 @@ pub struct Traffic {
     pub bytes: Option<Bytes>,
     pub discontinuity: bool,
 }
-#[derive(Default, Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CheckProgress {
+    Idle,
+    Checking,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Observations {
     pub protocol: Option<Protocol>,
     pub check: Option<Check>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub check_progress: Option<CheckProgress>,
     pub traffic: Option<Traffic>,
+}
+impl Default for Observations {
+    fn default() -> Self {
+        Self {
+            protocol: None,
+            check: None,
+            check_progress: Some(CheckProgress::Idle),
+            traffic: None,
+        }
+    }
 }
 impl std::fmt::Display for Check {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -61,26 +79,36 @@ impl std::fmt::Display for Traffic {
         Ok(())
     }
 }
-impl std::fmt::Display for Observations {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl Observations {
+    pub fn display_at(&self, now_unix_ms: Option<u64>) -> String {
         let protocol = match self.protocol {
             Some(Protocol::Http) => "HTTP",
             Some(Protocol::Socks5) => "SOCKS5",
             None => "Unavailable",
         };
-        let check = self
-            .check
-            .map_or_else(|| "Untested".into(), |v| v.to_string());
+        let check = self.check.map_or_else(
+            || "Untested".into(),
+            |result| {
+                let display = result.to_string();
+                match now_unix_ms.and_then(|now| now.checked_sub(result.observed_at_unix_ms)) {
+                    Some(age) => format!("{display} ({age} ms ago)"),
+                    None => display,
+                }
+            },
+        );
+        let progress = match self.check_progress {
+            Some(CheckProgress::Idle) => "Idle",
+            Some(CheckProgress::Checking) => "Checking",
+            None => "Unknown",
+        };
         let traffic = self
             .traffic
             .map_or_else(|| "Unavailable".into(), |v| v.to_string());
-        write!(
-            f,
-            "Protocol: {protocol}\nCheck: {check}\nTraffic: {traffic}"
+        format!(
+            "Protocol: {protocol}\nCheck: {check}\nCheck progress: {progress}\nTraffic: {traffic}"
         )
     }
-}
-impl Observations {
+
     pub(crate) fn sample(&mut self, at: u64, bytes: Option<Bytes>) {
         let discontinuity = match (self.traffic, bytes) {
             (_, None) => true,

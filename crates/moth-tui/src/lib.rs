@@ -18,7 +18,7 @@ use ratatui::{
 };
 use std::{
     io::{self, IsTerminal},
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 use uuid::Uuid;
 
@@ -97,9 +97,9 @@ impl View {
         });
         self.selected = Some(self.profiles[index].0);
     }
-    fn draw(&self, f: &mut Frame, pending: bool) {
+    fn draw(&self, f: &mut Frame, pending: bool, now_unix_ms: Option<u64>) {
         let [details, list, message, keys] = Layout::vertical([
-            Constraint::Length(8),
+            Constraint::Length(9),
             Constraint::Min(1),
             Constraint::Length(2),
             Constraint::Length(2),
@@ -108,7 +108,13 @@ impl View {
         let body = match &self.status {
             None => self.availability.clone(),
             Some(s) => {
-                let o = s.observations.unwrap_or_default();
+                let details = s
+                    .observations
+                    .unwrap_or_else(|| moth_core::observations::Observations {
+                        check_progress: None,
+                        ..Default::default()
+                    })
+                    .display_at(now_unix_ms);
                 let profile = s
                     .profile
                     .map(|p| p.id.to_string())
@@ -122,7 +128,7 @@ impl View {
                     .map(|v| format!("{v:?}"))
                     .unwrap_or_else(|| "None".into());
                 format!(
-                    "{:?}   generation {}   profile {profile}\nLocal ready: {ready}\n{o}\nFailure: {failure}   cleanup failed: {}",
+                    "{:?}   generation {}   profile {profile}\nLocal ready: {ready}\n{details}\nFailure: {failure}   cleanup failed: {}",
                     s.phase, s.generation, s.cleanup_failed
                 )
             }
@@ -243,7 +249,11 @@ pub async fn run(launch: fn() -> ipc::Result<()>) -> io::Result<()> {
             view.apply(update);
         }
         if redraw {
-            terminal.draw(|f| view.draw(f, acting))?;
+            let now = SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .ok()
+                .and_then(|at| u64::try_from(at.as_millis()).ok());
+            terminal.draw(|f| view.draw(f, acting, now))?;
             redraw = false;
         }
         let mut action = None;
@@ -298,12 +308,16 @@ mod tests {
     use super::*;
     use moth_core::{
         lifecycle::{Fault, Snapshot},
-        observations::{Check, CheckOutcome},
+        observations::{Check, CheckOutcome, CheckProgress, Protocol},
     };
     use ratatui::backend::TestBackend;
     fn render(view: &View, width: u16) -> String {
+        render_at(view, width, 100)
+    }
+
+    fn render_at(view: &View, width: u16, now: u64) -> String {
         let mut terminal = Terminal::new(TestBackend::new(width, 22)).unwrap();
-        terminal.draw(|f| view.draw(f, false)).unwrap();
+        terminal.draw(|f| view.draw(f, false, Some(now))).unwrap();
         let buffer = terminal.backend().buffer();
         buffer
             .content
@@ -331,6 +345,7 @@ mod tests {
             ..Default::default()
         });
         status.observations = Some(moth_core::observations::Observations {
+            check_progress: None,
             check: Some(Check {
                 outcome: CheckOutcome::Timeout,
                 observed_at_unix_ms: 10,
@@ -339,10 +354,48 @@ mod tests {
             ..Default::default()
         });
         view.status = Some(status);
-        assert!(render(&view, 80).contains("Timeout"));
+        assert!(render(&view, 80).contains("Timeout at 10 (90 ms ago)"));
+        assert!(render(&view, 80).contains("Check progress: Unknown"));
         assert!(!render(&view, 80).contains("Some("));
         render(&view, 12);
     }
+    #[test]
+    fn render_check_progress_separately_from_the_last_result_and_local_readiness() {
+        for protocol in [Protocol::Socks5, Protocol::Http] {
+            let mut snapshot = Snapshot {
+                phase: Phase::Connected,
+                ready_at: Some(Duration::from_millis(5)),
+                ..Default::default()
+            };
+            snapshot.observations.protocol = Some(protocol);
+            let mut view = View::default();
+            view.status = Some(Status::observed(snapshot.clone()));
+            let untested = render(&view, 100);
+            assert!(untested.contains("Check: Untested"));
+            assert!(untested.contains("Check progress: Idle"));
+
+            let prior = Check {
+                observed_at_unix_ms: 25,
+                outcome: CheckOutcome::Reachable,
+                elapsed_ms: Some(10),
+            };
+            snapshot.observations.check = Some(prior);
+            snapshot.observations.check_progress = Some(CheckProgress::Checking);
+            view.status = Some(Status::observed(snapshot.clone()));
+            let pending = render(&view, 100);
+            assert!(pending.contains("Local ready: 5"));
+            assert!(pending.contains("Reachable at 25 (10 ms elapsed) (75 ms ago)"));
+            assert!(pending.contains("Check progress: Checking"));
+            let skew = render_at(&view, 100, 20);
+            assert!(skew.contains("Reachable at 25 (10 ms elapsed)"));
+            assert!(!skew.contains("ms ago"));
+            assert_eq!(
+                view.status.unwrap().observations.unwrap().check,
+                Some(prior)
+            );
+        }
+    }
+
     #[test]
     fn uncertain_and_conflicting_actions_require_fresh_state() {
         for error in [Error::Lifecycle(Fault::Conflict), Error::OutcomeUnknown] {

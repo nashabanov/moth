@@ -1,3 +1,4 @@
+use crate::observations::{Check, CheckProgress};
 use std::{collections::BTreeSet, path::PathBuf, sync::Arc, time::Duration};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -70,6 +71,7 @@ pub enum Process {
 pub enum Fault {
     Cancelled,
     Conflict,
+    CheckInProgress,
     InvalidConfig,
     MissingBinary,
     DiscoveryTimeout,
@@ -77,6 +79,7 @@ pub enum Fault {
     Validation,
     Spawn,
     EndpointConflict,
+    ProxyPortOccupied,
     ReadinessRejected,
     ReadinessTimeout,
     Exited,
@@ -89,6 +92,9 @@ impl Fault {
         match self {
             Self::Cancelled => "Start was cancelled by a stop request.",
             Self::Conflict => "Wait for cleanup or stop the current session before changing input.",
+            Self::CheckInProgress => {
+                "A destination check is already in progress. Use moth observe and retry after it completes."
+            }
             Self::InvalidConfig => {
                 "Check the file and the supported Xray JSON fields in the README."
             }
@@ -100,7 +106,10 @@ impl Fault {
             Self::Validation => "Check the config locally with xray run -test -config PATH.",
             Self::Spawn => "Check the executable permissions and the config directory.",
             Self::EndpointConflict => {
-                "Check the loopback port and the availability of system lsof."
+                "Could not verify ownership of the configured loopback proxy listener. Inspect its owner and check that system lsof is available before retrying."
+            }
+            Self::ProxyPortOccupied => {
+                "The configured loopback proxy port had a listener before launch. Inspect the configured loopback proxy listener and verify its owner before retrying."
             }
             Self::ReadinessRejected => {
                 "Check that the loopback listener speaks the configured HTTP or unauthenticated SOCKS5 protocol."
@@ -156,16 +165,23 @@ pub enum Event {
     Spawned,
     Ready(Duration),
     Protocol(crate::observations::Protocol),
-    Check(crate::observations::Check),
     Sample(u64, Option<crate::observations::Bytes>),
     Failure(Fault),
     CleanupFailed,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CheckId {
+    generation: Generation,
+    sequence: u64,
 }
 
 #[derive(Default)]
 pub struct Model {
     status: Snapshot,
     input: Option<Input>,
+    next_check: u64,
+    pending_check: Option<CheckId>,
 }
 
 impl Model {
@@ -175,7 +191,7 @@ impl Model {
                 generation,
                 ..Default::default()
             },
-            input: None,
+            ..Default::default()
         }
     }
     pub fn status(&self) -> &Snapshot {
@@ -202,6 +218,37 @@ impl Model {
         }
     }
 
+    pub fn begin_check(&mut self) -> Result<CheckId, Fault> {
+        if self.status.phase != Phase::Connected {
+            return Err(Fault::Conflict);
+        }
+        if self.pending_check.is_some() {
+            return Err(Fault::CheckInProgress);
+        }
+        let id = CheckId {
+            generation: self.status.generation,
+            sequence: self.next_check,
+        };
+        self.next_check += 1;
+        self.pending_check = Some(id);
+        self.status.observations.check_progress = Some(CheckProgress::Checking);
+        Ok(id)
+    }
+
+    pub fn complete_check(&mut self, id: CheckId, result: Check) -> bool {
+        if self.pending_check != Some(id) {
+            return false;
+        }
+        self.clear_pending_check();
+        self.status.observations.check = Some(result);
+        true
+    }
+
+    fn clear_pending_check(&mut self) {
+        self.pending_check = None;
+        self.status.observations.check_progress = Some(CheckProgress::Idle);
+    }
+
     pub fn down(&mut self) -> Down {
         let phase = self.status.phase;
         match phase {
@@ -215,6 +262,7 @@ impl Model {
                 Down::Done
             }
             _ => {
+                self.clear_pending_check();
                 self.status.phase = Phase::Disconnecting;
                 self.status.ready_at = None;
                 self.status.cleanup_failed = false;
@@ -236,9 +284,6 @@ impl Model {
             }
             Event::Sample(at, bytes) if s.phase == Phase::Connected => {
                 s.observations.sample(at, bytes)
-            }
-            Event::Check(result) if s.phase == Phase::Connected => {
-                s.observations.check = Some(result)
             }
             Event::Acquired(kind) => {
                 s.owned.insert(kind);
@@ -278,6 +323,9 @@ impl Model {
                 }
             }
             _ => {}
+        }
+        if s.phase != Phase::Connected {
+            self.clear_pending_check();
         }
     }
 }

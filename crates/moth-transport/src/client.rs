@@ -11,7 +11,23 @@ use tokio::{
 async fn connect(
     endpoint: &Endpoint,
     start: bool,
-    launch: fn() -> Result<()>,
+    launch: impl FnOnce() -> Result<()>,
+    budget: Duration,
+) -> Result<UnixStream> {
+    let mut timeout_error = Error::Timeout;
+    timeout(
+        budget,
+        connect_inner(endpoint, start, launch, &mut timeout_error),
+    )
+    .await
+    .map_err(|_| timeout_error)?
+}
+
+async fn connect_inner(
+    endpoint: &Endpoint,
+    start: bool,
+    launch: impl FnOnce() -> Result<()>,
+    timeout_error: &mut Error,
 ) -> Result<UnixStream> {
     match endpoint.connect().await {
         Ok(Some(stream)) => return Ok(stream),
@@ -22,6 +38,7 @@ async fn connect(
         // bind and listen are separate syscalls. Allow an existing socket
         // one short handoff interval, without ever replacing it.
         Err(Error::EndpointOccupied) if start => {
+            *timeout_error = Error::EndpointOccupied;
             sleep(Duration::from_millis(25)).await;
             return endpoint.connect().await?.ok_or(Error::Unavailable);
         }
@@ -32,7 +49,8 @@ async fn connect(
         sleep(Duration::from_millis(25)).await;
         match endpoint.connect().await {
             Ok(Some(stream)) => return Ok(stream),
-            Ok(None) | Err(Error::EndpointOccupied) => continue,
+            Ok(None) => *timeout_error = Error::Timeout,
+            Err(Error::EndpointOccupied) => *timeout_error = Error::EndpointOccupied,
             Err(error) => return Err(error),
         }
     }
@@ -42,12 +60,13 @@ async fn connect(
 /// Once submitted, a mutation with a lost reply returns OutcomeUnknown.
 pub async fn execute(request: Request, launch: fn() -> Result<()>) -> Result<Status> {
     let endpoint = Endpoint::discover()?;
-    let mut stream = timeout(
+    let mut stream = connect(
+        &endpoint,
+        matches!(request, Request::Up(_)),
+        launch,
         Duration::from_secs(5),
-        connect(&endpoint, matches!(request, Request::Up(_)), launch),
     )
-    .await
-    .map_err(|_| Error::Timeout)??;
+    .await?;
     exchange(&mut stream, &request).await
 }
 
@@ -85,6 +104,37 @@ async fn exchange(stream: &mut UnixStream, request: &Request) -> Result<Status> 
 mod tests {
     use super::*;
     use tokio::io::AsyncWriteExt;
+
+    #[tokio::test]
+    async fn bootstrap_deadline_preserves_a_verified_refusal() {
+        use std::{
+            fs::{self, Permissions},
+            os::unix::{fs::PermissionsExt, net::UnixListener},
+        };
+
+        let root = tempfile::tempdir().unwrap();
+        let runtime = root.path().join("run");
+        let endpoint = Endpoint::at(runtime.clone()).unwrap();
+        let socket = runtime.join("control.sock");
+        let launch = || {
+            drop(UnixListener::bind(&socket).unwrap());
+            fs::set_permissions(&socket, Permissions::from_mode(0o600)).unwrap();
+            Ok(())
+        };
+        let budget = Duration::from_millis(100);
+        assert_eq!(
+            connect(&endpoint, true, launch, budget).await.unwrap_err(),
+            Error::EndpointOccupied
+        );
+        assert!(socket.exists());
+        fs::remove_file(&socket).unwrap();
+        assert_eq!(
+            connect(&endpoint, true, || Ok(()), budget)
+                .await
+                .unwrap_err(),
+            Error::Timeout
+        );
+    }
     #[tokio::test]
     async fn incompatible_reply_reports_protocol_error() {
         let (mut client, mut server) = UnixStream::pair().unwrap();

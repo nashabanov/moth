@@ -128,7 +128,11 @@ fn ready_then_signal(real: bool, signal: &str, mode: &str) {
         .local_addr()
         .unwrap()
         .port();
-    let path = f.config(port);
+    let path = if mode == "http-ready" {
+        http_config(&f, port)
+    } else {
+        f.config(port)
+    };
     if mode == "vless" {
         let mut json: serde_json::Value =
             serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
@@ -181,26 +185,42 @@ fn real_engine_contract() {
 fn failure(mode: &str, stage: &str) {
     let f = Fixture::new();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let path = f.config(listener.local_addr().unwrap().port());
     let endpoint = listener.local_addr().unwrap();
+    let path = if mode == "http-exit-probe" {
+        http_config(&f, endpoint.port())
+    } else {
+        f.config(endpoint.port())
+    };
     drop(listener);
-    if mode == "foreign" {
+    let (decoy_release, wait_for_release) = std::sync::mpsc::channel();
+    let decoy = if matches!(mode, "foreign" | "foreign-after-launch") {
         let root = f.0.clone();
-        std::thread::spawn(move || {
-            // Start the foreign service only after the validation helper runs.
+        let after_launch = mode == "foreign-after-launch";
+        let marker = if !after_launch {
+            "validating"
+        } else {
+            "launches"
+        };
+        Some(std::thread::spawn(move || {
             let deadline = Instant::now() + Duration::from_secs(5);
-            while !root.join("validating").exists() {
+            while !root.join(marker).exists() {
                 assert!(Instant::now() < deadline);
                 std::thread::sleep(Duration::from_millis(5));
             }
             let foreign = TcpListener::bind(endpoint).unwrap();
             fs::write(root.join("occupied"), b"").unwrap();
-            if let Ok((mut stream, _)) = foreign.accept() {
+            let (mut stream, _) = foreign.accept().unwrap();
+            if after_launch {
                 stream.write_all(&[5, 0]).unwrap();
-                std::thread::sleep(Duration::from_secs(2));
             }
-        });
-    }
+            wait_for_release
+                .recv_timeout(Duration::from_secs(5))
+                .unwrap();
+            let (_stream, _) = foreign.accept().unwrap();
+        }))
+    } else {
+        None
+    };
     let mut child = start_session(&f, &path, mode, false);
     assert!(!wait(&mut child).success());
     let output = child.wait_with_output().unwrap();
@@ -209,8 +229,14 @@ fn failure(mode: &str, stage: &str) {
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
+    if let Some(decoy) = decoy {
+        let _connection = std::net::TcpStream::connect(endpoint).unwrap();
+        decoy_release.send(()).unwrap();
+        decoy.join().unwrap();
+    }
     assert!(text.contains(stage), "{text}");
     assert!(!text.contains("fixture-secret"));
+    assert!(!text.contains(f.0.to_str().unwrap()));
 }
 #[test]
 fn unsupported_version() {
@@ -226,7 +252,14 @@ fn sanitized_validation_failure() {
 }
 #[test]
 fn foreign_listener() {
-    failure("foreign", "EndpointConflict");
+    failure("foreign", "ProxyPortOccupied");
+}
+#[test]
+fn foreign_after_launch_does_not_establish_listener_ownership() {
+    failure(
+        "foreign-after-launch",
+        "Could not verify ownership of the configured loopback proxy listener",
+    );
 }
 #[test]
 fn rejected_method() {
@@ -248,6 +281,11 @@ fn missing_engine() {
 #[test]
 fn exit_during_negotiation() {
     failure("exit-probe", "Exited");
+}
+
+#[test]
+fn exit_during_http_negotiation() {
+    failure("http-exit-probe", "Exited");
 }
 
 fn new_port() -> u16 {
@@ -556,6 +594,10 @@ fn http_config(f: &Fixture, port: u16) -> PathBuf {
     path
 }
 #[test]
+fn http_probe_accepts_owned_listener() {
+    ready_then_signal(false, "-TERM", "http-ready");
+}
+#[test]
 fn http_probe_rejects_malformed_local_response_and_settles_cancelled_socket() {
     for mode in ["http-truncated", "http-reject", "http-pause"] {
         let f = Fixture::new();
@@ -594,7 +636,12 @@ fn http_probe_refuses_a_foreign_listener() {
     assert!(!wait(&mut up).success());
     assert!(
         String::from_utf8_lossy(&up.wait_with_output().unwrap().stderr)
-            .contains("EndpointConflict")
+            .contains("ProxyPortOccupied")
     );
-    assert!(listener.local_addr().is_ok());
+    assert!(!f.0.join("launches").exists());
+    assert!(std::net::TcpStream::connect(listener.local_addr().unwrap()).is_ok());
+    let status = f.status();
+    assert_eq!(status["version"], 1);
+    assert_eq!(status["failure"], "endpoint_conflict");
+    assert_eq!(status["fault_detail"], "proxy_port_occupied");
 }

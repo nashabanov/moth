@@ -96,7 +96,7 @@ fn failed_cleanup_retains_primary_cause_and_only_pending_resources() {
 
 #[test]
 fn diagnostic_failures_and_late_samples_cannot_change_session_readiness() {
-    use moth_core::observations::{Bytes, Check, CheckOutcome};
+    use moth_core::observations::{Bytes, Check, CheckOutcome, CheckProgress};
     let mut model = Model::default();
     let input = Input::new(Vec::new(), "/".into());
     assert_eq!(model.up(input.clone()), Up::Start);
@@ -108,7 +108,28 @@ fn diagnostic_failures_and_late_samples_cannot_change_session_readiness() {
         outcome: CheckOutcome::Timeout,
         elapsed_ms: None,
     };
-    model.observe(old, Event::Check(timed_out));
+    let first = model.begin_check().unwrap();
+    assert!(model.complete_check(first, timed_out));
+    let next = model.begin_check().unwrap();
+    assert_eq!(model.status().observations.check, Some(timed_out));
+    assert_eq!(
+        model.status().observations.check_progress,
+        Some(CheckProgress::Checking)
+    );
+    let recovered = Check {
+        observed_at_unix_ms: 9,
+        outcome: CheckOutcome::Reachable,
+        elapsed_ms: Some(1),
+    };
+    assert!(!model.complete_check(first, timed_out));
+    assert!(model.complete_check(next, recovered));
+    assert!(!model.complete_check(first, timed_out));
+    assert_eq!(model.status().observations.check, Some(recovered));
+    assert_eq!(
+        model.status().observations.check_progress,
+        Some(CheckProgress::Idle)
+    );
+    let cancelled = model.begin_check().unwrap();
     assert_eq!(model.status().phase, Phase::Connected);
     model.down();
     model.observe(old, Event::Released(Resource::Child));
@@ -117,7 +138,7 @@ fn diagnostic_failures_and_late_samples_cannot_change_session_readiness() {
     let current = model.status().generation;
     model.observe(current, Event::Spawned);
     model.observe(current, Event::Ready(Duration::ZERO));
-    model.observe(old, Event::Check(timed_out));
+    assert!(!model.complete_check(cancelled, timed_out));
     model.observe(
         old,
         Event::Sample(

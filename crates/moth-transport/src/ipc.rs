@@ -34,7 +34,7 @@ impl fmt::Display for Error {
             Self::UnsafeEndpoint => {
                 "Cannot verify the daemon endpoint. Inspect its type, owner and permissions."
             }
-            Self::EndpointOccupied => "Existing daemon socket is unreachable. Inspect the runtime directory before retrying.",
+            Self::EndpointOccupied => "Daemon control socket is unreachable. Proxy state is unknown. Inspect the runtime endpoint before retrying.",
             Self::InvalidFrame => "Invalid or incompatible daemon protocol.",
             Self::Timeout => "Daemon request timed out.",
             Self::OutcomeUnknown => {
@@ -121,7 +121,10 @@ pub struct Status {
     pub process: Process,
     pub ready_at_unix_ms: Option<u64>,
     pub end_to_end: Reachability,
+    #[serde(serialize_with = "serialize_status_failure")]
     pub failure: Option<Fault>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    fault_detail: Option<FaultDetail>,
     pub cleanup_failed: bool,
     pub outstanding: BTreeSet<Resource>,
 }
@@ -142,6 +145,7 @@ impl From<Snapshot> for Status {
             ready_at_unix_ms: s.ready_at.map(|v| v.as_millis() as u64),
             end_to_end: s.end_to_end,
             failure: s.failure,
+            fault_detail: s.failure.and_then(FaultDetail::from_fault),
             cleanup_failed: s.cleanup_failed,
             outstanding: s.owned,
         }
@@ -274,20 +278,77 @@ pub(crate) async fn write_request(
     Ok(())
 }
 
+// Keep legacy enum values in versioned payloads. Supported peers ignore
+// optional reply fields and current clients can restore the typed diagnosis.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum FaultDetail {
+    ProxyPortOccupied,
+    CheckInProgress,
+    #[serde(other)]
+    Unknown,
+}
+
+impl FaultDetail {
+    fn from_fault(fault: Fault) -> Option<Self> {
+        match fault {
+            Fault::ProxyPortOccupied => Some(Self::ProxyPortOccupied),
+            Fault::CheckInProgress => Some(Self::CheckInProgress),
+            _ => None,
+        }
+    }
+
+    fn restore(self, coarse: Fault) -> Fault {
+        match (self, coarse) {
+            (Self::ProxyPortOccupied, Fault::EndpointConflict) => Fault::ProxyPortOccupied,
+            (Self::CheckInProgress, Fault::Conflict) => Fault::CheckInProgress,
+            _ => coarse,
+        }
+    }
+}
+
+fn coarse_fault(fault: Fault) -> Fault {
+    match fault {
+        Fault::ProxyPortOccupied => Fault::EndpointConflict,
+        Fault::CheckInProgress => Fault::Conflict,
+        _ => fault,
+    }
+}
+
+fn serialize_status_failure<S>(
+    failure: &Option<Fault>,
+    serializer: S,
+) -> std::result::Result<S::Ok, S::Error>
+where
+    S: serde::Serializer,
+{
+    failure.map(coarse_fault).serialize(serializer)
+}
+
 #[derive(Serialize, Deserialize)]
 struct Reply {
     version: u8,
     result: Result<Status>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    fault_detail: Option<FaultDetail>,
 }
 pub(crate) async fn write_reply(
     w: &mut (impl AsyncWrite + Unpin),
     result: Result<Status>,
 ) -> Result<()> {
+    let fault = match &result {
+        Err(Error::Lifecycle(fault)) => Some(*fault),
+        _ => None,
+    };
     write_json(
         w,
         &Reply {
             version: VERSION,
-            result,
+            result: result.map_err(|err| match err {
+                Error::Lifecycle(fault) => Error::Lifecycle(coarse_fault(fault)),
+                _ => err,
+            }),
+            fault_detail: fault.and_then(FaultDetail::from_fault),
         },
     )
     .await
@@ -296,13 +357,24 @@ pub(crate) async fn read_reply(
     r: &mut (impl AsyncRead + Unpin),
     expected_version: u8,
 ) -> Result<Status> {
-    let reply: Reply = read_json(r).await?;
-    if reply.version != VERSION {
+    let Reply {
+        version,
+        result,
+        fault_detail,
+    } = read_json(r).await?;
+    if version != VERSION {
         return Err(Error::InvalidFrame);
     }
-    let s = reply.result?;
+    let restore = |fault| fault_detail.map_or(fault, |detail| detail.restore(fault));
+    let mut s = result.map_err(|err| match err {
+        Error::Lifecycle(fault) => Error::Lifecycle(restore(fault)),
+        _ => err,
+    })?;
     if s.version != expected_version || (s.version == 3) != s.observations.is_some() {
         return Err(Error::InvalidFrame);
+    }
+    if let Some(detail) = s.fault_detail {
+        s.failure = s.failure.map(|fault| detail.restore(fault));
     }
     Ok(s)
 }
@@ -425,5 +497,171 @@ mod observation_tests {
         assert_eq!(legacy["end_to_end"], "untested");
         let rich = serde_json::to_value(Status::observed(snapshot)).unwrap();
         assert_eq!(rich["end_to_end"], "reachable");
+    }
+}
+
+#[cfg(test)]
+mod listener_compatibility {
+    use super::*;
+
+    #[derive(Debug, PartialEq, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    enum OldFault {
+        EndpointConflict,
+    }
+
+    #[derive(Debug, PartialEq, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    enum OldError {
+        Lifecycle(OldFault),
+    }
+
+    #[derive(Debug, Deserialize)]
+    struct OldStatus {
+        version: u8,
+        failure: OldFault,
+    }
+
+    #[derive(Deserialize)]
+    struct OldReply {
+        result: std::result::Result<OldStatus, OldError>,
+    }
+
+    #[tokio::test]
+    async fn occupied_proxy_port_preserves_legacy_error_and_status_enums() {
+        let mut bytes = Vec::new();
+        write_reply(&mut bytes, Err(Error::Lifecycle(Fault::ProxyPortOccupied)))
+            .await
+            .unwrap();
+        let old: OldReply = read_json(&mut bytes.as_slice()).await.unwrap();
+        assert_eq!(
+            old.result.unwrap_err(),
+            OldError::Lifecycle(OldFault::EndpointConflict)
+        );
+        assert_eq!(
+            read_reply(&mut bytes.as_slice(), 1).await.unwrap_err(),
+            Error::Lifecycle(Fault::ProxyPortOccupied)
+        );
+
+        for version in [1, 3] {
+            let snapshot = Snapshot {
+                failure: Some(Fault::ProxyPortOccupied),
+                ..Snapshot::default()
+            };
+            let status = if version == 1 {
+                Status::from(snapshot)
+            } else {
+                Status::observed(snapshot)
+            };
+            bytes.clear();
+            write_reply(&mut bytes, Ok(status)).await.unwrap();
+            let old: OldReply = read_json(&mut bytes.as_slice()).await.unwrap();
+            let old_status = old.result.unwrap();
+            assert_eq!(old_status.version, version);
+            assert_eq!(old_status.failure, OldFault::EndpointConflict);
+
+            let current = read_reply(&mut bytes.as_slice(), version).await.unwrap();
+            assert_eq!(current.failure, Some(Fault::ProxyPortOccupied));
+            let json = serde_json::to_value(current).unwrap();
+            assert_eq!(json["version"], version);
+            assert_eq!(json["failure"], "endpoint_conflict");
+            assert_eq!(json["fault_detail"], "proxy_port_occupied");
+        }
+    }
+
+    #[tokio::test]
+    async fn omitted_or_unknown_detail_keeps_listener_evidence_inconclusive() {
+        for detail in [serde_json::Value::Null, "future_fault".into()] {
+            let mut bytes = Vec::new();
+            let mut reply =
+                serde_json::json!({"version":1,"result":{"Err":{"lifecycle":"endpoint_conflict"}}});
+            if !detail.is_null() {
+                reply["fault_detail"] = detail;
+            }
+            write_json(&mut bytes, &reply).await.unwrap();
+            assert_eq!(
+                read_reply(&mut bytes.as_slice(), 1).await.unwrap_err(),
+                Error::Lifecycle(Fault::EndpointConflict)
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod check_wire_compatibility {
+    use super::*;
+    use moth_core::observations::{Check, CheckProgress, Protocol, Traffic};
+
+    #[derive(Debug, Deserialize)]
+    struct LegacyObservations {
+        protocol: Option<Protocol>,
+        check: Option<Check>,
+        traffic: Option<Traffic>,
+    }
+
+    #[derive(Debug, Deserialize)]
+    struct LegacyStatus {
+        version: u8,
+        observations: LegacyObservations,
+    }
+
+    #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    enum LegacyFault {
+        Conflict,
+    }
+
+    #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    enum LegacyError {
+        Lifecycle(LegacyFault),
+    }
+
+    #[derive(Debug, Deserialize)]
+    struct LegacyReply {
+        version: u8,
+        result: std::result::Result<LegacyStatus, LegacyError>,
+    }
+
+    #[tokio::test]
+    async fn observation_extension_preserves_the_supported_v3_reply() {
+        const LEGACY: &[u8] = br#"{"version":1,"result":{"Ok":{"version":3,"observations":{"protocol":"socks5","check":{"observed_at_unix_ms":42,"outcome":"reachable","elapsed_ms":3},"traffic":null},"generation":2,"phase":"connected","process":"running","ready_at_unix_ms":31,"end_to_end":"reachable","failure":null,"cleanup_failed":false,"outstanding":["worker","child"]}}}"#;
+        let frame = [&(LEGACY.len() as u32).to_be_bytes()[..], LEGACY].concat();
+        let mut current = read_reply(&mut frame.as_slice(), 3).await.unwrap();
+        let old = current.observations.unwrap();
+        assert_eq!(old.check_progress, None);
+        assert_eq!(old.check.unwrap().observed_at_unix_ms, 42);
+        current.observations.as_mut().unwrap().check_progress = Some(CheckProgress::Checking);
+        let mut frame = Vec::new();
+        write_reply(&mut frame, Ok(current)).await.unwrap();
+        let legacy: LegacyReply = read_json(&mut frame.as_slice()).await.unwrap();
+        assert_eq!(legacy.version, 1);
+        let status = legacy.result.unwrap();
+        assert_eq!(status.version, 3);
+        assert_eq!(status.observations.protocol, old.protocol);
+        assert_eq!(status.observations.check, old.check);
+        assert_eq!(status.observations.traffic, old.traffic);
+        let current = read_reply(&mut frame.as_slice(), 3).await.unwrap();
+        assert_eq!(
+            current.observations.unwrap().check_progress,
+            Some(CheckProgress::Checking)
+        );
+    }
+
+    #[tokio::test]
+    async fn overlap_diagnostic_retains_the_legacy_conflict() {
+        let mut frame = Vec::new();
+        write_reply(&mut frame, Err(Error::Lifecycle(Fault::CheckInProgress)))
+            .await
+            .unwrap();
+        let legacy: LegacyReply = read_json(&mut frame.as_slice()).await.unwrap();
+        assert_eq!(
+            legacy.result.unwrap_err(),
+            LegacyError::Lifecycle(LegacyFault::Conflict)
+        );
+        assert_eq!(
+            read_reply(&mut frame.as_slice(), 3).await.unwrap_err(),
+            Error::Lifecycle(Fault::CheckInProgress)
+        );
     }
 }
