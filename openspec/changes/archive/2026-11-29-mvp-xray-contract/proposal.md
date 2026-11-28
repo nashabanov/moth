@@ -17,7 +17,7 @@ None.
 
 ### Modified Capabilities
 
-This change verifies the existing [lifecycle](../../specs/connection-lifecycle/spec.md) and [observation](../../specs/session-observations/spec.md) requirements at the crate boundary.
+This change verifies the existing [lifecycle](../../../specs/connection-lifecycle/spec.md) and [observation](../../../specs/session-observations/spec.md) requirements at the crate boundary.
 
 ## Impact
 

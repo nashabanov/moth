@@ -406,6 +406,96 @@ mod tests {
         );
     }
 
+    fn assert_encoded_request(encoded: &[u8], expected_header: &[u8], expected_body: &[u8]) {
+        let (length, encoded) = encoded.split_at(4);
+        let length = u32::from_be_bytes(length.try_into().unwrap()) as usize;
+        assert!(length <= HEADER_LIMIT);
+        let (header, body) = encoded.split_at(length);
+        let header: serde_json::Value = serde_json::from_slice(header).unwrap();
+        let expected_header: serde_json::Value = serde_json::from_slice(expected_header).unwrap();
+        assert_eq!(header, expected_header);
+        assert_eq!(body, expected_body);
+    }
+
+    #[tokio::test]
+    async fn profile_requests_match_fixed_v2_frames() {
+        let profile = ProfileRef {
+            id: uuid::Uuid::from_u128(0x11223344_5566_7788_99aa_bbccddeeff00),
+            revision: 7,
+        };
+        let directory = OsString::from_vec(vec![47, 255]);
+        let mut input = Input::new(vec![0, 255, 10], directory.into());
+        input.profile = Some(profile);
+        let cases = [
+            (
+                Request::Up(input.clone()),
+                br#"{"command":"profile_up","version":2,"profile":{"id":"11223344-5566-7788-99aa-bbccddeeff00","revision":7},"directory":[47,255],"length":3}"#.as_slice(),
+            ),
+            (
+                Request::Switch(input.clone()),
+                br#"{"command":"switch","version":2,"profile":{"id":"11223344-5566-7788-99aa-bbccddeeff00","revision":7},"directory":[47,255],"length":3}"#.as_slice(),
+            ),
+        ];
+        for (request, header) in cases {
+            let frame = [
+                &(header.len() as u32).to_be_bytes()[..],
+                header,
+                &[0, 255, 10],
+            ]
+            .concat();
+            let mut encoded = Vec::new();
+            write_request(&mut encoded, &request).await.unwrap();
+            assert_encoded_request(&encoded, header, &[0, 255, 10]);
+            let mut frame = frame.as_slice();
+            let decoded = read_request(&mut frame).await.unwrap();
+            let actual = match (request, decoded) {
+                (Request::Up(_), Request::Up(actual))
+                | (Request::Switch(_), Request::Switch(actual)) => actual,
+                _ => panic!("wrong profile command"),
+            };
+            assert!(actual == input);
+            assert!(frame.is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn bodyless_requests_match_fixed_v1_and_v3_frames() {
+        let check = moth_core::observations::origin("https://localhost:8443").unwrap();
+        let cases = [
+            (
+                Request::Status,
+                br#"{"command":"status","version":1}"#.as_slice(),
+            ),
+            (
+                Request::Down,
+                br#"{"command":"down","version":1}"#.as_slice(),
+            ),
+            (
+                Request::Observe,
+                br#"{"command":"observe","version":3}"#.as_slice(),
+            ),
+            (
+                Request::Check(check.clone()),
+                br#"{"command":"check","version":3,"origin":"https://localhost:8443/"}"#.as_slice(),
+            ),
+        ];
+        for (request, header) in cases {
+            let frame = [&(header.len() as u32).to_be_bytes()[..], header].concat();
+            let mut encoded = Vec::new();
+            write_request(&mut encoded, &request).await.unwrap();
+            assert_encoded_request(&encoded, header, &[]);
+            let mut frame = frame.as_slice();
+            match (request, read_request(&mut frame).await.unwrap()) {
+                (Request::Status, Request::Status)
+                | (Request::Down, Request::Down)
+                | (Request::Observe, Request::Observe) => (),
+                (Request::Check(expected), Request::Check(actual)) => assert_eq!(actual, expected),
+                _ => panic!("wrong bodyless command"),
+            }
+            assert!(frame.is_empty());
+        }
+    }
+
     #[tokio::test]
     async fn fragmented_request_preserves_directory_bytes_and_payload() {
         let (mut a, mut b) = tokio::io::duplex(1);
@@ -438,21 +528,90 @@ mod tests {
 
     #[tokio::test]
     async fn rejects_invalid_frames_before_dispatch() {
-        for header in [
-            json!({"version":2,"command":"status"}),
-            json!({"version":1,"command":"other"}),
-            json!({"version":1,"command":"up","directory":[47],"length":1048577}),
-            json!({"version":1,"command":"up","directory":[47],"length":1}),
+        let profile = json!({"id":"11223344-5566-7788-99aa-bbccddeeff00","revision":7});
+        let nil_profile = json!({"id":"00000000-0000-0000-0000-000000000000","revision":7});
+        let zero_revision = json!({"id":"11223344-5566-7788-99aa-bbccddeeff00","revision":0});
+        let oversized_body = moth_core::INPUT_LIMIT + 1;
+        let mut cases = Vec::new();
+        for (name, header, body) in [
+            (
+                "wrong raw version",
+                json!({"version":2,"command":"status"}),
+                &[][..],
+            ),
+            (
+                "wrong profile version",
+                json!({"version":1,"command":"profile_up","profile":profile,"directory":[47],"length":0}),
+                &[],
+            ),
+            (
+                "wrong observation version",
+                json!({"version":2,"command":"observe"}),
+                &[],
+            ),
+            (
+                "unknown command",
+                json!({"version":1,"command":"other"}),
+                &[],
+            ),
+            (
+                "nil profile ID",
+                json!({"version":2,"command":"profile_up","profile":nil_profile,"directory":[47],"length":0}),
+                &[],
+            ),
+            (
+                "revision zero",
+                json!({"version":2,"command":"switch","profile":zero_revision,"directory":[47],"length":0}),
+                &[],
+            ),
+            (
+                "relative directory",
+                json!({"version":2,"command":"switch","profile":profile,"directory":[120],"length":0}),
+                &[],
+            ),
+            (
+                "oversized body",
+                json!({"version":1,"command":"up","directory":[47],"length":oversized_body}),
+                &[],
+            ),
+            (
+                "truncated body",
+                json!({"version":2,"command":"switch","profile":profile,"directory":[47],"length":3}),
+                &[0, 255],
+            ),
         ] {
             let mut frame = Vec::new();
             write_json(&mut frame, &header).await.unwrap();
-            assert!(read_request(&mut &frame[..]).await.is_err());
+            frame.extend_from_slice(body);
+            cases.push((name, frame, Error::InvalidFrame));
         }
-        assert!(
-            read_request(&mut &65537u32.to_be_bytes()[..])
-                .await
-                .is_err()
-        );
+        cases.extend([
+            (
+                "oversized header",
+                ((HEADER_LIMIT + 1) as u32).to_be_bytes().to_vec(),
+                Error::InvalidFrame,
+            ),
+            ("truncated length", vec![0, 0], Error::Unavailable),
+            (
+                "truncated header",
+                vec![0, 0, 0, 3, b'{'],
+                Error::Unavailable,
+            ),
+        ]);
+
+        for (name, frame, error) in cases {
+            let (mut client, server) = tokio::net::UnixStream::pair().unwrap();
+            let exchange = async {
+                client.write_all(&frame).await.unwrap();
+                client.shutdown().await.unwrap();
+                read_reply(&mut client, 1).await.unwrap_err()
+            };
+            let serve = crate::server::serve_request(server, async |_| {
+                panic!("{name} reached dispatch");
+            });
+            let (actual, ()) = tokio::join!(exchange, serve);
+            assert_eq!(actual, error, "{name}");
+        }
     }
     #[test]
     fn machine_status_is_stable() {

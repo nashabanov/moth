@@ -8,6 +8,7 @@ import os
 import pty
 import re
 import select
+import signal
 import socket
 import ssl
 import struct
@@ -96,7 +97,7 @@ def screen(raw):
 
 
 @contextlib.contextmanager
-def dashboard(binary, env, expected=(), private=()):
+def dashboard(binary, env, expected=("Fixture",), private=(), *, interrupt=False):
     master, slave = pty.openpty()
     original = termios.tcgetattr(slave)
     fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 30, 140, 0, 0))
@@ -111,7 +112,7 @@ def dashboard(binary, env, expected=(), private=()):
                     stream.extend(os.read(master, 16384))
                 return screen(stream)
 
-            until(read, lambda visible: all(item in visible for item in ("Fixture", *expected)))
+            until(read, lambda visible: all(item in visible for item in expected))
             assert all(item.encode() not in stream for item in private)
             finished = threading.Event()
 
@@ -123,7 +124,10 @@ def dashboard(binary, env, expected=(), private=()):
             reader = threading.Thread(target=drain, daemon=True)
             reader.start()
             yield lambda key: os.write(master, key)
-            os.write(master, b"q")
+            if interrupt:
+                tui.send_signal(signal.SIGINT)
+            else:
+                os.write(master, b"q")
             assert tui.wait(3) == 0
             assert original == termios.tcgetattr(slave)
         finally:
@@ -160,7 +164,7 @@ def verify(root, binary):
             timeout=30,
             check=False,
         )
-        assert (out.returncode == 0) == ok, (args[0], out.stderr)
+        assert out.returncode == (0 if ok else 1), (args[0], out.returncode, out.stderr)
         return out.stdout.strip()
 
     def observe():
@@ -189,6 +193,10 @@ def verify(root, binary):
             )
         )
         return str(p)
+
+    with dashboard(binary, env, expected=("Daemon unavailable",)):
+        pass
+    assert not (root / "run").exists()
 
     user = str(uuid.uuid4())
     remote, listener = port(), port()
@@ -274,6 +282,7 @@ def verify(root, binary):
         profile = cli("profile", "add", "--config", http, "--name", "Fixture")
         cli("up", "--config", socks)
         assert check(tls)["outcome"] == "reachable"
+        tls.entered.clear()
         with dashboard(binary, env) as keypress:
             keypress(b"\r")
             active = until(
@@ -288,6 +297,7 @@ def verify(root, binary):
             assert active["observations"]["check"] is None
             assert active["observations"]["check_progress"] == "idle"
             assert "Check: Untested\nCheck progress: Idle" in cli("observe")
+            assert not tls.entered.is_set()
 
             def counters(snapshot):
                 return (snapshot["observations"]["traffic"] or {}).get("bytes")
@@ -363,6 +373,7 @@ def verify(root, binary):
                 with dashboard(
                     binary, env,
                     expected=(
+                        "Fixture",
                         f"Local ready: {local_ready}",
                         f"Check: Timeout at {timestamp} (",
                         "ms ago)",
@@ -371,6 +382,9 @@ def verify(root, binary):
                     private=(private,),
                 ):
                     pass
+                after_pending_quit = observe()
+                assert after_pending_quit["observations"]["check_progress"] == "checking"
+                assert after_pending_quit["observations"]["check"] == timed_out
                 cli("down")
                 tls.release.set()
         assert observe()["phase"] == "disconnected"
@@ -381,12 +395,21 @@ def verify(root, binary):
             # Allow the dashboard to observe the independent daemon transition.
             time.sleep(1.2)
             keypress(b"\r")
-            until(
+            restarted = until(
                 observe,
                 lambda s: s["phase"] == "connected" and s["profile"]["id"] == profile,
             )
 
-        assert observe()["phase"] == "connected"
+        after_quit = observe()
+        assert after_quit["phase"] == "connected"
+        assert after_quit["generation"] == restarted["generation"]
+        assert after_quit["profile"] == restarted["profile"]
+        with dashboard(binary, env, interrupt=True):
+            pass
+        after_interrupt = observe()
+        assert after_interrupt["phase"] == "connected"
+        assert after_interrupt["generation"] == after_quit["generation"]
+        assert after_interrupt["profile"] == after_quit["profile"]
         cli("down")
     with socket.socket() as probe:
         probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)

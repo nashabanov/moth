@@ -103,7 +103,8 @@ async fn exchange(stream: &mut UnixStream, request: &Request) -> Result<Status> 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tokio::io::AsyncWriteExt;
+    use moth_core::lifecycle::{Input, ProfileRef};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     #[tokio::test]
     async fn bootstrap_deadline_preserves_a_verified_refusal() {
@@ -135,6 +136,48 @@ mod tests {
             Error::Timeout
         );
     }
+    #[tokio::test]
+    async fn lost_reply_does_not_replay_the_submitted_request() {
+        let mut input = Input::new(vec![0, 255], "/".into());
+        input.profile = Some(ProfileRef {
+            id: uuid::Uuid::from_u128(1),
+            revision: 7,
+        });
+        let origin = moth_core::observations::origin("https://localhost:8443").unwrap();
+        for (request, error) in [
+            (Request::Switch(input), Error::OutcomeUnknown),
+            (Request::Check(origin), Error::OutcomeUnknown),
+            (Request::Observe, Error::Unavailable),
+            (Request::Status, Error::Unavailable),
+        ] {
+            let (mut client, mut peer) = UnixStream::pair().unwrap();
+            let submit = async {
+                let result = exchange(&mut client, &request).await;
+                drop(client);
+                result
+            };
+            let lose_reply = async {
+                let actual = ipc::read_request(&mut peer).await.unwrap();
+                match (&request, actual) {
+                    (Request::Switch(expected), Request::Switch(actual)) => {
+                        assert!(actual == *expected);
+                    }
+                    (Request::Check(expected), Request::Check(actual)) => {
+                        assert_eq!(actual, *expected);
+                    }
+                    (Request::Observe, Request::Observe) | (Request::Status, Request::Status) => (),
+                    _ => panic!("wrong command submitted"),
+                }
+                // Close the reply half while keeping the request half open to detect replay.
+                peer.shutdown().await.unwrap();
+                let mut extra = [0];
+                assert_eq!(peer.read(&mut extra).await.unwrap(), 0);
+            };
+            let (reply, ()) = tokio::join!(submit, lose_reply);
+            assert_eq!(reply.unwrap_err(), error);
+        }
+    }
+
     #[tokio::test]
     async fn incompatible_reply_reports_protocol_error() {
         let (mut client, mut server) = UnixStream::pair().unwrap();

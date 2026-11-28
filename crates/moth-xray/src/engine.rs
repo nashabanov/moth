@@ -52,6 +52,15 @@ struct Session {
 /// Preflight the exact input, then hold acquired resources through the final drain.
 /// A staged switch signals successful preflight and awaits permission before launch.
 pub async fn run(input: Input, effects: Effects, gate: Option<Gate>) {
+    run_with_executable(input, effects, gate, executable).await;
+}
+
+async fn run_with_executable(
+    input: Input,
+    effects: Effects,
+    gate: Option<Gate>,
+    resolve_executable: impl FnOnce() -> Result<PathBuf, Fault>,
+) {
     let mut stop = effects.stop.clone();
     let mut session = Session {
         effects,
@@ -64,7 +73,7 @@ pub async fn run(input: Input, effects: Effects, gate: Option<Gate>) {
     let result = tokio::select! {
         biased;
         _=stop.changed()=>Ok(()),
-        result=session.serve(input,gate)=>result,
+        result=session.serve(input,gate,resolve_executable)=>result,
     };
     if let Err(error) = result {
         session.report(Event::Failure(error));
@@ -147,9 +156,14 @@ impl Session {
         Ok(bytes)
     }
 
-    async fn serve(&mut self, input: Input, gate: Option<Gate>) -> Result<(), Fault> {
+    async fn serve(
+        &mut self,
+        input: Input,
+        gate: Option<Gate>,
+        resolve_executable: impl FnOnce() -> Result<PathBuf, Fault>,
+    ) -> Result<(), Fault> {
         let endpoint = config::proxy_endpoint(&input.bytes)?;
-        let exe = executable()?;
+        let exe = resolve_executable()?;
         self.effects.budget(PREFLIGHT, Fault::UnsupportedVersion);
         let mut version = self.command(&exe);
         version.arg("version");
@@ -639,3 +653,6 @@ mod sampler_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod gated_tests;

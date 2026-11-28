@@ -373,30 +373,72 @@ mod tests {
 #[cfg(test)]
 mod diagnostic_tests {
     use super::*;
+    use crate::observations::{Check, CheckOutcome, CheckProgress};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
     #[tokio::test]
     async fn admitted_check_is_visible_after_its_waiter_exits() {
-        let c = Controller::with_runner(|_, mut effects| async move {
-            effects.set_checker(|_| std::future::pending());
-            effects.report(Event::Spawned);
-            effects.report(Event::Ready(Duration::ZERO));
-            effects.stop.changed().await.unwrap();
-            effects.report(Event::Released(Resource::Child));
+        let invocations = std::sync::Arc::new(AtomicUsize::new(0));
+        let (admitted, mut checks) = mpsc::unbounded_channel();
+        let c = Controller::with_runner({
+            let invocations = invocations.clone();
+            move |_, mut effects| {
+                let admitted = admitted.clone();
+                let invocations = invocations.clone();
+                async move {
+                    effects.set_checker(move |_| {
+                        invocations.fetch_add(1, Ordering::Relaxed);
+                        let (complete, result) = oneshot::channel();
+                        admitted.send(complete).unwrap();
+                        async move { result.await.unwrap() }
+                    });
+                    effects.report(Event::Spawned);
+                    effects.report(Event::Ready(Duration::ZERO));
+                    effects.stop.changed().await.unwrap();
+                    effects.report(Event::Released(Resource::Child));
+                }
+            }
         });
         let origin = crate::observations::origin("https://localhost").unwrap();
-        c.start(Input::new(vec![], "/".into()))
+        let started = c
+            .start(Input::new(vec![], "/".into()))
             .await
             .unwrap()
             .unwrap();
-        drop(c.check(origin.clone()));
-        assert_eq!(c.check(origin).await.unwrap(), Err(Fault::CheckInProgress));
+        assert_eq!(c.status(), started);
+        assert_eq!(invocations.load(Ordering::Relaxed), 0);
+
+        let first = c.check(origin.clone());
+        let previous = Check {
+            observed_at_unix_ms: 7,
+            outcome: CheckOutcome::Reachable,
+            elapsed_ms: Some(1),
+        };
+        checks.recv().await.unwrap().send(previous).unwrap();
         assert_eq!(
-            c.status().observations.check_progress,
-            Some(crate::observations::CheckProgress::Checking)
+            first.await.unwrap().unwrap().observations.check,
+            Some(previous)
         );
+
+        let second = c.check(origin.clone());
+        let pending = checks.recv().await.unwrap();
+        drop(second);
+        assert_eq!(c.check(origin).await.unwrap(), Err(Fault::CheckInProgress));
+        let snapshot = c.status();
+        assert_eq!(
+            snapshot.observations.check_progress,
+            Some(CheckProgress::Checking)
+        );
+        assert_eq!(snapshot.observations.check, Some(previous));
+        assert_eq!(c.status(), snapshot);
+        assert_eq!(invocations.load(Ordering::Relaxed), 2);
+
         let stopped = c.stop().await.unwrap().unwrap();
-        assert!(
-            stopped.observations.check_progress == Some(crate::observations::CheckProgress::Idle)
+        assert_eq!(
+            stopped.observations.check_progress,
+            Some(CheckProgress::Idle)
         );
+        assert!(pending.send(previous).is_err());
     }
 
     #[tokio::test]

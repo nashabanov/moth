@@ -41,6 +41,40 @@ fn equivalent_starts_share_one_generation() {
 }
 
 #[test]
+fn connected_generation_keeps_its_pinned_profile_revision_until_replacement() {
+    let mut model = Model::default();
+    let pinned = ProfileRef {
+        id: uuid::Uuid::from_u128(1),
+        revision: 7,
+    };
+    let mut original = input(b"{}", "/a");
+    original.profile = Some(pinned);
+    let mut replacement = original.clone();
+    let updated = ProfileRef {
+        revision: 8,
+        ..pinned
+    };
+    replacement.profile = Some(updated);
+
+    assert_eq!(model.up(original.clone()), Up::Start);
+    let generation = model.status().generation;
+    assert_eq!(model.status().profile, Some(pinned));
+    model.observe(generation, Event::Spawned);
+    model.observe(generation, Event::Ready(Duration::ZERO));
+    assert_eq!(model.up(original), Up::Ready);
+    assert_eq!(model.up(replacement.clone()), Up::Conflict);
+    assert_eq!(model.status().profile, Some(pinned));
+    assert_eq!(model.status().generation, generation);
+
+    assert_eq!(model.down(), Down::Drain { cancel_up: false });
+    model.observe(generation, Event::Released(Resource::Child));
+    model.observe(generation, Event::Released(Resource::Worker));
+    assert_eq!(model.up(replacement), Up::Start);
+    assert_ne!(model.status().generation, generation);
+    assert_eq!(model.status().profile, Some(updated));
+}
+
+#[test]
 fn down_joins_drain_and_idle_down_succeeds() {
     let mut m = Model::default();
     assert_eq!(m.down(), Down::Done);
@@ -96,11 +130,12 @@ fn failed_cleanup_retains_primary_cause_and_only_pending_resources() {
 
 #[test]
 fn diagnostic_failures_and_late_samples_cannot_change_session_readiness() {
-    use moth_core::observations::{Bytes, Check, CheckOutcome, CheckProgress};
+    use moth_core::observations::{Bytes, Check, CheckOutcome, CheckProgress, Protocol, Traffic};
     let mut model = Model::default();
     let input = Input::new(Vec::new(), "/".into());
     assert_eq!(model.up(input.clone()), Up::Start);
     let old = model.status().generation;
+    model.observe(old, Event::Protocol(Protocol::Socks5));
     model.observe(old, Event::Spawned);
     model.observe(old, Event::Ready(Duration::ZERO));
     let timed_out = Check {
@@ -129,6 +164,15 @@ fn diagnostic_failures_and_late_samples_cannot_change_session_readiness() {
         model.status().observations.check_progress,
         Some(CheckProgress::Idle)
     );
+    let old_bytes = Bytes {
+        received: 72,
+        sent: 82,
+    };
+    model.observe(old, Event::Sample(10, Some(old_bytes)));
+    assert_eq!(
+        model.status().observations.traffic.unwrap().bytes,
+        Some(old_bytes)
+    );
     let cancelled = model.begin_check().unwrap();
     assert_eq!(model.status().phase, Phase::Connected);
     model.down();
@@ -138,16 +182,36 @@ fn diagnostic_failures_and_late_samples_cannot_change_session_readiness() {
     let current = model.status().generation;
     model.observe(current, Event::Spawned);
     model.observe(current, Event::Ready(Duration::ZERO));
-    assert!(!model.complete_check(cancelled, timed_out));
-    model.observe(
-        old,
-        Event::Sample(
-            8,
-            Some(Bytes {
-                received: 72,
-                sent: 82,
-            }),
-        ),
-    );
+    assert_ne!(current, old);
     assert_eq!(model.status().observations, Default::default());
+
+    let current_bytes = Bytes {
+        received: 12,
+        sent: 24,
+    };
+    model.observe(current, Event::Sample(20, Some(current_bytes)));
+    assert_eq!(
+        model.status().observations.traffic,
+        Some(Traffic {
+            observed_at_unix_ms: 20,
+            bytes: Some(current_bytes),
+            discontinuity: false,
+        })
+    );
+    let completed = model.begin_check().unwrap();
+    let current_result = Check {
+        observed_at_unix_ms: 21,
+        outcome: CheckOutcome::Reachable,
+        elapsed_ms: Some(3),
+    };
+    assert!(model.complete_check(completed, current_result));
+    let pending = model.begin_check().unwrap();
+    let expected = model.status().observations;
+    assert_eq!(expected.check, Some(current_result));
+    assert_eq!(expected.check_progress, Some(CheckProgress::Checking));
+
+    assert!(!model.complete_check(cancelled, timed_out));
+    model.observe(old, Event::Sample(22, Some(old_bytes)));
+    assert_eq!(model.status().observations, expected);
+    assert!(model.complete_check(pending, recovered));
 }

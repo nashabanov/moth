@@ -289,6 +289,75 @@ mod tests {
     use super::*;
     use serde_json::json;
     #[test]
+    fn accepts_supported_inbound_and_outbound_combinations() {
+        let vless = json!({
+            "protocol": "vless",
+            "settings": {
+                "address": "example.invalid", "port": 443,
+                "id": "01234567-89ab-4def-8123-456789abcdef", "encryption": "none"
+            },
+            "streamSettings": {"network": "raw", "security": "none"}
+        });
+        let trojan = json!({
+            "protocol": "trojan",
+            "settings": {"address": "example.invalid", "port": 443, "password": "fixture-secret"},
+            "streamSettings": {"network": "raw", "security": "tls"}
+        });
+        let mut reality = vless.clone();
+        reality["streamSettings"] = json!({
+            "network": "raw", "security": "reality",
+            "realitySettings": {
+                "serverName": "example.invalid", "fingerprint": "chrome",
+                "password": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", "shortId": "1234"
+            }
+        });
+        let mut vision = reality.clone();
+        vision["settings"]["flow"] = json!("xtls-rprx-vision");
+        let mut xhttp = vless.clone();
+        xhttp["streamSettings"] = json!({
+            "network": "xhttp", "security": "tls",
+            "tlsSettings": {"serverName": "example.invalid"},
+            "xhttpSettings": {"host": "example.invalid", "path": "/fixture", "mode": "packet-up"}
+        });
+
+        for (inbound, address, protocol) in [
+            ("socks", "127.0.0.1:1080", Protocol::Socks5),
+            ("http", "[::1]:1080", Protocol::Http),
+        ] {
+            let address: SocketAddr = address.parse().unwrap();
+            for (name, outbound) in [
+                ("raw VLESS", &vless),
+                ("raw Trojan", &trojan),
+                ("REALITY", &reality),
+                ("Vision", &vision),
+                ("XHTTP/TLS packet-up", &xhttp),
+            ] {
+                let config = json!({
+                    "inbounds": [{"protocol": inbound, "listen": address.ip(), "port": address.port()}],
+                    "outbounds": [outbound]
+                });
+                let bytes = serde_json::to_vec(&config).unwrap();
+                assert_eq!(endpoint(&bytes), Ok(address), "{name} with {inbound}");
+                assert_eq!(
+                    proxy_endpoint(&bytes),
+                    Ok(ProxyEndpoint { address, protocol }),
+                    "{name} with {inbound}"
+                );
+            }
+        }
+
+        xhttp["settings"]["flow"] = json!("xtls-rprx-vision");
+        let invalid = json!({
+            "inbounds": [{"protocol": "socks", "listen": "127.0.0.1", "port": 1080}],
+            "outbounds": [xhttp]
+        });
+        assert_eq!(
+            endpoint(&serde_json::to_vec(&invalid).unwrap()),
+            Err(Fault::InvalidConfig)
+        );
+    }
+
+    #[test]
     fn flat_server_settings_match_the_outbound_protocol() {
         let mut config = json!({"inbounds":[{"protocol":"socks","listen":"127.0.0.1","port":1080}],"outbounds":[{"protocol":"vless","settings":{"address":"example.invalid","port":443,"id":"test","encryption":"none"}}]});
         assert!(endpoint(&serde_json::to_vec(&config).unwrap()).is_ok());

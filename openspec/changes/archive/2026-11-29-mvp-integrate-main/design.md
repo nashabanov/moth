@@ -2,7 +2,7 @@
 
 ## Context
 
-The root executable already connects Clap, profile resolution, transport, daemon startup and the TUI. The production edges follow [ADR 0005](../../../docs/adr/0005-workspace-boundaries.md). Existing integration tests exercise workflows which span several library owners.
+The root executable already connects Clap, profile resolution, transport, daemon startup and the TUI. The production edges follow [ADR 0005](../../../../docs/adr/0005-workspace-boundaries.md). Existing integration tests exercise workflows which span several library owners.
 
 ## Goals / Non-Goals
 

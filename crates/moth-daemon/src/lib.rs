@@ -388,9 +388,9 @@ mod tests {
 #[cfg(test)]
 mod switch_tests {
     use super::*;
-    use moth_core::lifecycle::{Event, Generation, Phase, ProfileRef, Resource};
-    use moth_core::observations::{CheckProgress, origin};
-    use tokio::sync::watch;
+    use moth_core::lifecycle::{Event, Phase, ProfileRef, Resource};
+    use moth_core::observations::{Check, CheckOutcome, CheckProgress, origin};
+    use tokio::sync::{mpsc, watch};
 
     fn profile() -> Input {
         let mut input = Input::new(vec![], "/".into());
@@ -401,60 +401,93 @@ mod switch_tests {
         input
     }
 
-    async fn connected(fail_cleanup: bool) -> Arc<Host> {
-        let host = Arc::new(Host::new(Controller::with_runner(
-            move |_, mut effects| async move {
-                effects.set_checker(|_| std::future::pending());
+    async fn connected(
+        fail_cleanup: bool,
+        mut cleanup: Option<oneshot::Receiver<()>>,
+    ) -> (Arc<Host>, mpsc::UnboundedReceiver<oneshot::Sender<Check>>) {
+        let (check_started, checks) = mpsc::unbounded_channel();
+        let host = Arc::new(Host::new(Controller::with_runner(move |_, mut effects| {
+            let check_started = check_started.clone();
+            let cleanup = cleanup.take();
+            async move {
+                effects.set_checker(move |_| {
+                    let (reply, result) = oneshot::channel();
+                    let _ = check_started.send(reply);
+                    async move { result.await.unwrap() }
+                });
                 effects.report(Event::Spawned);
-                effects.report(Event::Ready(Duration::ZERO));
+                effects.report(Event::Ready(Duration::from_millis(123)));
                 effects.stop.changed().await.unwrap();
                 if fail_cleanup {
                     effects.report(Event::CleanupFailed);
                     effects.stop.changed().await.unwrap();
                 }
+                if let Some(cleanup) = cleanup {
+                    let _ = cleanup.await;
+                }
                 effects.report(Event::Released(Resource::Child));
-            },
-        )));
+            }
+        })));
         outcome(host.up(profile()).unwrap()).await.unwrap();
-        host
+        (host, checks)
     }
+
+    #[derive(Clone, Copy)]
+    enum CandidateOutcome {
+        Ready,
+        PreflightRejected,
+        SpawnFailed,
+    }
+
     struct Fixture {
         candidate: Controller,
         ready: oneshot::Receiver<()>,
         permit: oneshot::Sender<()>,
         prepare: oneshot::Sender<()>,
-        launches: watch::Receiver<bool>,
+        launches: watch::Receiver<Option<Snapshot>>,
     }
     impl Fixture {
-        fn new(seed: Generation, fail_start: bool) -> Self {
+        fn new(host: &Host, outcome: CandidateOutcome) -> Self {
+            let old = host.state.lock().unwrap().active.clone();
             let (prepare, preparing) = oneshot::channel();
             let (prepared, ready) = oneshot::channel();
             let (permit, go) = oneshot::channel();
-            let (launched, launches) = watch::channel(false);
+            let (launched, launches) = watch::channel(None);
             let mut gates = Some((preparing, prepared, go, launched));
-            let candidate = Controller::after(seed, move |_, mut effects| {
+            let candidate = Controller::after(old.status().generation, move |_, mut effects| {
                 let (preparing, prepared, go, launched) = gates.take().unwrap();
+                let old = old.clone();
                 async move {
-                    let allowed = tokio::select! {
+                    let prepared_result = tokio::select! {
                         biased;
-                        _=effects.stop.changed()=>false,
-                        permission=async{
-                            preparing.await.ok();
-                            prepared.send(()).ok();
-                            go.await
-                        }=>permission.is_ok()
+                        _ = effects.stop.changed() => return,
+                        result = preparing => result
                     };
-                    if !allowed {
+                    if prepared_result.is_err() {
                         return;
                     }
-                    launched.send_replace(true);
-                    effects.report(Event::Spawned);
-                    if fail_start {
-                        effects.report(Event::Failure(Fault::Spawn));
-                    } else {
-                        effects.report(Event::Ready(Duration::ZERO));
-                        effects.stop.changed().await.unwrap();
+                    if matches!(outcome, CandidateOutcome::PreflightRejected) {
+                        effects.report(Event::Failure(Fault::Validation));
+                        return;
                     }
+                    let _ = prepared.send(());
+                    tokio::select! {
+                        biased;
+                        _ = effects.stop.changed() => return,
+                        permit = go => {
+                            if permit.is_err() {
+                                return;
+                            }
+                        }
+                    }
+                    launched.send_replace(Some(old.status()));
+                    if matches!(outcome, CandidateOutcome::SpawnFailed) {
+                        effects.report(Event::Failure(Fault::Spawn));
+                        return;
+                    }
+                    effects.report(Event::Spawned);
+                    effects.report(Event::Ready(Duration::ZERO));
+                    effects.stop.changed().await.unwrap();
                     effects.report(Event::Released(Resource::Child));
                 }
             });
@@ -468,69 +501,178 @@ mod switch_tests {
         }
     }
     #[tokio::test]
+    async fn preflight_rejection_preserves_ready_profile() {
+        let (host, _) = connected(false, None).await;
+        let old = dispatch(Request::Status, host.clone()).await.unwrap();
+        let mut target = profile();
+        target.profile.as_mut().unwrap().revision = 2;
+        assert_ne!(old.profile.unwrap().id, target.profile.unwrap().id);
+        let fixture = Fixture::new(&host, CandidateOutcome::PreflightRejected);
+        let replacement = host
+            .switch_with(target, |_| {
+                (fixture.candidate, fixture.ready, fixture.permit)
+            })
+            .unwrap();
+        fixture.prepare.send(()).unwrap();
+
+        assert_eq!(outcome(replacement).await, Err(Fault::Validation));
+        assert!(fixture.launches.borrow().is_none());
+        let active = dispatch(Request::Status, host.clone()).await.unwrap();
+        assert_eq!(active.generation, old.generation);
+        assert_eq!(active.profile, old.profile);
+        assert_eq!(active.phase, Phase::Connected);
+        assert_eq!(active.ready_at_unix_ms, Some(123));
+        assert_eq!(active.ready_at_unix_ms, old.ready_at_unix_ms);
+        assert_eq!(active.failure, None);
+        assert_eq!(active.outstanding, old.outstanding);
+        dispatch(Request::Down, host).await.unwrap();
+    }
+
+    #[tokio::test]
     async fn successful_switch_settles_pending_check_before_replacement() {
-        let host = connected(false).await;
+        let (release, cleanup) = oneshot::channel();
+        let (host, mut checks) = connected(false, Some(cleanup)).await;
         let old = host.status().generation;
         let endpoint = origin("https://localhost").unwrap();
-        let check = host.state.lock().unwrap().active.check(endpoint.clone());
-        let overlap = host.state.lock().unwrap().active.check(endpoint);
-        assert_eq!(outcome(overlap).await, Err(Fault::CheckInProgress));
+        let previous = Check {
+            observed_at_unix_ms: 456,
+            outcome: CheckOutcome::Reachable,
+            elapsed_ms: Some(5),
+        };
+        let completed = tokio::spawn(dispatch(Request::Check(endpoint.clone()), host.clone()));
+        checks.recv().await.unwrap().send(previous).unwrap();
         assert_eq!(
-            host.status().observations.check_progress,
-            Some(CheckProgress::Checking)
+            completed
+                .await
+                .unwrap()
+                .unwrap()
+                .observations
+                .unwrap()
+                .check,
+            Some(previous)
         );
-        let fixture = Fixture::new(old, false);
+
+        let checking = tokio::spawn(dispatch(Request::Check(endpoint.clone()), host.clone()));
+        let mut pending_result = checks.recv().await.unwrap();
+        checking.abort();
+        assert!(checking.await.unwrap_err().is_cancelled());
+        let observed = dispatch(Request::Observe, host.clone()).await.unwrap();
+        let observations = observed.observations.unwrap();
+        assert_eq!(observed.generation, old);
+        assert_eq!(observed.phase, Phase::Connected);
+        assert_eq!(observations.check, Some(previous));
+        assert_eq!(observations.check_progress, Some(CheckProgress::Checking));
+        assert_eq!(
+            dispatch(Request::Check(endpoint), host.clone())
+                .await
+                .unwrap_err(),
+            Error::Lifecycle(Fault::CheckInProgress)
+        );
+        assert!(matches!(
+            checks.try_recv(),
+            Err(mpsc::error::TryRecvError::Empty)
+        ));
+
+        let fixture = Fixture::new(&host, CandidateOutcome::Ready);
         let replacement = host
             .switch_with(profile(), |_| {
                 (fixture.candidate, fixture.ready, fixture.permit)
             })
             .unwrap();
         fixture.prepare.send(()).unwrap();
-        assert_eq!(outcome(check).await, Err(Fault::Cancelled));
+        pending_result.closed().await;
+        let draining = dispatch(Request::Observe, host.clone()).await.unwrap();
+        assert_eq!(draining.generation, old);
+        assert_eq!(draining.phase, Phase::Disconnecting);
+        assert!(draining.outstanding.contains(&Resource::Child));
+        assert!(fixture.launches.borrow().is_none());
+        release.send(()).unwrap();
+
         let active = outcome(replacement).await.unwrap();
+        let old_at_launch = fixture.launches.borrow().clone().unwrap();
+        assert_eq!(old_at_launch.generation, old);
+        assert_eq!(old_at_launch.phase, Phase::Disconnected);
+        assert!(old_at_launch.owned.is_empty());
         assert_ne!(active.generation, old);
         assert_eq!(active.phase, Phase::Connected);
-        assert_eq!(
-            active.observations.check_progress,
-            Some(CheckProgress::Idle)
+        assert!(pending_result.send(previous).is_err());
+        let replacement = dispatch(Request::Observe, host.clone()).await.unwrap();
+        assert_eq!(replacement.generation, active.generation);
+        let observations = replacement.observations.unwrap();
+        assert_eq!(observations.check_progress, Some(CheckProgress::Idle));
+        assert!(observations.check.is_none());
+        assert!(
+            dispatch(Request::Down, host.clone())
+                .await
+                .unwrap()
+                .outstanding
+                .is_empty()
         );
-        assert!(active.observations.check.is_none());
-        outcome(host.stop(false)).await.unwrap();
+        assert!(host.status().owned.is_empty());
     }
 
     #[tokio::test]
     async fn down_fences_pending_switch_and_conflicts() {
-        let host = connected(false).await;
-        let f = Fixture::new(host.status().generation, false);
+        let (host, mut checks) = connected(false, None).await;
+        let check = tokio::spawn(dispatch(
+            Request::Check(origin("https://localhost").unwrap()),
+            host.clone(),
+        ));
+        let pending_result = checks.recv().await.unwrap();
+        let f = Fixture::new(&host, CandidateOutcome::Ready);
         let pending = host
             .switch_with(profile(), |_| (f.candidate, f.ready, f.permit))
             .unwrap();
-        assert!(host.switch(profile()).is_err());
-        assert!(host.up(profile()).is_err());
-        outcome(host.stop(false)).await.unwrap();
+        assert_eq!(
+            host.switch(profile()).unwrap_err(),
+            Error::Lifecycle(Fault::Conflict)
+        );
+        assert_eq!(
+            host.up(profile()).unwrap_err(),
+            Error::Lifecycle(Fault::Conflict)
+        );
+        let down = dispatch(Request::Down, host.clone()).await.unwrap();
+        assert!(down.outstanding.is_empty());
+        assert_eq!(
+            check.await.unwrap().unwrap_err(),
+            Error::Lifecycle(Fault::Cancelled)
+        );
+        assert!(pending_result.is_closed());
         let _ = f.prepare.send(());
         assert_eq!(outcome(pending).await, Err(Fault::Cancelled));
-        assert!(!*f.launches.borrow());
+        assert!(f.launches.borrow().is_none());
         assert_eq!(host.status().phase, Phase::Disconnected);
     }
     #[tokio::test]
     async fn incomplete_old_drain_blocks_launch_until_explicit_recovery() {
-        let host = connected(true).await;
-        let f = Fixture::new(host.status().generation, false);
+        let (host, _) = connected(true, None).await;
+        let old = host.status().generation;
+        let f = Fixture::new(&host, CandidateOutcome::Ready);
         let pending = host
             .switch_with(profile(), |_| (f.candidate, f.ready, f.permit))
             .unwrap();
         f.prepare.send(()).unwrap();
         assert_eq!(outcome(pending).await, Err(Fault::Cleanup));
-        assert!(!*f.launches.borrow());
-        assert!(host.status().cleanup_failed);
-        outcome(host.stop(false)).await.unwrap();
+        assert!(f.launches.borrow().is_none());
+        let failed = dispatch(Request::Observe, host.clone()).await.unwrap();
+        assert_eq!(failed.generation, old);
+        assert_eq!(failed.phase, Phase::Failed);
+        assert!(failed.cleanup_failed);
+        assert!(failed.outstanding.contains(&Resource::Child));
+        assert_eq!(
+            host.up(profile()).unwrap().await.unwrap(),
+            Err(Fault::Conflict)
+        );
+        let down = dispatch(Request::Down, host.clone()).await.unwrap();
+        assert_eq!(down.phase, Phase::Disconnected);
+        assert!(down.outstanding.is_empty());
         assert!(host.status().owned.is_empty());
+        assert!(f.launches.borrow().is_none());
     }
     #[tokio::test]
     async fn client_loss_does_not_cancel_accepted_launch_or_hide_start_failure() {
-        let host = connected(false).await;
-        let f = Fixture::new(host.status().generation, true);
+        let (host, _) = connected(false, None).await;
+        let f = Fixture::new(&host, CandidateOutcome::SpawnFailed);
         let target = profile();
         let id = target.profile;
         let mut states = f.candidate.subscribe();
@@ -540,8 +682,19 @@ mod switch_tests {
         );
         f.prepare.send(()).unwrap();
         while states.recv().await.unwrap().phase != Phase::Failed {}
-        assert_eq!(host.status().profile, id);
-        assert_eq!(host.status().failure, Some(Fault::Spawn));
-        outcome(host.stop(false)).await.unwrap();
+        let active = dispatch(Request::Status, host.clone()).await.unwrap();
+        assert_eq!(active.profile, id);
+        assert_eq!(active.phase, Phase::Failed);
+        assert_eq!(active.failure, Some(Fault::Spawn));
+        let old_at_launch = f.launches.borrow().clone().unwrap();
+        assert_ne!(active.generation, old_at_launch.generation);
+        assert!(old_at_launch.owned.is_empty());
+        assert!(
+            dispatch(Request::Down, host)
+                .await
+                .unwrap()
+                .outstanding
+                .is_empty()
+        );
     }
 }

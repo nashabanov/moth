@@ -227,3 +227,46 @@ fn verify(file: &File) -> Result<()> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn manual_json_reopens_with_execution_context_and_survives_deletion() {
+        let root = tempfile::tempdir().unwrap();
+        let directory = root.path().canonicalize().unwrap();
+        let path = directory.join("catalog");
+        let source = directory.join("source.json");
+        let bytes = br#"{
+          "inbounds": [{"protocol":"socks","listen":"127.0.0.1","port":1080}],
+          "outbounds": [{"protocol":"trojan","settings":{"address":"example.invalid","port":443,"password":"fixture-secret"}}]
+        }"#;
+        fs::write(&source, bytes).unwrap();
+        let store = Store::open(path.clone()).unwrap();
+        let input = config::read_input(&source).unwrap_or_else(|_| panic!("read fixture input"));
+        let id = store
+            .add(Profile::manual("Manual".into(), input).unwrap())
+            .unwrap();
+        drop(store);
+        fs::remove_file(source).unwrap();
+
+        let reopened = Store::open(path.clone()).unwrap();
+        let captured = reopened.lookup(id).unwrap();
+        reopened
+            .update(|catalog| {
+                assert!(catalog.profiles.remove(&id).is_some());
+                Ok(())
+            })
+            .unwrap();
+        let deleted = Store::open(path).unwrap();
+        assert_eq!(
+            deleted.lookup(id).err(),
+            Some(Error::stage("Unknown profile ID."))
+        );
+        assert_eq!(&*captured.bytes, bytes);
+        assert_eq!(captured.directory, directory);
+        assert_eq!(captured.profile, Some(ProfileRef { id, revision: 1 }));
+        assert!(config::endpoint(&captured.bytes).is_ok());
+    }
+}

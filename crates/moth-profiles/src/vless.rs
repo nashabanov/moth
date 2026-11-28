@@ -159,3 +159,89 @@ pub fn parse(link: &str) -> Result<Input> {
     config::endpoint(&bytes).map_err(|_| INVALID)?;
     Ok(Input::new(bytes, "/".into()))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::catalog::{Profile, Store};
+    use serde_json::Value;
+
+    const CREDENTIAL: &str = "01234567-89ab-4def-8123-456789abcdef";
+
+    #[test]
+    fn supported_vless_transports_reopen_as_checked_socks_inputs() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("catalog");
+        let store = Store::open(path.clone()).unwrap();
+        for (query, stream, flow) in [
+            (
+                "security=tls&type=tcp",
+                json!({"network":"raw","security":"tls","tlsSettings":{"serverName":"edge.example.invalid"}}),
+                Value::Null,
+            ),
+            (
+                "security=reality&pbk=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&sid=AB&flow=xtls-rprx-vision",
+                json!({"network":"raw","security":"reality","realitySettings":{"serverName":"edge.example.invalid","password":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","shortId":"ab","fingerprint":"chrome"}}),
+                json!("xtls-rprx-vision"),
+            ),
+            (
+                "security=tls&type=xhttp&mode=packet-up&host=edge.example.invalid&path=%2Ftest",
+                json!({"network":"xhttp","security":"tls","tlsSettings":{"serverName":"edge.example.invalid"},"xhttpSettings":{"host":"edge.example.invalid","path":"/test","mode":"packet-up"}}),
+                Value::Null,
+            ),
+        ] {
+            let input = parse(&format!(
+                "vless://{CREDENTIAL}@edge.example.invalid:443?{query}"
+            ))
+            .unwrap();
+            let id = store
+                .add(Profile::manual("Server".into(), input).unwrap())
+                .unwrap();
+            let input = Store::open(path.clone()).unwrap().lookup(id).unwrap();
+            let expected_endpoint = "127.0.0.1:1080".parse().unwrap();
+            assert!(
+                config::endpoint(&input.bytes).is_ok_and(|endpoint| endpoint == expected_endpoint)
+            );
+            let generated: Value = serde_json::from_slice(&input.bytes).unwrap();
+            assert_eq!(
+                generated["inbounds"],
+                json!([{"listen":"127.0.0.1","port":1080,"protocol":"socks","settings":{"auth":"noauth","udp":false}}])
+            );
+            assert_eq!(generated["outbounds"][0]["protocol"], "vless");
+            assert_eq!(generated["outbounds"][0]["streamSettings"], stream);
+            assert_eq!(generated["outbounds"][0]["settings"]["flow"], flow);
+        }
+    }
+
+    #[test]
+    fn duplicate_security_is_sanitized_and_leaves_existing_catalog_unchanged() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("catalog");
+        let store = Store::open(path.clone()).unwrap();
+        let link = format!("vless://{CREDENTIAL}@edge.example.invalid:443?security=tls");
+        let valid = parse(&link).unwrap();
+        let id = store
+            .add(Profile::manual("Existing".into(), valid).unwrap())
+            .unwrap();
+        let before = std::fs::read(path.join("catalog.toml")).unwrap();
+
+        let result = parse(&format!("{link}&security=reality"))
+            .and_then(|input| Profile::manual("Rejected".into(), input))
+            .and_then(|profile| store.add(profile));
+        let error = result.unwrap_err().to_string();
+        assert_eq!(error, "Invalid or unsupported profile input.");
+        assert!(!error.contains(CREDENTIAL));
+        let reopened = Store::open(path.clone()).unwrap();
+        assert_eq!(
+            reopened
+                .read()
+                .unwrap()
+                .profiles
+                .keys()
+                .copied()
+                .collect::<Vec<_>>(),
+            vec![id]
+        );
+        assert_eq!(std::fs::read(path.join("catalog.toml")).unwrap(), before);
+    }
+}

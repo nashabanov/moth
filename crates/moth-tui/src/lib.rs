@@ -1,6 +1,6 @@
 use crossterm::{
     cursor,
-    event::{self, Event, KeyCode, KeyEventKind, KeyModifiers},
+    event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers},
     execute,
     terminal::{self, EnterAlternateScreen, LeaveAlternateScreen},
 };
@@ -51,7 +51,7 @@ impl View {
             .is_some_and(|id| !profiles.iter().any(|p| p.0 == id))
         {
             self.selected = None;
-            self.notice = "Selected profile is unavailable.".into();
+            self.notice = "Selected profile is unavailable. Choose another profile.".into();
         }
         self.profiles = profiles;
     }
@@ -64,6 +64,10 @@ impl View {
                     Err(e) => {
                         self.status = None;
                         self.availability = e.to_string();
+                        if e == Error::InvalidFrame {
+                            self.availability
+                                .push_str(" Use matching versions of the client and daemon.");
+                        }
                     }
                 }
                 match profiles {
@@ -97,6 +101,40 @@ impl View {
         });
         self.selected = Some(self.profiles[index].0);
     }
+    fn decide(&mut self, key: Option<KeyEvent>, acting: bool, refresh_due: bool) -> Decision {
+        if let Some(key) = key.filter(|key| key.kind == KeyEventKind::Press) {
+            match key.code {
+                KeyCode::Char('q') | KeyCode::Esc => return Decision::Quit,
+                KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    return Decision::Quit;
+                }
+                KeyCode::Up => self.navigate(-1),
+                KeyCode::Down => self.navigate(1),
+                KeyCode::Char('d') if !acting && self.status.is_some() => {
+                    return Decision::Submit(Action::Down);
+                }
+                KeyCode::Enter if !acting && let Some(id) = self.selected => {
+                    let switch = match self.status.as_ref().map(|s| s.phase) {
+                        Some(Phase::Connected) => Some(true),
+                        Some(Phase::Disconnected | Phase::Failed) => Some(false),
+                        None if self.can_bootstrap => Some(false),
+                        _ => None,
+                    };
+                    if let Some(switch) = switch {
+                        return Decision::Submit(Action::Activate(id, switch));
+                    }
+                    self.notice = "Session unavailable or busy.".into();
+                }
+                _ => {}
+            }
+        }
+        if !acting && refresh_due {
+            Decision::Submit(Action::Refresh)
+        } else {
+            Decision::Wait
+        }
+    }
+
     fn draw(&self, f: &mut Frame, pending: bool, now_unix_ms: Option<u64>) {
         let [details, list, message, keys] = Layout::vertical([
             Constraint::Length(9),
@@ -167,6 +205,14 @@ impl View {
         );
     }
 }
+#[derive(Debug, PartialEq, Eq)]
+enum Decision {
+    Quit,
+    Submit(Action),
+    Wait,
+}
+
+#[derive(Debug, PartialEq, Eq)]
 enum Action {
     Refresh,
     Activate(Uuid, bool),
@@ -256,47 +302,30 @@ pub async fn run(launch: fn() -> ipc::Result<()>) -> io::Result<()> {
             terminal.draw(|f| view.draw(f, acting, now))?;
             redraw = false;
         }
-        let mut action = None;
-        let event = if event::poll(Duration::ZERO)? {
+        let key = if event::poll(Duration::ZERO)? {
             redraw = true;
-            Some(event::read()?)
+            match event::read()? {
+                Event::Key(key) => Some(key),
+                _ => None,
+            }
         } else {
             None
         };
-        if let Some(Event::Key(key)) = event
-            && key.kind == KeyEventKind::Press
-        {
-            match key.code {
-                KeyCode::Char('q') | KeyCode::Esc => break,
-                KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => break,
-                KeyCode::Up => view.navigate(-1),
-                KeyCode::Down => view.navigate(1),
-                KeyCode::Char('d') if !acting && view.status.is_some() => {
-                    action = Some(Action::Down)
-                }
-                KeyCode::Enter if !acting && let Some(id) = view.selected => {
-                    match view.status.as_ref().map(|s| s.phase) {
-                        Some(Phase::Connected) => action = Some(Action::Activate(id, true)),
-                        Some(Phase::Disconnected | Phase::Failed) => {
-                            action = Some(Action::Activate(id, false))
-                        }
-                        None if view.can_bootstrap => action = Some(Action::Activate(id, false)),
-                        _ => view.notice = "Session unavailable or busy.".into(),
-                    }
-                }
-                _ => {}
+        match view.decide(key, acting, work.is_none() && Instant::now() >= refresh) {
+            Decision::Quit => break,
+            Decision::Submit(Action::Refresh) => {
+                refresh = Instant::now() + Duration::from_secs(1);
+                work = Some(tokio::spawn(request(Action::Refresh, launch)));
             }
-        }
-        if let Some(command) = action {
-            if let Some(read) = work.take() {
-                read.abort();
-                let _ = read.await;
+            Decision::Submit(command) => {
+                if let Some(read) = work.take() {
+                    read.abort();
+                    let _ = read.await;
+                }
+                acting = true;
+                work = Some(tokio::spawn(request(command, launch)));
             }
-            acting = true;
-            work = Some(tokio::spawn(request(command, launch)));
-        } else if work.is_none() && Instant::now() >= refresh {
-            refresh = Instant::now() + Duration::from_secs(1);
-            work = Some(tokio::spawn(request(Action::Refresh, launch)));
+            Decision::Wait => {}
         }
         tokio::select! {_=term.recv()=>break,_=interrupt.recv()=>break,_=tokio::time::sleep(Duration::from_millis(50))=>{}}
     }
@@ -308,7 +337,7 @@ mod tests {
     use super::*;
     use moth_core::{
         lifecycle::{Fault, Snapshot},
-        observations::{Check, CheckOutcome, CheckProgress, Protocol},
+        observations::{Bytes, Check, CheckOutcome, CheckProgress, Protocol, Traffic},
     };
     use ratatui::backend::TestBackend;
     fn render(view: &View, width: u16) -> String {
@@ -327,17 +356,7 @@ mod tests {
             .join("\n")
     }
     #[test]
-    fn render_offline_failure_and_removed_selection() {
-        let mut view = View {
-            availability: "Daemon unavailable".into(),
-            ..Default::default()
-        };
-        assert!(render(&view, 60).contains("Daemon unavailable"));
-        let id = Uuid::new_v4();
-        view.catalog(vec![(id, "Lab".into())]);
-        view.catalog(vec![(Uuid::new_v4(), "Next".into())]);
-        assert!(view.selected.is_none());
-        assert!(render(&view, 60).contains("Selected profile is unavailable."));
+    fn render_older_observation_without_check_progress() {
         let mut status = Status::from(Snapshot {
             phase: Phase::Failed,
             cleanup_failed: true,
@@ -353,10 +372,14 @@ mod tests {
             }),
             ..Default::default()
         });
-        view.status = Some(status);
-        assert!(render(&view, 80).contains("Timeout at 10 (90 ms ago)"));
-        assert!(render(&view, 80).contains("Check progress: Unknown"));
-        assert!(!render(&view, 80).contains("Some("));
+        let view = View {
+            status: Some(status),
+            ..Default::default()
+        };
+        let rendered = render(&view, 80);
+        assert!(rendered.contains("Timeout at 10 (90 ms ago)"));
+        assert!(rendered.contains("Check progress: Unknown"));
+        assert!(!rendered.contains("Some("));
         render(&view, 12);
     }
     #[test]
@@ -368,8 +391,10 @@ mod tests {
                 ..Default::default()
             };
             snapshot.observations.protocol = Some(protocol);
-            let mut view = View::default();
-            view.status = Some(Status::observed(snapshot.clone()));
+            let mut view = View {
+                status: Some(Status::observed(snapshot.clone())),
+                ..Default::default()
+            };
             let untested = render(&view, 100);
             assert!(untested.contains("Check: Untested"));
             assert!(untested.contains("Check progress: Idle"));
@@ -396,20 +421,207 @@ mod tests {
         }
     }
 
+    fn press(view: &mut View, code: KeyCode, acting: bool, refresh_due: bool) -> Decision {
+        view.decide(
+            Some(KeyEvent::new(code, KeyModifiers::NONE)),
+            acting,
+            refresh_due,
+        )
+    }
+
+    #[test]
+    fn selected_id_survives_reorder_and_removal_requires_new_selection() {
+        let alpha = (Uuid::from_u128(1), "Alpha".into());
+        let beta = (Uuid::from_u128(2), "Beta".into());
+        let snapshot = Snapshot {
+            phase: Phase::Connected,
+            ..Default::default()
+        };
+        let mut view = View::default();
+        view.apply(Update::Refresh(
+            Ok(Status::from(snapshot.clone())),
+            Ok(vec![alpha.clone(), beta.clone()]),
+        ));
+        assert_eq!(
+            press(&mut view, KeyCode::Down, false, false),
+            Decision::Wait
+        );
+        view.apply(Update::Refresh(
+            Ok(Status::from(snapshot.clone())),
+            Ok(vec![beta.clone(), alpha.clone()]),
+        ));
+        assert_eq!(
+            press(&mut view, KeyCode::Enter, false, false),
+            Decision::Submit(Action::Activate(beta.0, true))
+        );
+        view.apply(Update::Refresh(
+            Ok(Status::from(snapshot)),
+            Ok(vec![alpha.clone()]),
+        ));
+        assert_eq!(
+            press(&mut view, KeyCode::Enter, false, false),
+            Decision::Wait
+        );
+        assert_eq!(press(&mut view, KeyCode::Up, false, false), Decision::Wait);
+        assert_eq!(
+            press(&mut view, KeyCode::Enter, false, false),
+            Decision::Submit(Action::Activate(alpha.0, true))
+        );
+    }
+
+    #[test]
+    fn enter_and_down_follow_the_latest_observed_phase() {
+        let id = Uuid::from_u128(1);
+        for (observation, enter, down) in [
+            (
+                Ok(Phase::Disconnected),
+                Some(Action::Activate(id, false)),
+                Some(Action::Down),
+            ),
+            (
+                Ok(Phase::Failed),
+                Some(Action::Activate(id, false)),
+                Some(Action::Down),
+            ),
+            (
+                Ok(Phase::Connected),
+                Some(Action::Activate(id, true)),
+                Some(Action::Down),
+            ),
+            (Ok(Phase::Connecting), None, Some(Action::Down)),
+            (Ok(Phase::Disconnecting), None, Some(Action::Down)),
+            (
+                Err(Error::Unavailable),
+                Some(Action::Activate(id, false)),
+                None,
+            ),
+            (Err(Error::InvalidFrame), None, None),
+            (Err(Error::Busy), None, None),
+            (Err(Error::EndpointOccupied), None, None),
+        ] {
+            let mut view = View::default();
+            let status = observation.map(|phase| {
+                Status::from(Snapshot {
+                    phase,
+                    ..Default::default()
+                })
+            });
+            view.apply(Update::Refresh(status, Ok(vec![(id, "Lab".into())])));
+            assert_eq!(
+                press(&mut view, KeyCode::Enter, false, false),
+                enter.map_or(Decision::Wait, Decision::Submit),
+                "{observation:?}"
+            );
+            assert_eq!(
+                press(&mut view, KeyCode::Char('d'), false, false),
+                down.map_or(Decision::Wait, Decision::Submit),
+                "{observation:?}"
+            );
+        }
+    }
+
     #[test]
     fn uncertain_and_conflicting_actions_require_fresh_state() {
+        let id = Uuid::from_u128(1);
+        let profiles = vec![(id, "Lab".into())];
+        let down = KeyCode::Char('d');
+        let quit = KeyCode::Char('q');
+        let refresh = Decision::Submit(Action::Refresh);
         for error in [Error::Lifecycle(Fault::Conflict), Error::OutcomeUnknown] {
-            let mut view = View {
-                status: Some(Status::from(Snapshot::default())),
+            let mut view = View::default();
+            assert_eq!(view.decide(None, false, true), refresh);
+            view.apply(Update::Refresh(
+                Ok(Status::from(Snapshot::default())),
+                Ok(profiles.clone()),
+            ));
+            assert_eq!(press(&mut view, KeyCode::Down, false, true), refresh);
+            assert_eq!(
+                press(&mut view, KeyCode::Enter, false, true),
+                Decision::Submit(Action::Activate(id, false))
+            );
+            for key in [KeyCode::Enter, down, KeyCode::Enter, down] {
+                assert_eq!(press(&mut view, key, true, false), Decision::Wait);
+            }
+            assert_eq!(press(&mut view, quit, true, false), Decision::Quit);
+
+            view.apply(Update::Action(Err(error.to_string())));
+            assert_eq!(view.notice, error.to_string());
+            assert_eq!(press(&mut view, down, false, true), refresh);
+            assert_eq!(
+                press(&mut view, KeyCode::Enter, false, false),
+                Decision::Wait
+            );
+            view.apply(Update::Refresh(
+                Ok(Status::from(Snapshot {
+                    phase: Phase::Connected,
+                    ..Default::default()
+                })),
+                Ok(profiles.clone()),
+            ));
+            assert_eq!(view.decide(None, false, true), refresh);
+            assert_eq!(
+                press(&mut view, down, false, false),
+                Decision::Submit(Action::Down)
+            );
+            assert_eq!(press(&mut view, down, true, false), Decision::Wait);
+            assert_eq!(press(&mut view, quit, true, false), Decision::Quit);
+        }
+    }
+
+    #[test]
+    fn render_timestamped_traffic_distinguishes_missing_counts_from_zero() {
+        let mut snapshot = Snapshot {
+            phase: Phase::Connected,
+            ready_at: Some(Duration::from_millis(5)),
+            ..Default::default()
+        };
+        snapshot.observations.check = Some(Check {
+            observed_at_unix_ms: 25,
+            outcome: CheckOutcome::Connection,
+            elapsed_ms: None,
+        });
+        for (bytes, discontinuity, expected) in [
+            (
+                Some(Bytes {
+                    received: 0,
+                    sent: 0,
+                }),
+                false,
+                "RX 0 B   TX 0 B at 40",
+            ),
+            (None, true, "Unavailable at 40 (discontinuity)"),
+        ] {
+            snapshot.observations.traffic = Some(Traffic {
+                observed_at_unix_ms: 40,
+                bytes,
+                discontinuity,
+            });
+            let view = View {
+                status: Some(Status::observed(snapshot.clone())),
                 ..Default::default()
             };
-            view.apply(Update::Action(Err(error.to_string())));
-            assert!(view.status.is_none());
-            assert!(!view.can_bootstrap);
-            assert_eq!(view.notice, error.to_string());
-            view.apply(Update::Refresh(Err(Error::InvalidFrame), Ok(vec![])));
-            assert!(!view.can_bootstrap);
-            assert!(view.availability.contains("incompatible"));
+            let rendered = render_at(&view, 100, 100);
+            assert!(rendered.contains("Local ready: 5"));
+            assert!(rendered.contains("Check: Connection at 25 (75 ms ago)"));
+            assert!(rendered.contains(&format!("Traffic: {expected}")));
         }
+    }
+
+    #[test]
+    fn render_guidance_for_unavailable_incompatible_and_stale_selection() {
+        let mut view = View::default();
+        let alpha = (Uuid::from_u128(1), "Alpha".into());
+        let beta = (Uuid::from_u128(2), "Beta".into());
+        view.apply(Update::Refresh(
+            Err(Error::Unavailable),
+            Ok(vec![alpha.clone(), beta.clone()]),
+        ));
+        assert!(render(&view, 100).contains("Daemon unavailable. Start a session with moth up."));
+        view.apply(Update::Refresh(Err(Error::InvalidFrame), Ok(vec![beta])));
+        assert!(render(&view, 100).contains("Invalid or incompatible daemon protocol."));
+        assert!(render(&view, 100).contains("Use matching versions of the client and daemon."));
+        assert!(
+            render(&view, 100).contains("Selected profile is unavailable. Choose another profile.")
+        );
     }
 }

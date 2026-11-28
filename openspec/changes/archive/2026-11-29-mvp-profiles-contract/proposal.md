@@ -17,7 +17,7 @@ None.
 
 ### Modified Capabilities
 
-This change verifies the existing [profile import](../../specs/connection-profiles/spec.md) and [subscription refresh](../../specs/subscription-refresh/spec.md) requirements at the crate boundary.
+This change verifies the existing [profile import](../../../specs/connection-profiles/spec.md) and [subscription refresh](../../../specs/subscription-refresh/spec.md) requirements at the crate boundary.
 
 ## Impact
 
