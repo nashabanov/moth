@@ -1,7 +1,8 @@
 use std::{
     fs,
-    io::{BufRead, BufReader, Write},
+    io::Write,
     net::TcpListener,
+    os::unix::fs::DirBuilderExt,
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::atomic::{AtomicU64, Ordering},
@@ -17,8 +18,56 @@ impl Fixture {
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
-        fs::create_dir(&p).unwrap();
+        fs::DirBuilder::new().mode(0o700).create(&p).unwrap();
         Self(p)
+    }
+    fn command(&self) -> Command {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_moth"));
+        cmd.env("MOTH_RUNTIME_DIR", self.0.join("run"));
+        cmd
+    }
+    fn status(&self) -> serde_json::Value {
+        let out = self.command().args(["status", "--json"]).output().unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        serde_json::from_slice(&out.stdout).unwrap()
+    }
+    fn signal_daemon(&self, signal: &str) -> Option<()> {
+        let socket = self.0.join("run/control.sock");
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .ok()?;
+        rt.block_on(async {
+            let peer = tokio::net::UnixStream::connect(socket).await.ok()?;
+            // Signal only the kernel-identified peer of this test's private socket.
+            let pid = peer
+                .peer_cred()
+                .ok()?
+                .pid()
+                .filter(|pid| *pid > 1 && *pid as u32 != std::process::id())?;
+            Command::new("/bin/kill")
+                .args([signal, &pid.to_string()])
+                .status()
+                .ok()?
+                .success()
+                .then_some(())
+        })
+    }
+    fn await_shutdown(&self) -> bool {
+        let socket = self.0.join("run/control.sock");
+        let limit = Instant::now() + Duration::from_secs(8);
+        while socket.exists() && Instant::now() < limit {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        !socket.exists()
+    }
+    fn stop_daemon(&self, signal: &str) -> bool {
+        !self.0.join("run/control.sock").exists()
+            || (self.signal_daemon(signal).is_some() && self.await_shutdown())
     }
     fn config(&self, port: u16) -> PathBuf {
         let path = self.0.join("input.json");
@@ -28,12 +77,14 @@ impl Fixture {
 }
 impl Drop for Fixture {
     fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
+        if self.stop_daemon("-TERM") {
+            let _ = fs::remove_dir_all(&self.0);
+        }
     }
 }
 
-fn foreground(f: &Fixture, path: &Path, mode: &str, real: bool) -> Child {
-    let mut c = Command::new(env!("CARGO_BIN_EXE_moth"));
+fn start_session(f: &Fixture, path: &Path, mode: &str, real: bool) -> Child {
+    let mut c = f.command();
     if !real && mode != "missing" {
         std::os::unix::fs::symlink(
             concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/xray.py"),
@@ -64,7 +115,7 @@ fn wait(child: &mut Child) -> std::process::ExitStatus {
         if Instant::now() > until {
             child.kill().unwrap();
             child.wait().unwrap();
-            panic!("foreground timed out");
+            panic!("CLI timed out");
         }
         std::thread::sleep(Duration::from_millis(25));
     }
@@ -84,33 +135,25 @@ fn ready_then_signal(real: bool, signal: &str, mode: &str) {
         json["outbounds"][0] = serde_json::json!({"protocol":"vless","settings":{"vnext":[{"address":"127.0.0.1","port":443,"users":[{"id":"f39b56aa-a622-4a84-8ef0-05d857928227","encryption":"none"}]}]}});
         fs::write(&path, serde_json::to_vec(&json).unwrap()).unwrap();
     }
-    let mut child = foreground(&f, &path, mode, real);
-    let lines = BufReader::new(child.stdout.take().unwrap());
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        for line in lines.lines().map_while(Result::ok) {
-            let _ = tx.send(line);
-        }
-    });
-    loop {
-        let line = rx
-            .recv_timeout(Duration::from_secs(15))
-            .expect("readiness not observed");
-        if line.starts_with("Connected ") {
-            break;
-        }
+    let mut child = start_session(&f, &path, mode, real);
+    let status = wait(&mut child);
+    let out = child.wait_with_output().unwrap();
+    assert!(status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let ready = f.status();
+    assert_eq!(ready["phase"], "connected");
+    assert_eq!(ready["end_to_end"], "untested");
+    if mode == "ignore" || mode == "delay" {
+        assert!(f.stop_daemon(signal));
+    } else {
+        let out = f.command().arg("down").output().unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(f.status()["phase"], "disconnected");
+        assert!(f.stop_daemon(signal));
     }
-    assert!(
-        Command::new("/bin/kill")
-            .args([signal, &child.id().to_string()])
-            .status()
-            .unwrap()
-            .success()
-    );
-    assert!(wait(&mut child).success());
-    let phases: Vec<_> = rx.iter().collect();
-    assert!(phases.iter().any(|line| line.starts_with("Disconnecting ")));
-    assert!(phases.iter().any(|line| line.starts_with("Disconnected ")));
     assert!(path.exists());
     assert!(TcpListener::bind(("127.0.0.1", port)).is_ok());
     assert!(
@@ -158,7 +201,7 @@ fn failure(mode: &str, stage: &str) {
             }
         });
     }
-    let mut child = foreground(&f, &path, mode, false);
+    let mut child = start_session(&f, &path, mode, false);
     assert!(!wait(&mut child).success());
     let output = child.wait_with_output().unwrap();
     let text = format!(
@@ -205,4 +248,241 @@ fn missing_engine() {
 #[test]
 fn exit_during_negotiation() {
     failure("exit-probe", "Exited");
+}
+
+fn new_port() -> u16 {
+    TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
+}
+
+fn wait_for(path: &Path) {
+    let end = Instant::now() + Duration::from_secs(5);
+    while !path.exists() {
+        assert!(
+            Instant::now() < end,
+            "fixture did not reach {}",
+            path.display()
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn simultaneous_first_clients_survive_disconnect_and_share_one_child() {
+    let f = Fixture::new();
+    let path = f.config(new_port());
+    let mut first = start_session(&f, &path, "paused", false);
+    let mut second = f
+        .command()
+        .current_dir(&f.0)
+        .env("PATH", &f.0)
+        .env("TMPDIR", &f.0)
+        .args(["up", "--config", "input.json"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    wait_for(&f.0.join("validating"));
+    let before = f.status();
+    assert_eq!(before["phase"], "connecting");
+    first.kill().unwrap();
+    first.wait().unwrap();
+    fs::write(f.0.join("resume"), b"").unwrap();
+    let status = wait(&mut second);
+    let out = second.wait_with_output().unwrap();
+    assert!(status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(f.status()["generation"], before["generation"]);
+    assert_eq!(f.status()["phase"], "connected");
+    assert_eq!(
+        fs::read_to_string(f.0.join("launches"))
+            .unwrap()
+            .lines()
+            .count(),
+        1
+    );
+    assert!(f.command().arg("down").output().unwrap().status.success());
+    assert_eq!(f.status()["phase"], "disconnected");
+    assert!(f.stop_daemon("-TERM"));
+}
+
+#[test]
+fn shutdown_retains_failed_file_cleanup_and_accepts_retry() {
+    let f = Fixture::new();
+    let path = f.config(new_port());
+    let mut up = start_session(&f, &path, "delay", false);
+    assert!(wait(&mut up).success());
+    let snapshot = fs::read_dir(&f.0)
+        .unwrap()
+        .flatten()
+        .find(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with("moth-config-")
+        })
+        .unwrap()
+        .path();
+    fs::remove_file(&snapshot).unwrap();
+    fs::create_dir(&snapshot).unwrap();
+    f.signal_daemon("-TERM").unwrap();
+    let until = Instant::now() + Duration::from_secs(5);
+    loop {
+        let status = f.status();
+        if status["phase"] == "failed" {
+            assert_eq!(status["cleanup_failed"], true);
+            assert!(
+                status["outstanding"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&serde_json::json!("snapshot"))
+            );
+            break;
+        }
+        assert!(Instant::now() < until);
+    }
+    let rejected = f
+        .command()
+        .args(["up", "--config"])
+        .arg(&path)
+        .output()
+        .unwrap();
+    assert!(!rejected.status.success());
+    fs::remove_dir(snapshot).unwrap();
+    let retry = f.command().arg("down").output().unwrap();
+    assert!(
+        retry.status.success(),
+        "{}",
+        String::from_utf8_lossy(&retry.stderr)
+    );
+    assert!(f.await_shutdown());
+}
+
+#[test]
+fn partial_requests_expire_and_release_handler_slots() {
+    let f = Fixture::new();
+    let path = f.config(new_port());
+    let mut up = start_session(&f, &path, "delay", false);
+    assert!(wait(&mut up).success());
+    let mut stalled = Vec::new();
+    for _ in 0..32 {
+        let mut stream =
+            std::os::unix::net::UnixStream::connect(f.0.join("run/control.sock")).unwrap();
+        stream.write_all(&[0]).unwrap();
+        stalled.push(stream);
+    }
+    let deadline = Instant::now() + Duration::from_secs(4);
+    for mut stream in stalled {
+        use std::io::Read;
+        stream.set_nonblocking(true).unwrap();
+        loop {
+            match stream.read(&mut [0; 1]) {
+                Ok(0) => break,
+                Err(e)
+                    if e.kind() == std::io::ErrorKind::WouldBlock && Instant::now() < deadline =>
+                {
+                    std::thread::sleep(Duration::from_millis(10))
+                }
+                result => panic!("partial frame did not expire: {result:?}"),
+            }
+        }
+    }
+    assert_eq!(f.status()["phase"], "connected");
+    assert!(f.stop_daemon("-TERM"));
+}
+
+#[test]
+fn unavailable_bootstrap_has_a_deadline_and_can_be_retried() {
+    use std::os::unix::fs::OpenOptionsExt;
+    let f = Fixture::new();
+    let runtime = f.0.join("run");
+    fs::DirBuilder::new().mode(0o700).create(&runtime).unwrap();
+    let lock = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(runtime.join("daemon.lock"))
+        .unwrap();
+    lock.try_lock().unwrap();
+    let path = f.config(new_port());
+    let mut blocked = start_session(&f, &path, "delay", false);
+    let started = Instant::now();
+    assert!(!wait(&mut blocked).success());
+    assert!(started.elapsed() < Duration::from_secs(9));
+    assert!(!runtime.join("control.sock").exists());
+    drop(lock);
+    let retry = f
+        .command()
+        .env("PATH", &f.0)
+        .env("TMPDIR", &f.0)
+        .args(["up", "--config"])
+        .arg(path)
+        .output()
+        .unwrap();
+    assert!(
+        retry.status.success(),
+        "{}",
+        String::from_utf8_lossy(&retry.stderr)
+    );
+    assert!(f.stop_daemon("-TERM"));
+}
+
+#[test]
+fn ambiguous_reply_is_reported_without_replaying_down() {
+    use std::{
+        io::Read,
+        os::unix::{fs::PermissionsExt, net::UnixListener},
+    };
+    let f = Fixture::new();
+    let runtime = f.0.join("run");
+    fs::DirBuilder::new().mode(0o700).create(&runtime).unwrap();
+    let path = runtime.join("control.sock");
+    let listener = UnixListener::bind(&path).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    let mut client = f
+        .command()
+        .arg("down")
+        .stderr(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let (mut peer, _) = listener.accept().unwrap();
+    let mut length = [0; 4];
+    peer.read_exact(&mut length).unwrap();
+    let mut header = vec![0; u32::from_be_bytes(length) as usize];
+    peer.read_exact(&mut header).unwrap();
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&header).unwrap()["command"],
+        "down"
+    );
+    drop(peer);
+    assert!(!wait(&mut client).success());
+    let output = client.wait_with_output().unwrap();
+    assert!(output.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("after submission"));
+    listener.set_nonblocking(true).unwrap();
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+    fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn stale_socket_is_reported_and_preserved() {
+    use std::os::unix::{fs::PermissionsExt, net::UnixListener};
+    let f = Fixture::new();
+    let dir = f.0.join("run");
+    fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+    let socket = dir.join("control.sock");
+    drop(UnixListener::bind(&socket).unwrap());
+    fs::set_permissions(&socket, fs::Permissions::from_mode(0o600)).unwrap();
+    let out = f.command().args(["status", "--json"]).output().unwrap();
+    assert!(!out.status.success());
+    assert!(out.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("socket"));
+    assert!(socket.exists());
+    fs::remove_file(socket).unwrap();
 }

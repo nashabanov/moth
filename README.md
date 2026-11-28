@@ -1,12 +1,25 @@
 # Moth
 
-Moth runs one foreground Xray session on macOS. Install Xray 26.11.9 on PATH and start Moth with an existing, trusted Xray JSON file.
+Moth supervises one local Xray session per user on macOS. Install Xray 26.11.9 on PATH, then run these commands from independent shells.
 
 ```sh
 cargo run --locked -- up --config /path/to/config.json
+cargo run --locked -- status
+cargo run --locked -- status --json
+cargo run --locked -- down
 ```
 
-Moth prints Connecting, Connected and shutdown transitions. Connected records the time of a successful local SOCKS5 no-auth handshake. Moth checks that the child owns both the listener and the server side of that probe connection. Remote reachability remains untested. Press Ctrl-C or send SIGTERM to stop. If cleanup fails, the foreground host reports outstanding resources and accepts another signal to retry. An abrupt supervisor kill can leave resources behind.
+The first valid `up` starts a detached user daemon on demand. The command exits when the owned Xray listener completes a local SOCKS5 no-auth handshake and socket ownership is verified. Closing the terminal leaves the session running. Scripts migrating from foreground mode should call `moth down` explicitly. Down waits for cleanup and leaves the daemon available. Login registration is outside the MVP.
+
+`status --json` prints one versioned snapshot. For example, a freshly started daemon with no session reports:
+
+```json
+{"version":1,"generation":0,"phase":"disconnected","process":"absent","ready_at_unix_ms":null,"end_to_end":"untested","failure":null,"cleanup_failed":false,"outstanding":[]}
+```
+
+A successful status query exits zero, including when the reported phase is `failed`. An unavailable daemon or failed command exits 1 with a diagnostic on stderr. Invalid CLI usage exits 2. After a lost reply, query status before retrying. The readiness timestamp uses Unix milliseconds and refers to local service only.
+
+The daemon uses a private Unix socket under the macOS per-user temporary directory and inherits its initial engine search path from the client that started it. SIGINT or SIGTERM sent to the daemon drains the session and closes the socket. If cleanup fails, inspect the outstanding resources with status and retry down. Forced termination can leave a stale endpoint or child. Moth preserves entries whose ownership it cannot establish.
 
 ## Configuration
 

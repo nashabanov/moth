@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-"""Synthetic engine for foreground lifecycle tests."""
+"""Synthetic engine for daemon lifecycle tests."""
 import json
 import os
 from pathlib import Path
@@ -15,6 +15,10 @@ if sys.argv[1] == "version":
     sys.exit(0)
 config = json.loads(Path(sys.argv[-1]).read_bytes())
 if "-test" in sys.argv:
+    if mode == "paused":
+        (root / "validating").touch()
+        while not (root / "resume").exists():
+            time.sleep(0.01)
     if mode == "foreign":
         (root / "validating").touch()
         while not (root / "occupied").exists():
@@ -28,6 +32,8 @@ if "-test" in sys.argv:
         (root / "input.json").write_text("fixture-secret")
         (root / "xray").unlink()
     sys.exit(0)
+with (root / "launches").open("a") as launches:
+    print(os.getpid(), file=launches)
 if mode == "exit":
     sys.exit(1)
 if mode == "foreign":

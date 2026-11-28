@@ -210,8 +210,10 @@ pub fn endpoint(bytes: &[u8]) -> Result<SocketAddr, Fault> {
     Ok(SocketAddr::new(inbound.listen, inbound.port))
 }
 
+pub(crate) const INPUT_LIMIT: usize = 1024 * 1024;
+
 pub fn read_input(path: &Path) -> Result<Input, Fault> {
-    const LIMIT: u64 = 1024 * 1024;
+    const LIMIT: u64 = INPUT_LIMIT as u64;
     let file = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NONBLOCK)

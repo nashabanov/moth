@@ -126,7 +126,10 @@ impl Controller {
                                 let _ = events.send(event);
                             });
                         }
-                        Up::Join => starts.push(reply),
+                        Up::Join => {
+                            starts.retain(|waiter| !waiter.is_closed());
+                            starts.push(reply);
+                        }
                         Up::Ready => {
                             let _ = reply.send(Ok(model.status().clone()));
                         }
@@ -146,6 +149,7 @@ impl Controller {
                     Message::Observation(g, e) => model.observe(g, e),
                     Message::Down(_) | Message::HostGone => {
                         if let Message::Down(reply) = message {
+                            stops.retain(|waiter: &Reply| !waiter.is_closed());
                             stops.push(reply)
                         } else {
                             host_gone = true
