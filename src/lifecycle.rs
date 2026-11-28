@@ -1,0 +1,231 @@
+use std::{collections::BTreeSet, path::PathBuf, sync::Arc, time::Duration};
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct Input {
+    pub bytes: Arc<[u8]>,
+    pub directory: PathBuf,
+}
+
+impl Input {
+    pub fn new(bytes: Vec<u8>, directory: PathBuf) -> Self {
+        Self {
+            bytes: bytes.into(),
+            directory,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub struct Generation(u64);
+
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub enum Phase {
+    #[default]
+    Disconnected,
+    Connecting,
+    Connected,
+    Disconnecting,
+    Failed,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Resource {
+    Worker,
+    Snapshot,
+    Helper,
+    Spawn,
+    Child,
+    Probe,
+}
+
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub enum Process {
+    #[default]
+    Absent,
+    Running,
+    Reaped,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fault {
+    Cancelled,
+    Conflict,
+    InvalidConfig,
+    MissingBinary,
+    DiscoveryTimeout,
+    UnsupportedVersion,
+    Validation,
+    Spawn,
+    EndpointConflict,
+    ReadinessRejected,
+    ReadinessTimeout,
+    Exited,
+    Cleanup,
+    ControllerClosed,
+}
+
+impl Fault {
+    pub fn guidance(self) -> &'static str {
+        match self {
+            Self::Cancelled => "Start was cancelled by a stop request.",
+            Self::Conflict => "Wait for cleanup or stop the current session before changing input.",
+            Self::InvalidConfig => {
+                "Check the file and the supported Xray JSON fields in the README."
+            }
+            Self::MissingBinary => "Put the supported Xray executable on PATH.",
+            Self::DiscoveryTimeout => {
+                "Check that the config directory and executable are locally accessible."
+            }
+            Self::UnsupportedVersion => "Check that xray version reports Xray 26.11.9.",
+            Self::Validation => "Check the config locally with xray run -test -config PATH.",
+            Self::Spawn => "Check the executable permissions and the config directory.",
+            Self::EndpointConflict => {
+                "Check the loopback port and the availability of system lsof."
+            }
+            Self::ReadinessRejected => "Configure the loopback SOCKS inbound for no-auth TCP.",
+            Self::ReadinessTimeout => "Check the configured loopback listener and retry.",
+            Self::Exited => "Check the local engine and port availability before retrying.",
+            Self::Cleanup => "Retry shutdown to release the outstanding resources.",
+            Self::ControllerClosed => "Check signal handling and restart the foreground host.",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub enum Reachability {
+    #[default]
+    Untested,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Snapshot {
+    pub generation: Generation,
+    pub phase: Phase,
+    pub process: Process,
+    pub ready_at: Option<Duration>,
+    pub end_to_end: Reachability,
+    pub owned: BTreeSet<Resource>,
+    pub failure: Option<Fault>,
+    pub cleanup_failed: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Up {
+    Start,
+    Join,
+    Ready,
+    Conflict,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Down {
+    Drain { cancel_up: bool },
+    Join,
+    Done,
+}
+#[derive(Clone, Copy, Debug)]
+pub enum Event {
+    Acquired(Resource),
+    Released(Resource),
+    Spawned,
+    Ready(Duration),
+    Failure(Fault),
+    CleanupFailed,
+}
+
+#[derive(Default)]
+pub struct Model {
+    status: Snapshot,
+    input: Option<Input>,
+}
+
+impl Model {
+    pub fn status(&self) -> &Snapshot {
+        &self.status
+    }
+
+    pub fn up(&mut self, input: Input) -> Up {
+        match self.status.phase {
+            Phase::Connecting if self.input.as_ref() == Some(&input) => Up::Join,
+            Phase::Connected if self.input.as_ref() == Some(&input) => Up::Ready,
+            Phase::Disconnected | Phase::Failed if self.status.owned.is_empty() => {
+                self.input = Some(input);
+                self.status = Snapshot {
+                    generation: Generation(self.status.generation.0 + 1),
+                    phase: Phase::Connecting,
+                    owned: BTreeSet::from([Resource::Worker]),
+                    ..Default::default()
+                };
+                Up::Start
+            }
+            _ => Up::Conflict,
+        }
+    }
+
+    pub fn down(&mut self) -> Down {
+        let phase = self.status.phase;
+        match phase {
+            Phase::Disconnected => Down::Done,
+            Phase::Disconnecting => Down::Join,
+            Phase::Failed if self.status.owned.is_empty() => {
+                self.status = Snapshot {
+                    generation: self.status.generation,
+                    ..Default::default()
+                };
+                Down::Done
+            }
+            _ => {
+                self.status.phase = Phase::Disconnecting;
+                self.status.ready_at = None;
+                self.status.cleanup_failed = false;
+                Down::Drain {
+                    cancel_up: phase == Phase::Connecting,
+                }
+            }
+        }
+    }
+
+    pub fn observe(&mut self, generation: Generation, event: Event) {
+        let s = &mut self.status;
+        if s.generation != generation || s.owned.is_empty() {
+            return;
+        }
+        match event {
+            Event::Acquired(kind) => {
+                s.owned.insert(kind);
+            }
+            Event::Spawned => {
+                s.owned.remove(&Resource::Spawn);
+                s.owned.insert(Resource::Child);
+                s.process = Process::Running;
+            }
+            Event::Ready(time) if s.phase == Phase::Connecting && s.process == Process::Running => {
+                s.ready_at = Some(time);
+                s.phase = Phase::Connected;
+            }
+            Event::Failure(cause) if matches!(s.phase, Phase::Connecting | Phase::Connected) => {
+                s.failure = Some(cause);
+                s.ready_at = None;
+                s.phase = Phase::Disconnecting;
+            }
+            Event::CleanupFailed => {
+                s.cleanup_failed = true;
+                s.ready_at = None;
+                s.phase = Phase::Failed;
+            }
+            Event::Released(kind) => {
+                if s.owned.remove(&kind) && kind == Resource::Child {
+                    s.process = Process::Reaped;
+                }
+                if s.owned.is_empty() {
+                    self.input = None;
+                    s.phase = if s.failure.is_some() || s.cleanup_failed {
+                        Phase::Failed
+                    } else {
+                        Phase::Disconnected
+                    };
+                }
+            }
+            _ => {}
+        }
+    }
+}

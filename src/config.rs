@@ -1,0 +1,271 @@
+use crate::lifecycle::{Fault, Input};
+use serde::Deserialize;
+use std::{
+    fs::OpenOptions,
+    io::Read,
+    net::{IpAddr, SocketAddr},
+    os::unix::fs::OpenOptionsExt,
+    path::Path,
+};
+
+// Deserialize the accepted subset strictly, including duplicate-field checks.
+// Xray validates protocol semantics against the original, unmodified bytes.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+#[expect(
+    dead_code,
+    reason = "Accepted JSON fields are validated by deserialization and passed verbatim to Xray."
+)]
+struct Config {
+    inbounds: [Inbound; 1],
+    outbounds: [Outbound; 1],
+    log: Option<Log>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+#[expect(
+    dead_code,
+    reason = "Accepted JSON fields are validated by deserialization and passed verbatim to Xray."
+)]
+struct Log {
+    loglevel: String,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+#[expect(
+    dead_code,
+    reason = "Accepted JSON fields are validated by deserialization and passed verbatim to Xray."
+)]
+struct Inbound {
+    listen: IpAddr,
+    port: u16,
+    protocol: String,
+    settings: Option<Socks>,
+    tag: Option<String>,
+}
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Socks {
+    auth: Option<String>,
+    #[serde(default)]
+    udp: bool,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+#[expect(
+    dead_code,
+    reason = "Accepted JSON fields are validated by deserialization and passed verbatim to Xray."
+)]
+struct Outbound {
+    protocol: String,
+    settings: Servers,
+    stream_settings: Option<Stream>,
+    tag: Option<String>,
+}
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Servers {
+    Legacy(LegacyServers),
+    Vless(FlatVless),
+    Trojan(Trojan),
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+#[expect(
+    dead_code,
+    reason = "Accepted JSON fields are validated by deserialization and passed verbatim to Xray."
+)]
+struct FlatVless {
+    address: String,
+    port: u16,
+    id: String,
+    encryption: Option<String>,
+    flow: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LegacyServers {
+    vnext: Option<[Vless; 1]>,
+    servers: Option<[Trojan; 1]>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Vless {
+    address: String,
+    port: u16,
+    users: [User; 1],
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+#[expect(
+    dead_code,
+    reason = "Accepted JSON fields are validated by deserialization and passed verbatim to Xray."
+)]
+struct User {
+    id: String,
+    encryption: Option<String>,
+    flow: Option<String>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Trojan {
+    address: String,
+    port: u16,
+    password: String,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+#[expect(
+    dead_code,
+    reason = "Accepted JSON fields are validated by deserialization and passed verbatim to Xray."
+)]
+struct Stream {
+    network: Option<String>,
+    security: Option<String>,
+    tls_settings: Option<Tls>,
+    reality_settings: Option<Reality>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+#[expect(
+    dead_code,
+    reason = "Accepted JSON fields are validated by deserialization and passed verbatim to Xray."
+)]
+struct Tls {
+    server_name: Option<String>,
+    fingerprint: Option<String>,
+    alpn: Option<Vec<String>>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+#[expect(
+    dead_code,
+    reason = "Accepted JSON fields are validated by deserialization and passed verbatim to Xray."
+)]
+struct Reality {
+    server_name: String,
+    fingerprint: Option<String>,
+    public_key: Option<String>,
+    password: Option<String>,
+    short_id: Option<String>,
+    spider_x: Option<String>,
+}
+
+pub fn endpoint(bytes: &[u8]) -> Result<SocketAddr, Fault> {
+    let Config {
+        inbounds: [inbound],
+        outbounds: [outbound],
+        ..
+    } = serde_json::from_slice(bytes).map_err(|_| Fault::InvalidConfig)?;
+    let socks = inbound.settings.unwrap_or_default();
+    if !inbound.listen.is_loopback()
+        || inbound.port == 0
+        || inbound.protocol != "socks"
+        || socks.udp
+        || socks.auth.as_deref().is_some_and(|s| s != "noauth")
+    {
+        return Err(Fault::InvalidConfig);
+    }
+    if let Some(stream) = outbound.stream_settings
+        && (!matches!(stream.network.as_deref(), None | Some("tcp" | "raw"))
+            || !matches!(
+                stream.security.as_deref(),
+                None | Some("none" | "tls" | "reality")
+            ))
+    {
+        return Err(Fault::InvalidConfig);
+    }
+    let (address, port) = match (outbound.protocol.as_str(), outbound.settings) {
+        (
+            "vless",
+            Servers::Legacy(LegacyServers {
+                vnext: Some([s]),
+                servers: None,
+            }),
+        ) if !s.users[0].id.is_empty() => (s.address, s.port),
+        (
+            "trojan",
+            Servers::Legacy(LegacyServers {
+                servers: Some([s]),
+                vnext: None,
+            }),
+        )
+        | ("trojan", Servers::Trojan(s))
+            if !s.password.is_empty() =>
+        {
+            (s.address, s.port)
+        }
+        ("vless", Servers::Vless(s)) if !s.id.is_empty() => (s.address, s.port),
+        _ => return Err(Fault::InvalidConfig),
+    };
+    if port == 0
+        || address.is_empty()
+        || !address
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b".:-".contains(&c))
+    {
+        return Err(Fault::InvalidConfig);
+    }
+    Ok(SocketAddr::new(inbound.listen, inbound.port))
+}
+
+pub fn read_input(path: &Path) -> Result<Input, Fault> {
+    const LIMIT: u64 = 1024 * 1024;
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(path)
+        .map_err(|_| Fault::InvalidConfig)?;
+    let meta = file.metadata().map_err(|_| Fault::InvalidConfig)?;
+    if !meta.is_file() || meta.len() > LIMIT {
+        return Err(Fault::InvalidConfig);
+    }
+    let mut bytes = Vec::new();
+    file.take(LIMIT + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| Fault::InvalidConfig)?;
+    if bytes.len() as u64 > LIMIT {
+        return Err(Fault::InvalidConfig);
+    }
+    let absolute = std::path::absolute(path).map_err(|_| Fault::InvalidConfig)?;
+    let directory = absolute
+        .parent()
+        .ok_or(Fault::InvalidConfig)?
+        .canonicalize()
+        .map_err(|_| Fault::InvalidConfig)?;
+    Ok(Input::new(bytes, directory))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    #[test]
+    fn flat_server_settings_match_the_outbound_protocol() {
+        let mut config = json!({"inbounds":[{"protocol":"socks","listen":"127.0.0.1","port":1080}],"outbounds":[{"protocol":"vless","settings":{"address":"example.invalid","port":443,"id":"test","encryption":"none"}}]});
+        assert!(endpoint(&serde_json::to_vec(&config).unwrap()).is_ok());
+        config["outbounds"][0]["protocol"] = json!("trojan");
+        assert!(endpoint(&serde_json::to_vec(&config).unwrap()).is_err());
+        config["outbounds"][0]["settings"] =
+            json!({"address":"example.invalid","port":443,"password":"test"});
+        assert!(endpoint(&serde_json::to_vec(&config).unwrap()).is_ok());
+    }
+    #[test]
+    fn accepts_only_explicit_local_socks_and_self_contained_clients() {
+        let mut cfg = json!({"inbounds":[{"listen":"127.0.0.1","port":1080,"protocol":"socks","settings":{"auth":"noauth"}}],"outbounds":[{"protocol":"vless","settings":{"vnext":[{"address":"example.invalid","port":443,"users":[{"id":"fixture-secret","encryption":"none"}]}]}}]});
+        assert!(endpoint(&serde_json::to_vec(&cfg).unwrap()).is_ok());
+        cfg["outbounds"][0]["streamSettings"] = json!({"security":"tls","tlsSettings":{"certificates":[{"certificateFile":"key.pem"}]}});
+        assert_eq!(
+            endpoint(&serde_json::to_vec(&cfg).unwrap()),
+            Err(Fault::InvalidConfig)
+        );
+        cfg["outbounds"][0] = json!({"protocol":"trojan","settings":{"servers":[{"address":"example.invalid","port":443,"password":"fixture-secret"}]}});
+        assert!(endpoint(&serde_json::to_vec(&cfg).unwrap()).is_ok());
+        cfg["inbounds"][0]["listen"] = json!("0.0.0.0");
+        assert_eq!(
+            endpoint(&serde_json::to_vec(&cfg).unwrap()),
+            Err(Fault::InvalidConfig)
+        );
+    }
+}

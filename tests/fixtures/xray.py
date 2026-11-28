@@ -1,0 +1,52 @@
+#!/usr/bin/python3
+"""Synthetic engine for foreground lifecycle tests."""
+import json
+import os
+from pathlib import Path
+import signal
+import socket
+import sys
+import time
+
+root = Path.cwd()
+mode = (root / "mode").read_text()
+if sys.argv[1] == "version":
+    print("Xray", "0.0.0" if mode == "unsupported" else "26.11.9")
+    sys.exit(0)
+config = json.loads(Path(sys.argv[-1]).read_bytes())
+if "-test" in sys.argv:
+    if mode == "foreign":
+        (root / "validating").touch()
+        while not (root / "occupied").exists():
+            time.sleep(0.01)
+    if mode == "invalid":
+        print("fixture-secret", file=sys.stderr)
+        sys.exit(1)
+    if mode == "stall":
+        time.sleep(30)
+    if mode == "snapshot":
+        (root / "input.json").write_text("fixture-secret")
+        (root / "xray").unlink()
+    sys.exit(0)
+if mode == "exit":
+    sys.exit(1)
+if mode == "foreign":
+    time.sleep(30)
+if mode == "delay":
+    time.sleep(0.15)
+if mode == "ignore":
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    sys.stderr.write("fixture-secret" * 100000)
+    sys.stderr.flush()
+with socket.socket() as sock:
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    sock.bind(("127.0.0.1",config["inbounds"][0]["port"]))
+    sock.listen()
+    while True:
+        conn, _ = sock.accept()
+        with conn:
+            conn.recv(3)
+            if mode == "exit-probe":
+                os._exit(1)
+            conn.sendall(bytes([5,255 if mode == "reject" else 0]))
+            conn.recv(1)

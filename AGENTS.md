@@ -6,4 +6,12 @@ Keep state transitions pure and put clocks, processes and probes at explicit eff
 
 Give each process and resource one accountable owner. Specify deadlines, cancellation, retries and partial cleanup for each lifecycle change. Surface failures with actionable, sanitized diagnostics. Keep raw configuration, credentials, subscription contents and unsanitized engine output out of logs.
 
+Use test-driven development (TDD) for behavior changes and bug fixes. Start with a test that expresses one observable contract and run it to confirm it fails for the expected reason. Write the smallest implementation that passes the test, then refactor with the suite green. Test lifecycle transitions directly with deterministic event sequences.
+
 Run cargo fmt --check, cargo build --locked and cargo test --locked. Use synthetic fixtures and loopback services for baseline testing. Keep privileged investigations separate from routine tests.
+
+## Commit messages
+
+Use Conventional Commits. Write the subject in English as `type: description` or `type(scope): description`. Use a concise imperative phrase describing the change, for example `feat: supervise foreground Xray sessions` or `fix(controller): retain ownership during shutdown`.
+
+Choose the type by the primary purpose of the commit. Use `feat` for new behavior, `fix` for bug fixes, `docs` for documentation, `test` for tests, `refactor` for restructuring, `perf` for performance improvements, `build` for build or dependency changes, `ci` for CI changes and `chore` for routine maintenance. Mark breaking changes with `!` before the colon or a `BREAKING CHANGE:` footer describing the impact.
