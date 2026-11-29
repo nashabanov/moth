@@ -6,7 +6,7 @@ Moth runs a user-owned local proxy on macOS with the external Xray engine. Insta
 | --- | --- |
 | `moth` | Open the profile list. |
 | `moth edit` | Add, rename, change or delete profiles in an editor. |
-| `moth up [NAME]` | Connect, switch, or choose a name interactively. |
+| `moth up [NAME]` | Connect, switch, or choose a saved profile inline. |
 | `moth down` | Disconnect and wait for cleanup. |
 | `moth ping [NAME]` | Verify a saved profile, choosing interactively when the name is omitted. |
 | `moth logs [NAME]` | Read the latest attempt or retained attempts under a historical name. |
@@ -24,7 +24,7 @@ url = "trojan://synthetic@proxy.example.invalid:443"
 file = "home.json"
 ```
 
-Save and close the editor to validate the entire document. Invalid changes can be corrected in the same editor transaction. Reopening after another writer saved starts from the latest publication. `moth up office` connects or switches through the daemon and prints the verified endpoint. Editing a table or deleting it leaves the running session intact. To reconnect after changing a profile, run `moth up NAME` explicitly.
+Save and close the editor to validate the entire document. Invalid changes can be corrected in the same editor transaction. Reopening after another writer saved starts from the latest publication. `moth up office` connects or switches through the daemon and prints the verified endpoint. In a terminal, run `moth up` to choose beneath the command. Use ↑/↓ to move or `/` to filter by name. Enter applies the filter, then Enter on the highlighted row confirms it. The `>` marks your selection and `[active]` marks the connected revision. Esc or Ctrl-C cancels. Use `moth up PROFILE` in scripts or with redirected streams. Editing a table or deleting it leaves the running session intact. To reconnect after changing a profile, run `moth up NAME` explicitly.
 
 On first edit with a legacy catalog, review the generated static JSON references before saving. Source URLs stay in the old catalog. A previously configured default link can be copied into a named table manually. The default data directory is `~/Library/Application Support/Moth`. It holds plaintext credentials in owner-only files. Keep the original catalog and settings for rollback. An ungraceful editor or client termination can leave a private draft or staged JSON directory there. Inspect it before removing anything. The accepted configuration may still reference imported JSON files. To return to the previous binary, disconnect explicitly, shut down the daemon, then use the preserved catalog. Subsequent named-profile edits live in the separate private snapshot.
 

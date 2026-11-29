@@ -95,6 +95,12 @@ def screen(raw):
             if token.endswith(("H", "f")):
                 position = (token[2:-1] or "1;1").split(";")
                 row, column = (int(value or "1") - 1 for value in (position + ["1"])[:2])
+            elif token.endswith("A"):
+                row = max(0, row - int(token[2:-1] or "1"))
+            elif token.endswith("G"):
+                column = int(token[2:-1] or "1") - 1
+            elif token == "\x1b[2K" and 0 <= row < len(rows):
+                rows[row] = [" "] * 140
             elif token == "\x1b[2J":
                 rows = [[" "] * 140 for _ in range(30)]
             continue
@@ -110,11 +116,12 @@ def screen(raw):
 
 
 class Terminal:
-    def __init__(self, binary, args, env):
+    def __init__(self, binary, args, env, prefix=b'', stdout=None):
         self.master, self.slave = pty.openpty()
         self.resize(24, 80)
         self.original = termios.tcgetattr(self.slave)
-        self.child = subprocess.Popen([binary, *args], env=env, stdin=self.slave, stdout=self.slave, stderr=self.slave)
+        os.write(self.slave, prefix)
+        self.child = subprocess.Popen([binary, *args], env=env, stdin=self.slave, stdout=self.slave if stdout is None else stdout, stderr=self.slave)
         self.buffer = bytearray()
         self.finished = threading.Event()
         self.reader = threading.Thread(target=self.drain, daemon=True)
@@ -169,8 +176,8 @@ def workflow(root, stack):
     status = lambda: json.loads(cli("status", "--json").stdout)
     doc = "".join(f"[profiles.{n}]\nfile={json.dumps(str(root / (n + '.json')))}\n" for n in ("home","office"))
 
-    def terminal(args, **extra):
-        term = Terminal(binary, args, dict(env, **extra))
+    def terminal(args, stdout=None, **extra):
+        term = Terminal(binary, args, dict(env, **extra), stdout=stdout)
         stack.callback(term.close)
         return term
 
@@ -292,12 +299,19 @@ def workflow(root, stack):
     edit(doc)
     assert status()["generation"] == initial["generation"]
     assert cli("up","office").returncode == 0 and status()["generation"] != initial["generation"]
-    picker = terminal(["up"])
+    result_master, result_slave = pty.openpty()
+    stack.callback(os.close, result_master)
+    stack.callback(os.close, result_slave)
+    fcntl.ioctl(result_slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
+    picker = terminal(["up"], stdout=result_slave)
     picker.expect(b"[active]")
     picker.send(b"/home\r")
     assert status()["name"] == "office"
     picker.send(b"\r")
     assert picker.child.wait(timeout=8) == 0 and status()["name"] == "home"
+    assert select.select([result_master], [], [], 2)[0]
+    assert os.read(result_master, 8192).decode().strip() == f"Connected to home at {status()['endpoint']}"
+    assert b"Connected to home at" not in picker.buffer
     b.received.clear()
     b.release.clear()
     ping = subprocess.Popen([binary, "ping", "home"], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
@@ -410,9 +424,87 @@ def pending_connections(root, stack):
     assert dashboard.child.wait(timeout=5) == 0
 
 
+def inline_selection(root, stack):
+    binary = sys.argv[1]
+    editor = root / "edit.py"
+    editor.write_text("import os,pathlib,sys\npathlib.Path(sys.argv[1]).write_text(os.environ['DOC'])\n")
+    env = dict(os.environ, MOTH_RUNTIME_DIR=str(root / "run"), MOTH_CATALOG_DIR=str(root / "data"),
+               TERM="xterm", VISUAL=shlex.join([sys.executable, str(editor)]))
+    def open_term(args, **extra):
+        term = Terminal(binary, args, dict(env, **extra), b"shell sentinel\nmoth up\n")
+        stack.callback(term.close)
+        return term
+
+    def save(doc):
+        assert open_term(["edit"], DOC=doc).child.wait(timeout=5) == 0
+
+    home = "[profiles.home]\nurl='trojan://fixture@localhost:443'\n"
+    office = home.replace("home", "office")
+    save(home)
+    term = open_term(["up"])
+    term.expect(b"home")
+    assert b"\x1b[?1049h" not in term.buffer and b"\x1b[2J" not in term.buffer, "picker cleared shell output"
+    assert "shell sentinel" in screen(term.buffer)
+    term.send(b"\x1b")
+    assert term.child.wait(timeout=5) == 130
+    for action in ("edit", "remove", "replace"):
+        save(home + office)
+        term = open_term(["up"])
+        term.expect(b"> home")
+        if action == "edit":
+            save(home.replace(":443", ":444") + office)
+        else:
+            save(office)
+            if action == "replace":
+                save(home + office)
+        term.send(b"\r")
+        term.expect(b"Profile changed")
+        term.send(b"\x03")
+        assert term.child.wait(timeout=5) == 130
+
+    term = open_term(["up"])
+    term.expect(b"> home")
+    term.send(b"\x1b[B")
+    term.expect(b"> office")
+    term.send(b"/zzz\r\r")
+    term.expect(b"No matching profiles")
+    term.resize(8, 25)
+    term.send(b"/\x7f\x7f\x7f")
+    term.expect(b"> home")
+    term.child.send_signal(signal.SIGINT)
+    assert term.child.wait(timeout=5) == 130
+    # A lost prompt output must unwind raw mode before reporting the error.
+    master, slave = pty.openpty()
+    stack.callback(os.close, slave)
+    control = open_term(["edit"], DOC=home)
+    assert control.child.wait(timeout=5) == 0
+    with subprocess.Popen([binary, "up"], env=env, stdin=control.slave, stdout=control.slave,
+                          stderr=slave) as child:
+        try:
+            assert select.select([master], [], [], 3)[0]
+            os.read(master, 8192)
+        finally:
+            os.close(master)
+        control.send(b"/")
+        assert child.wait(timeout=5) == 1
+    assert termios.tcgetattr(control.slave) == control.original
+    for stream in ("stdin", "stdout", "stderr"):
+        streams = dict(stdin=control.slave, stdout=control.slave, stderr=control.slave)
+        streams[stream] = subprocess.DEVNULL
+        result = subprocess.run([binary, "up"], env=env, timeout=3, **streams)
+        assert result.returncode == 2
+    save("")
+    term = open_term(["up"])
+    term.expect(b"moth edit")
+    assert term.child.wait(timeout=5) == 1
+    assert not (root / "run/control.sock").exists()
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as directory, contextlib.ExitStack() as stack:
-        if "--pending" in sys.argv:
+        if "--inline" in sys.argv:
+            inline_selection(Path(directory), stack)
+        elif "--pending" in sys.argv:
             pending_connections(Path(directory), stack)
         else:
             workflow(Path(directory), stack)

@@ -13,7 +13,7 @@ use moth_transport::{
 };
 use moth_tui::terminal::{self, Exit, Mode, Services};
 use std::{
-    io::{self, Write},
+    io::{self, IsTerminal, Write},
     process::ExitCode,
 };
 use tokio::signal::unix::{SignalKind, signal};
@@ -33,7 +33,11 @@ struct Cli {
 enum Command {
     /// Manage saved profiles in your external editor.
     Edit,
-    /// Connect or switch to a profile. Omit its name to select interactively.
+    /// Connect or switch to a profile. Omit its name to choose inline.
+    ///
+    /// Use the arrow keys to move or / to filter. Enter applies the filter,
+    /// then Enter confirms the profile. Esc or Ctrl-C cancels.
+    /// For scripts, use moth up PROFILE.
     Up { profile: Option<String> },
     /// Disconnect and wait for cleanup.
     Down,
@@ -252,7 +256,10 @@ async fn main() -> ExitCode {
         None | Some(Command::Up { profile: None } | Command::Ping { profile: None })
     );
     let needs_terminal = needs_window || matches!(cli.command, Some(Command::Edit));
-    if needs_terminal && (!editor::interactive() || (needs_window && !terminal::has_window())) {
+    let needs_prompt = matches!(cli.command, Some(Command::Up { profile: None }));
+    if (needs_prompt && !io::stderr().is_terminal())
+        || needs_terminal && (!editor::interactive() || (needs_window && !terminal::has_window()))
+    {
         let guidance = match cli.command {
             Some(Command::Up { .. }) => "Use moth up PROFILE.",
             Some(Command::Ping { .. }) => "Use moth ping PROFILE.",
@@ -265,7 +272,7 @@ async fn main() -> ExitCode {
     match run(cli.command).await {
         Ok(code) => ExitCode::from(code),
         Err(e) => {
-            eprintln!("{e}");
+            let _ = writeln!(io::stderr(), "{e}");
             ExitCode::FAILURE
         }
     }

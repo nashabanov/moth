@@ -1,3 +1,4 @@
+mod inline;
 use crossterm::{
     cursor,
     event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers},
@@ -268,7 +269,6 @@ impl View {
             format!("Checking {} through {VERIFY_URL}", v.name)
         } else {
             match mode {
-                Mode::Connect if self.notice.is_empty() => "Choose a profile to connect".into(),
                 Mode::Verify if self.notice.is_empty() => "Choose a profile to verify".into(),
                 _ => self.notice.clone(),
             }
@@ -387,6 +387,9 @@ pub fn has_window() -> bool {
 }
 
 pub async fn run(mode: Mode, services: Services) -> ClientResult<Exit> {
+    if matches!(mode, Mode::Connect) {
+        return inline::choose(services.launch).await;
+    }
     let result = run_inner(mode, services).await;
     result.map_err(|e| e.to_string())
 }
