@@ -1,6 +1,6 @@
 use crate::{
     catalog::{Error, INVALID, Profile, Result, Source, Store, check_name},
-    vless,
+    share_link,
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
 use reqwest::blocking::Client;
@@ -80,19 +80,19 @@ fn parse(data: &[u8], source: Uuid) -> Result<Feed> {
         if count > 1000 {
             return Err(Error::stage("Subscription exceeds the entry limit."));
         }
-        let error = Error("Invalid subscription entry.", Some(i + 1));
+        let error = Error::InvalidSubscriptionEntry(i + 1);
         let (scheme, _) = line.split_once("://").ok_or(error)?;
         if matches!(
-            scheme,
-            "vmess" | "trojan" | "ss" | "hysteria2" | "tuic" | "wireguard"
+            scheme.to_ascii_lowercase().as_str(),
+            "vmess" | "ss" | "hysteria2" | "tuic" | "wireguard"
         ) {
             skipped += 1;
             continue;
         }
-        if scheme != "vless" {
+        if !share_link::supported_scheme(scheme) {
             return Err(error);
         }
-        let input = vless::parse(line).map_err(|_| error)?;
+        let input = share_link::parse(line).map_err(|_| error)?;
         let mut profile = Profile::manual("Server".into(), input)?;
         profile.source = Some(source);
         profiles.entry(profile.key().to_owned()).or_insert(profile);
@@ -187,7 +187,7 @@ mod tests {
             let directory = tempfile::tempdir().unwrap();
             let path = directory.path().join("catalog");
             let store = Store::open(path.clone()).unwrap();
-            let input = vless::parse(&link(443)).unwrap();
+            let input = share_link::parse(&link(443)).unwrap();
             let manual = store
                 .add(Profile::manual("Manual".into(), input).unwrap())
                 .unwrap();
@@ -237,11 +237,11 @@ mod tests {
         let fixture = Fixture::new();
         let manual = fixture.store.lookup(fixture.manual).unwrap();
         let first = link(443);
-        let second = link(444);
+        let second = "trojan://private%2Bpassword@edge.example.invalid:444?type=ws&path=%2Fsocket";
         let plain =
-            format!("{first}#One\r\n{second}#Two\r\n{first}#Duplicate\r\ntrojan://unsupported\r\n");
+            format!("{first}#One\r\n{second}#Two\r\n{first}#Duplicate\r\nvmess://unsupported\r\n");
         let decoded =
-            format!("trojan://unsupported\n{second}#Renamed\n\n{first}#One\n{first}&type=raw\n");
+            format!("vmess://unsupported\n{second}#Renamed\n\n{first}#One\n{first}&type=raw\n");
         let encoded = STANDARD.encode(decoded);
         let plain_feed = fixture.parse(&plain).unwrap();
         let base64_feed = fixture.parse(&encoded).unwrap();
@@ -282,7 +282,7 @@ mod tests {
 
         let error = fixture
             .parse(&format!(
-                "{}\nvless://{CREDENTIAL}@edge.example.invalid:0?security=tls",
+                "{}\ntrojan://private-password@edge.example.invalid:0?security=tls",
                 link(444)
             ))
             .and_then(|feed| fixture.publish(2, feed))
@@ -290,6 +290,7 @@ mod tests {
             .to_string();
         assert_eq!(error, "Invalid subscription entry. (line 2)");
         assert!(!error.contains(CREDENTIAL));
+        assert!(!error.contains("private-password"));
         let reopened = fixture.reopen().read().unwrap();
         assert_eq!(reopened.sources[&fixture.source].revision, 2);
         assert_eq!(reopened.profiles.len(), 2);
@@ -328,7 +329,7 @@ mod tests {
         assert_eq!(committed.len(), 1);
         assert_eq!(
             committed.keys().next().unwrap().as_bytes(),
-            &*vless::parse(&latest).unwrap().bytes
+            &*share_link::parse(&latest).unwrap().bytes
         );
         assert_eq!(fixture.bytes(), before);
         assert!(reopened.lookup(original_id).is_err());
@@ -339,7 +340,7 @@ mod tests {
                 revision: 1
             })
         );
-        assert_eq!(captured.bytes, vless::parse(&first).unwrap().bytes);
+        assert_eq!(captured.bytes, share_link::parse(&first).unwrap().bytes);
     }
 
     #[test]

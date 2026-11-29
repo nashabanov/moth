@@ -187,6 +187,11 @@ impl Session {
             ready.send(()).map_err(|_| Fault::Cancelled)?;
             permission.await.map_err(|_| Fault::Cancelled)?;
         }
+        let source = input
+            .profile
+            .is_none()
+            .then_some(moth_core::observations::InputSource::Json);
+        self.report(Event::VerifiedOutbound(endpoint.outbound, source));
         let deadline = Instant::now() + READINESS;
         self.effects.budget_until(deadline, Fault::ReadinessTimeout);
         self.start_proxy(&exe, &snapshot, endpoint, deadline)

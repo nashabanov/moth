@@ -1,7 +1,9 @@
 use moth_core::{
     INPUT_LIMIT,
     lifecycle::{Fault, Input},
-    observations::Protocol,
+    observations::{
+        InputSource, Outbound as VerifiedOutbound, OutboundProtocol, Protocol, Security, Transport,
+    },
 };
 use serde::Deserialize;
 use std::{
@@ -119,16 +121,15 @@ struct Trojan {
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
-#[expect(
-    dead_code,
-    reason = "Accepted JSON fields are validated by deserialization and passed verbatim to Xray."
-)]
 struct Stream {
     network: Option<String>,
     security: Option<String>,
     tls_settings: Option<Tls>,
     reality_settings: Option<Reality>,
     xhttp_settings: Option<Xhttp>,
+    ws_settings: Option<HttpTransport>,
+    httpupgrade_settings: Option<HttpTransport>,
+    grpc_settings: Option<Grpc>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -164,16 +165,106 @@ struct Xhttp {
     path: String,
     mode: String,
 }
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HttpTransport {
+    host: Option<String>,
+    path: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct Grpc {
+    service_name: String,
+    authority: Option<String>,
+}
+
+impl Stream {
+    fn supported(&self, flow: Option<&str>) -> bool {
+        let security = self.security.as_deref();
+        let network = self.network.as_deref().unwrap_or("raw");
+        if (network != "xhttp" && self.xhttp_settings.is_some())
+            || (network != "ws" && self.ws_settings.is_some())
+            || (network != "httpupgrade" && self.httpupgrade_settings.is_some())
+            || (network != "grpc" && self.grpc_settings.is_some())
+        {
+            return false;
+        }
+        if matches!(network, "raw" | "tcp") {
+            return matches!(security, None | Some("none" | "tls" | "reality"));
+        }
+        if flow.is_some_and(|flow| !flow.is_empty()) {
+            return false;
+        }
+        if (self.tls_settings.is_some() && security != Some("tls"))
+            || (self.reality_settings.is_some() && security != Some("reality"))
+            || (security == Some("reality") && self.reality_settings.is_none())
+        {
+            return false;
+        }
+        match network {
+            "xhttp" => {
+                matches!(security, Some("tls" | "reality"))
+                    && self.xhttp_settings.as_ref().is_some_and(|settings| {
+                        valid_host_header(&settings.host)
+                            && settings.path.starts_with('/')
+                            && matches!(
+                                settings.mode.as_str(),
+                                "auto" | "packet-up" | "stream-up" | "stream-one"
+                            )
+                    })
+            }
+            "ws" => security == Some("tls") && valid_http_options(self.ws_settings.as_ref()),
+            "httpupgrade" => {
+                security == Some("tls") && valid_http_options(self.httpupgrade_settings.as_ref())
+            }
+            "grpc" => {
+                security == Some("tls")
+                    && self.grpc_settings.as_ref().is_some_and(|settings| {
+                        !settings.service_name.is_empty()
+                            && settings.authority.as_deref().is_none_or(valid_host_header)
+                    })
+            }
+            _ => false,
+        }
+    }
+}
+
+fn valid_http_options(settings: Option<&HttpTransport>) -> bool {
+    settings.is_some_and(|settings| {
+        settings.host.as_deref().is_none_or(valid_host_header)
+            && settings
+                .path
+                .as_deref()
+                .is_none_or(|path| path.starts_with('/'))
+    })
+}
+
+fn valid_host_header(host: &str) -> bool {
+    !host
+        .chars()
+        .any(|character| character.is_control() || character.is_whitespace())
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct ProxyEndpoint {
     pub protocol: Protocol,
     pub address: SocketAddr,
+    pub outbound: VerifiedOutbound,
 }
 pub fn endpoint(bytes: &[u8]) -> Result<SocketAddr, Fault> {
     Ok(proxy_endpoint(bytes)?.address)
 }
 
+pub fn direct_target(bytes: &[u8]) -> Result<(String, u16), Fault> {
+    Ok(validated_endpoints(bytes)?.1)
+}
+
 pub(crate) fn proxy_endpoint(bytes: &[u8]) -> Result<ProxyEndpoint, Fault> {
+    Ok(validated_endpoints(bytes)?.0)
+}
+
+fn validated_endpoints(bytes: &[u8]) -> Result<(ProxyEndpoint, (String, u16)), Fault> {
     let Config {
         inbounds: [inbound],
         outbounds: [outbound],
@@ -219,29 +310,12 @@ pub(crate) fn proxy_endpoint(bytes: &[u8]) -> Result<ProxyEndpoint, Fault> {
         ("vless", Servers::Vless(s)) if !s.id.is_empty() => (s.address, s.port, s.flow),
         _ => return Err(Fault::InvalidConfig),
     };
-    if let Some(stream) = outbound.stream_settings {
-        let supported = match stream.network.as_deref() {
-            Some("xhttp") => {
-                outbound.protocol == "vless"
-                    && flow.as_deref().unwrap_or_default().is_empty()
-                    && stream.security.as_deref() == Some("tls")
-                    && stream.reality_settings.is_none()
-                    && stream.xhttp_settings.is_some_and(|s| {
-                        !s.host.is_empty() && s.path.starts_with('/') && s.mode == "packet-up"
-                    })
-            }
-            None | Some("tcp" | "raw") => {
-                stream.xhttp_settings.is_none()
-                    && matches!(
-                        stream.security.as_deref(),
-                        None | Some("none" | "tls" | "reality")
-                    )
-            }
-            _ => false,
-        };
-        if !supported {
-            return Err(Fault::InvalidConfig);
-        }
+    if outbound
+        .stream_settings
+        .as_ref()
+        .is_some_and(|stream| !stream.supported(flow.as_deref()))
+    {
+        return Err(Fault::InvalidConfig);
     }
     if port == 0
         || address.is_empty()
@@ -251,10 +325,35 @@ pub(crate) fn proxy_endpoint(bytes: &[u8]) -> Result<ProxyEndpoint, Fault> {
     {
         return Err(Fault::InvalidConfig);
     }
-    Ok(ProxyEndpoint {
-        protocol,
-        address: SocketAddr::new(inbound.listen, inbound.port),
-    })
+    let stream = outbound.stream_settings.as_ref();
+    let outbound = VerifiedOutbound {
+        protocol: if outbound.protocol == "trojan" {
+            OutboundProtocol::Trojan
+        } else {
+            OutboundProtocol::Vless
+        },
+        transport: match stream.and_then(|s| s.network.as_deref()) {
+            Some("ws") => Transport::Ws,
+            Some("httpupgrade") => Transport::Httpupgrade,
+            Some("grpc") => Transport::Grpc,
+            Some("xhttp") => Transport::Xhttp,
+            Some("raw") => Transport::Raw,
+            _ => Transport::Tcp,
+        },
+        security: match stream.and_then(|s| s.security.as_deref()) {
+            Some("tls") => Security::Tls,
+            Some("reality") => Security::Reality,
+            _ => Security::None,
+        },
+    };
+    Ok((
+        ProxyEndpoint {
+            protocol,
+            outbound,
+            address: SocketAddr::new(inbound.listen, inbound.port),
+        },
+        (address, port),
+    ))
 }
 
 pub fn read_input(path: &Path) -> Result<Input, Fault> {
@@ -281,13 +380,28 @@ pub fn read_input(path: &Path) -> Result<Input, Fault> {
         .ok_or(Fault::InvalidConfig)?
         .canonicalize()
         .map_err(|_| Fault::InvalidConfig)?;
-    Ok(Input::new(bytes, directory))
+    let mut input = Input::new(bytes, directory);
+    input.source = Some(InputSource::Json);
+    Ok(input)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn direct_target_comes_from_the_outbound_server() {
+        let config = json!({
+            "inbounds": [{"protocol": "socks", "listen": "127.0.0.1", "port": 1080}],
+            "outbounds": [{
+                "protocol": "vless",
+                "settings": {"address": "::1", "port": 4242, "id": "fixture"}
+            }]
+        });
+        let bytes = serde_json::to_vec(&config).unwrap();
+        assert_eq!(direct_target(&bytes), Ok(("::1".into(), 4242)));
+    }
+
     #[test]
     fn accepts_supported_inbound_and_outbound_combinations() {
         let vless = json!({
@@ -338,11 +452,9 @@ mod tests {
                 });
                 let bytes = serde_json::to_vec(&config).unwrap();
                 assert_eq!(endpoint(&bytes), Ok(address), "{name} with {inbound}");
-                assert_eq!(
-                    proxy_endpoint(&bytes),
-                    Ok(ProxyEndpoint { address, protocol }),
-                    "{name} with {inbound}"
-                );
+                let parsed = proxy_endpoint(&bytes).unwrap();
+                assert_eq!(parsed.address, address, "{name} with {inbound}");
+                assert_eq!(parsed.protocol, protocol, "{name} with {inbound}");
             }
         }
 
@@ -355,6 +467,64 @@ mod tests {
             endpoint(&serde_json::to_vec(&invalid).unwrap()),
             Err(Fault::InvalidConfig)
         );
+    }
+
+    #[test]
+    fn validates_new_transport_settings_on_the_selected_network() {
+        for (network, security, field, options) in [
+            (
+                "ws",
+                "tls",
+                "wsSettings",
+                json!({"host":"edge.example","path":"/test"}),
+            ),
+            (
+                "httpupgrade",
+                "tls",
+                "httpupgradeSettings",
+                json!({"host":"edge.example","path":"/test"}),
+            ),
+            (
+                "grpc",
+                "tls",
+                "grpcSettings",
+                json!({"authority":"edge.example","serviceName":"test"}),
+            ),
+            (
+                "xhttp",
+                "reality",
+                "xhttpSettings",
+                json!({"host":"edge.example","path":"/test","mode":"stream-one"}),
+            ),
+        ] {
+            let mut config = json!({
+                "inbounds":[{"listen":"127.0.0.1","port":1080,"protocol":"socks"}],
+                "outbounds":[{
+                    "protocol":"trojan",
+                    "settings":{"address":"edge.example","port":443,"password":"test"},
+                    "streamSettings":{"network":network,"security":security}
+                }]
+            });
+            let stream = &mut config["outbounds"][0]["streamSettings"];
+            stream[field] = options;
+            if security == "reality" {
+                stream["realitySettings"] = json!({"serverName":"edge.example","password":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"});
+            }
+            assert!(
+                endpoint(&serde_json::to_vec(&config).unwrap()).is_ok(),
+                "{network}"
+            );
+            let parsed = proxy_endpoint(&serde_json::to_vec(&config).unwrap()).unwrap();
+            let identity = serde_json::to_value(parsed.outbound).unwrap();
+            assert_eq!(identity["transport"], network);
+            assert_eq!(identity["protocol"], "trojan");
+            assert_eq!(identity["security"], security);
+            config["outbounds"][0]["streamSettings"]["network"] = json!("raw");
+            assert_eq!(
+                endpoint(&serde_json::to_vec(&config).unwrap()),
+                Err(Fault::InvalidConfig)
+            );
+        }
     }
 
     #[test]

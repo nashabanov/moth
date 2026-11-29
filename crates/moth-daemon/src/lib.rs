@@ -185,13 +185,21 @@ const HANDLERS: usize = 32;
 async fn dispatch(request: Request, host: Arc<Host>) -> ipc::Result<Status> {
     let pending = match request {
         Request::Observe => return Ok(Status::observed(host.status())),
-        Request::Check(origin) => {
+        Request::Check(_) | Request::ProfileCheck { .. } => {
             let pending = {
                 let state = host.state.lock().expect("daemon admission");
                 if state.stops != 0 || state.terminating {
                     return Err(Error::Busy);
                 }
-                state.active.check(origin)
+                match request {
+                    Request::Check(origin) => state.active.check(origin),
+                    Request::ProfileCheck {
+                        origin,
+                        profile,
+                        generation,
+                    } => state.active.check_profile(origin, profile, generation),
+                    _ => unreachable!(),
+                }
             };
             return outcome(pending)
                 .await

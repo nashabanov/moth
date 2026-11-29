@@ -1,4 +1,7 @@
-use moth_core::lifecycle::*;
+use moth_core::{
+    lifecycle::*,
+    observations::{InputSource, SessionIdentity},
+};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{
     collections::BTreeSet,
@@ -60,6 +63,11 @@ pub enum Request {
     Switch(Input),
     Observe,
     Check(url::Url),
+    ProfileCheck {
+        origin: url::Url,
+        profile: ProfileRef,
+        generation: Generation,
+    },
     Status,
     Down,
 }
@@ -70,7 +78,7 @@ impl Request {
             Self::Up(_) => 45,
             Self::Down => 10,
             Self::Status | Self::Observe => 2,
-            Self::Check(_) => 12,
+            Self::Check(_) | Self::ProfileCheck { .. } => 12,
         })
     }
 }
@@ -84,6 +92,12 @@ enum Header {
     Check {
         version: u8,
         origin: String,
+    },
+    ProfileCheck {
+        version: u8,
+        origin: String,
+        profile: ProfileRef,
+        generation: Generation,
     },
     ProfileUp {
         version: u8,
@@ -102,6 +116,14 @@ enum Header {
         directory: Vec<u8>,
         length: usize,
     },
+    SessionInput {
+        version: u8,
+        source: InputSource,
+        profile: Option<ProfileRef>,
+        switch: bool,
+        directory: Vec<u8>,
+        length: usize,
+    },
     Status {
         version: u8,
     },
@@ -114,6 +136,8 @@ pub struct Status {
     pub version: u8,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub observations: Option<moth_core::observations::Observations>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identity: Option<SessionIdentity>,
     #[serde(default)]
     pub profile: Option<ProfileRef>,
     pub generation: Generation,
@@ -138,6 +162,7 @@ impl From<Snapshot> for Status {
         Self {
             version: VERSION,
             observations: None,
+            identity: None,
             profile: s.profile,
             generation: s.generation,
             phase: s.phase,
@@ -165,6 +190,8 @@ impl Status {
             },
             outstanding,
             observations: Some(observations),
+            identity: (snapshot.identity != SessionIdentity::default())
+                .then_some(snapshot.identity),
             ..snapshot.into()
         }
     }
@@ -191,9 +218,21 @@ async fn write_json<T: Serialize>(w: &mut (impl AsyncWrite + Unpin), value: &T) 
     w.write_all(&bytes).await.map_err(|_| Error::Unavailable)
 }
 pub(crate) async fn read_request(r: &mut (impl AsyncRead + Unpin)) -> Result<Request> {
-    let (directory, length, profile, switch) = match read_json(r).await? {
+    let (directory, length, profile, switch, source) = match read_json(r).await? {
         Header::Check { version: 3, origin } => {
             return Ok(Request::Check(moth_core::observations::origin(&origin)?));
+        }
+        Header::ProfileCheck {
+            version: 3,
+            origin,
+            profile,
+            generation,
+        } if !profile.id.is_nil() && profile.revision != 0 => {
+            return Ok(Request::ProfileCheck {
+                origin: moth_core::observations::origin(&origin)?,
+                profile,
+                generation,
+            });
         }
         Header::Observe { version: 3 } => return Ok(Request::Observe),
         Header::Status { version: VERSION } => return Ok(Request::Status),
@@ -202,23 +241,32 @@ pub(crate) async fn read_request(r: &mut (impl AsyncRead + Unpin)) -> Result<Req
             version: VERSION,
             directory,
             length,
-        } => (directory, length, None, false),
+        } => (directory, length, None, false, None),
         Header::ProfileUp {
             version: 2,
             directory,
             length,
             profile,
-        } => (directory, length, Some(profile), false),
+        } => (directory, length, Some(profile), false, None),
         Header::Switch {
             version: 2,
             directory,
             length,
             profile,
-        } => (directory, length, Some(profile), true),
+        } => (directory, length, Some(profile), true, None),
+        Header::SessionInput {
+            version: 4,
+            source,
+            profile,
+            switch,
+            directory,
+            length,
+        } => (directory, length, profile, switch, Some(source)),
         _ => return Err(Error::InvalidFrame),
     };
     if length > moth_core::INPUT_LIMIT
         || directory.contains(&0)
+        || (switch && profile.is_none())
         || profile.is_some_and(|p| p.revision == 0 || p.id.is_nil())
     {
         return Err(Error::InvalidFrame);
@@ -233,6 +281,7 @@ pub(crate) async fn read_request(r: &mut (impl AsyncRead + Unpin)) -> Result<Req
         .map_err(|_| Error::InvalidFrame)?;
     let mut input = Input::new(bytes, path);
     input.profile = profile;
+    input.source = source;
     Ok(if switch {
         Request::Switch(input)
     } else {
@@ -249,8 +298,35 @@ pub(crate) async fn write_request(
             version: 3,
             origin: origin.to_string(),
         },
+        Request::ProfileCheck {
+            origin,
+            profile,
+            generation,
+        } => Header::ProfileCheck {
+            version: 3,
+            origin: origin.to_string(),
+            profile: *profile,
+            generation: *generation,
+        },
         Request::Status => Header::Status { version: VERSION },
         Request::Down => Header::Down { version: VERSION },
+        Request::Up(input) | Request::Switch(input)
+            if let Some(source) = input.source
+                && (input.profile.is_some() || source != InputSource::Json) =>
+        {
+            let switch = matches!(request, Request::Switch(_));
+            if switch && input.profile.is_none() {
+                return Err(Error::InvalidFrame);
+            }
+            Header::SessionInput {
+                version: 4,
+                source,
+                profile: input.profile,
+                switch,
+                directory: input.directory.as_os_str().as_bytes().into(),
+                length: input.bytes.len(),
+            }
+        }
         Request::Switch(input) => Header::Switch {
             version: 2,
             profile: input.profile.ok_or(Error::InvalidFrame)?,
@@ -459,8 +535,57 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn provenance_requests_use_a_distinct_version() {
+        let mut input = Input::new(vec![0, 255], "/".into());
+        input.source = Some(InputSource::Json);
+        let mut raw = Vec::new();
+        write_request(&mut raw, &Request::Up(input.clone()))
+            .await
+            .unwrap();
+        assert_encoded_request(
+            &raw,
+            br#"{"command":"up","version":1,"directory":[47],"length":2}"#,
+            &[0, 255],
+        );
+
+        input.source = Some(InputSource::ShareLink);
+        let mut raw = Vec::new();
+        write_request(&mut raw, &Request::Up(input.clone()))
+            .await
+            .unwrap();
+        assert_encoded_request(
+            &raw,
+            br#"{"command":"session_input","version":4,"source":"share_link","profile":null,"switch":false,"directory":[47],"length":2}"#,
+            &[0, 255],
+        );
+        let Request::Up(decoded) = read_request(&mut raw.as_slice()).await.unwrap() else {
+            panic!("wrong input command");
+        };
+        assert!(decoded == input);
+
+        input.profile = Some(ProfileRef {
+            id: uuid::Uuid::from_u128(1),
+            revision: 1,
+        });
+        input.source = Some(InputSource::Subscription);
+        let mut raw = Vec::new();
+        write_request(&mut raw, &Request::Switch(input.clone()))
+            .await
+            .unwrap();
+        let Request::Switch(decoded) = read_request(&mut raw.as_slice()).await.unwrap() else {
+            panic!("wrong input command");
+        };
+        assert!(decoded == input);
+    }
+
+    #[tokio::test]
     async fn bodyless_requests_match_fixed_v1_and_v3_frames() {
         let check = moth_core::observations::origin("https://localhost:8443").unwrap();
+        let profile = ProfileRef {
+            id: uuid::Uuid::from_u128(1),
+            revision: 7,
+        };
+        let generation: Generation = serde_json::from_str("5").unwrap();
         let cases = [
             (
                 Request::Status,
@@ -478,6 +603,10 @@ mod tests {
                 Request::Check(check.clone()),
                 br#"{"command":"check","version":3,"origin":"https://localhost:8443/"}"#.as_slice(),
             ),
+            (
+                Request::ProfileCheck { origin: check.clone(), profile, generation },
+                br#"{"command":"profile_check","version":3,"origin":"https://localhost:8443/","profile":{"id":"00000000-0000-0000-0000-000000000001","revision":7},"generation":5}"#.as_slice(),
+            ),
         ];
         for (request, header) in cases {
             let frame = [&(header.len() as u32).to_be_bytes()[..], header].concat();
@@ -490,6 +619,21 @@ mod tests {
                 | (Request::Down, Request::Down)
                 | (Request::Observe, Request::Observe) => (),
                 (Request::Check(expected), Request::Check(actual)) => assert_eq!(actual, expected),
+                (
+                    Request::ProfileCheck {
+                        origin: expected,
+                        profile: expected_profile,
+                        generation: expected_generation,
+                    },
+                    Request::ProfileCheck {
+                        origin: actual,
+                        profile,
+                        generation,
+                    },
+                ) => assert_eq!(
+                    (actual, profile, generation),
+                    (expected, expected_profile, expected_generation)
+                ),
                 _ => panic!("wrong bodyless command"),
             }
             assert!(frame.is_empty());
@@ -787,10 +931,23 @@ mod check_wire_compatibility {
         const LEGACY: &[u8] = br#"{"version":1,"result":{"Ok":{"version":3,"observations":{"protocol":"socks5","check":{"observed_at_unix_ms":42,"outcome":"reachable","elapsed_ms":3},"traffic":null},"generation":2,"phase":"connected","process":"running","ready_at_unix_ms":31,"end_to_end":"reachable","failure":null,"cleanup_failed":false,"outstanding":["worker","child"]}}}"#;
         let frame = [&(LEGACY.len() as u32).to_be_bytes()[..], LEGACY].concat();
         let mut current = read_reply(&mut frame.as_slice(), 3).await.unwrap();
+        assert_eq!(current.identity, None);
         let old = current.observations.unwrap();
         assert_eq!(old.check_progress, None);
+        assert_eq!(old.previous_traffic, None);
         assert_eq!(old.check.unwrap().observed_at_unix_ms, 42);
-        current.observations.as_mut().unwrap().check_progress = Some(CheckProgress::Checking);
+        let previous = Traffic {
+            observed_at_unix_ms: 31,
+            bytes: None,
+            discontinuity: true,
+        };
+        let observations = current.observations.as_mut().unwrap();
+        observations.check_progress = Some(CheckProgress::Checking);
+        observations.previous_traffic = Some(previous);
+        current.identity = Some(SessionIdentity {
+            source: Some(InputSource::Json),
+            outbound: None,
+        });
         let mut frame = Vec::new();
         write_reply(&mut frame, Ok(current)).await.unwrap();
         let legacy: LegacyReply = read_json(&mut frame.as_slice()).await.unwrap();
@@ -801,10 +958,10 @@ mod check_wire_compatibility {
         assert_eq!(status.observations.check, old.check);
         assert_eq!(status.observations.traffic, old.traffic);
         let current = read_reply(&mut frame.as_slice(), 3).await.unwrap();
-        assert_eq!(
-            current.observations.unwrap().check_progress,
-            Some(CheckProgress::Checking)
-        );
+        assert_eq!(current.identity.unwrap().source, Some(InputSource::Json));
+        let observations = current.observations.unwrap();
+        assert_eq!(observations.previous_traffic, Some(previous));
+        assert_eq!(observations.check_progress, Some(CheckProgress::Checking));
     }
 
     #[tokio::test]

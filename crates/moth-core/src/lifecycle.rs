@@ -1,4 +1,4 @@
-use crate::observations::{Check, CheckProgress};
+use crate::observations::{Check, CheckProgress, InputSource, Outbound, SessionIdentity};
 use std::{collections::BTreeSet, path::PathBuf, sync::Arc, time::Duration};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -10,6 +10,7 @@ pub struct ProfileRef {
 #[derive(Clone, PartialEq, Eq)]
 pub struct Input {
     pub profile: Option<ProfileRef>,
+    pub source: Option<InputSource>,
     pub bytes: Arc<[u8]>,
     pub directory: PathBuf,
 }
@@ -18,9 +19,17 @@ impl Input {
     pub fn new(bytes: Vec<u8>, directory: PathBuf) -> Self {
         Self {
             profile: None,
+            source: None,
             bytes: bytes.into(),
             directory,
         }
+    }
+
+    fn same_launch(&self, other: &Self) -> bool {
+        // Provenance is captured at admission and does not change the launch input.
+        self.profile == other.profile
+            && self.directory == other.directory
+            && self.bytes == other.bytes
     }
 }
 
@@ -133,6 +142,7 @@ pub enum Reachability {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Snapshot {
+    pub identity: SessionIdentity,
     pub observations: crate::observations::Observations,
     pub profile: Option<ProfileRef>,
     pub generation: Generation,
@@ -165,6 +175,7 @@ pub enum Event {
     Spawned,
     Ready(Duration),
     Protocol(crate::observations::Protocol),
+    VerifiedOutbound(Outbound, Option<InputSource>),
     Sample(u64, Option<crate::observations::Bytes>),
     Failure(Fault),
     CleanupFailed,
@@ -199,14 +210,23 @@ impl Model {
     }
 
     pub fn up(&mut self, input: Input) -> Up {
+        let same_launch = self
+            .input
+            .as_ref()
+            .is_some_and(|current| current.same_launch(&input));
         match self.status.phase {
-            Phase::Connecting if self.input.as_ref() == Some(&input) => Up::Join,
-            Phase::Connected if self.input.as_ref() == Some(&input) => Up::Ready,
+            Phase::Connecting if same_launch => Up::Join,
+            Phase::Connected if same_launch => Up::Ready,
             Phase::Disconnected | Phase::Failed if self.status.owned.is_empty() => {
                 let profile = input.profile;
+                let source = input.source;
                 self.input = Some(input);
                 self.status = Snapshot {
                     profile,
+                    identity: SessionIdentity {
+                        source,
+                        outbound: None,
+                    },
                     generation: Generation(self.status.generation.0 + 1),
                     phase: Phase::Connecting,
                     owned: BTreeSet::from([Resource::Worker]),
@@ -279,6 +299,12 @@ impl Model {
             return;
         }
         match event {
+            Event::VerifiedOutbound(outbound, source) if s.phase == Phase::Connecting => {
+                s.identity.outbound = Some(outbound);
+                if s.identity.source.is_none() {
+                    s.identity.source = source;
+                }
+            }
             Event::Protocol(protocol) if s.phase == Phase::Connecting => {
                 s.observations.protocol = Some(protocol)
             }
@@ -318,6 +344,7 @@ impl Model {
                     } else {
                         s.observations = Default::default();
                         s.profile = None;
+                        s.identity = SessionIdentity::default();
                         Phase::Disconnected
                     };
                 }

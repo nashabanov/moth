@@ -1,4 +1,4 @@
-use moth_core::lifecycle::*;
+use moth_core::{lifecycle::*, observations::InputSource};
 use std::{path::PathBuf, time::Duration};
 
 fn input(bytes: &[u8], context: &str) -> Input {
@@ -49,21 +49,28 @@ fn connected_generation_keeps_its_pinned_profile_revision_until_replacement() {
     };
     let mut original = input(b"{}", "/a");
     original.profile = Some(pinned);
+    original.source = Some(InputSource::Json);
+    let mut legacy = original.clone();
+    legacy.source = None;
     let mut replacement = original.clone();
     let updated = ProfileRef {
         revision: 8,
         ..pinned
     };
     replacement.profile = Some(updated);
+    replacement.source = Some(InputSource::ShareLink);
 
     assert_eq!(model.up(original.clone()), Up::Start);
+    assert_eq!(model.up(legacy.clone()), Up::Join);
     let generation = model.status().generation;
     assert_eq!(model.status().profile, Some(pinned));
     model.observe(generation, Event::Spawned);
     model.observe(generation, Event::Ready(Duration::ZERO));
     assert_eq!(model.up(original), Up::Ready);
+    assert_eq!(model.up(legacy), Up::Ready);
     assert_eq!(model.up(replacement.clone()), Up::Conflict);
     assert_eq!(model.status().profile, Some(pinned));
+    assert_eq!(model.status().identity.source, Some(InputSource::Json));
     assert_eq!(model.status().generation, generation);
 
     assert_eq!(model.down(), Down::Drain { cancel_up: false });
@@ -72,6 +79,7 @@ fn connected_generation_keeps_its_pinned_profile_revision_until_replacement() {
     assert_eq!(model.up(replacement), Up::Start);
     assert_ne!(model.status().generation, generation);
     assert_eq!(model.status().profile, Some(updated));
+    assert_eq!(model.status().identity.source, Some(InputSource::ShareLink));
 }
 
 #[test]

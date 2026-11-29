@@ -97,7 +97,7 @@ def screen(raw):
 
 
 @contextlib.contextmanager
-def dashboard(binary, env, expected=("Fixture",), private=(), *, interrupt=False):
+def dashboard(binary, env, expected=("Fixture",), private=(), *, interrupt=False, inspect=False):
     master, slave = pty.openpty()
     original = termios.tcgetattr(slave)
     fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 30, 140, 0, 0))
@@ -121,9 +121,15 @@ def dashboard(binary, env, expected=("Fixture",), private=(), *, interrupt=False
                     if select.select([master], [], [], 0.1)[0]:
                         os.read(master, 16384)
 
-            reader = threading.Thread(target=drain, daemon=True)
-            reader.start()
-            yield lambda key: os.write(master, key)
+            def keypress(key):
+                os.write(master, key)
+
+            if inspect:
+                yield keypress, read
+            else:
+                reader = threading.Thread(target=drain, daemon=True)
+                reader.start()
+                yield keypress
             if interrupt:
                 tui.send_signal(signal.SIGINT)
             else:
@@ -283,6 +289,13 @@ def verify(root, binary):
         cli("up", "--config", socks)
         assert check(tls)["outcome"] == "reachable"
         tls.entered.clear()
+        idle_generation = observe()["generation"]
+        cli(
+            "ping", "--profile", profile, "--method", "proxy",
+            "--origin", f"https://127.0.0.1:{tls.server_port}", ok=False,
+        )
+        assert observe()["generation"] == idle_generation
+        assert not tls.entered.is_set()
         with dashboard(binary, env) as keypress:
             keypress(b"\r")
             active = until(
@@ -296,7 +309,7 @@ def verify(root, binary):
             assert active["observations"]["protocol"] == "http"
             assert active["observations"]["check"] is None
             assert active["observations"]["check_progress"] == "idle"
-            assert "Check: Untested\nCheck progress: Idle" in cli("observe")
+            assert "Last check       Untested\nCheck progress   Idle" in cli("observe")
             assert not tls.entered.is_set()
 
             def counters(snapshot):
@@ -333,7 +346,12 @@ def verify(root, binary):
                 finally:
                     plain.release.set()
                 assert transfer.wait(3) == 0
-            assert check(tls)["elapsed_ms"] is not None
+            via_proxy = cli(
+                "ping", "--profile", profile, "--method", "proxy",
+                "--origin", f"https://127.0.0.1:{tls.server_port}",
+            )
+            assert via_proxy.startswith("Via proxy ") and " ms at " in via_proxy
+            assert observe()["observations"]["check"]["elapsed_ms"] is not None
             assert check(bad_tls, False)["outcome"] == "connection"
             tls.code = 302
             assert check(tls, False)["outcome"] == "response"
@@ -367,8 +385,8 @@ def verify(root, binary):
                 timestamp = timed_out["observed_at_unix_ms"]
                 private = f"127.0.0.1:{tls.server_port}"
                 cli_view = cli("observe")
-                assert f"Check: Timeout at {timestamp} (" in cli_view
-                assert "ms ago)" in cli_view and "Check progress: Checking" in cli_view
+                assert re.search(r"Last check +Timed out · \d+ (?:ms|s) ago", cli_view)
+                assert "Check progress   Checking" in cli_view
                 assert private not in cli_view
                 with dashboard(
                     binary, env,
@@ -416,5 +434,6 @@ def verify(root, binary):
         probe.bind(("127.0.0.1", listener))
 
 
-with tempfile.TemporaryDirectory() as directory:
-    verify(Path(directory), sys.argv[1])
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory() as directory:
+        verify(Path(directory), sys.argv[1])

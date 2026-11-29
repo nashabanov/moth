@@ -45,11 +45,17 @@ moth-daemon.workspace = true
 moth-profiles.workspace = true
 moth-transport.workspace = true
 moth-tui.workspace = true
+moth-user-paths.workspace = true
 moth-xray.workspace = true
+rustix = { version = "1", features = ["termios"] }
+serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
-tokio = { workspace = true, features = ["rt", "process", "time", "macros"] }
+toml.workspace = true
+tokio = { workspace = true, features = ["rt", "process", "time", "macros", "net", "io-util", "signal", "sync"] }
+unicode-segmentation = "1"
+unicode-width = "0.2"
 uuid.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
-tokio = { workspace = true, features = ["net"] }
+tokio = { workspace = true, features = ["test-util"] }

@@ -4,6 +4,7 @@ import collections
 import contextlib
 import json
 import os
+import re
 from pathlib import Path
 import statistics
 import subprocess
@@ -170,8 +171,11 @@ def disconnect_cases(lab):
             if lab.verify_progress:
                 assert pending["observations"]["check_progress"] == "checking"
                 human = lab.cli("observe")
-                assert "Check progress: Checking" in human
-                assert str(previous["observed_at_unix_ms"]) in human
+                if "Check progress: Checking" in human:
+                    assert str(previous["observed_at_unix_ms"]) in human
+                else:
+                    assert "Check progress   Checking" in human
+                    assert re.search(r"Last check +Passed · \d+ ms · \d+ (?:ms|s|min|h) ago", human)
                 assert "127.0.0.1" not in human
                 assert not lab.origins["detached-overlap"].received.is_set()
             overlapping = lab.check("detached-overlap")

@@ -10,5 +10,5 @@ moth-core.workspace = true
 moth-profiles.workspace = true
 moth-transport.workspace = true
 ratatui.workspace = true
-tokio = { workspace = true, features = ["macros", "rt", "signal", "time"] }
+tokio = { workspace = true, features = ["macros", "rt", "signal", "time", "sync"] }
 uuid.workspace = true

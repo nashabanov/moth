@@ -63,6 +63,7 @@ pub(crate) fn parse_sample(output: &[u8], pid: u32) -> Option<Bytes> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use moth_core::observations::{Outbound, OutboundProtocol, Security, Transport};
     use tokio::{
         io::{AsyncReadExt, AsyncWriteExt},
         net::TcpListener,
@@ -77,6 +78,11 @@ mod tests {
             let endpoint = ProxyEndpoint {
                 protocol,
                 address: listener.local_addr().unwrap(),
+                outbound: Outbound {
+                    protocol: OutboundProtocol::Vless,
+                    transport: Transport::Raw,
+                    security: Security::Tls,
+                },
             };
             let handshake = async {
                 let (mut socket, _) = listener.accept().await.unwrap();

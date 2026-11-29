@@ -9,6 +9,52 @@ pub enum Protocol {
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+pub enum InputSource {
+    Json,
+    ShareLink,
+    Subscription,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OutboundProtocol {
+    Vless,
+    Trojan,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Transport {
+    Tcp,
+    Raw,
+    Ws,
+    Httpupgrade,
+    Grpc,
+    Xhttp,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Security {
+    None,
+    Tls,
+    Reality,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Outbound {
+    pub protocol: OutboundProtocol,
+    pub transport: Transport,
+    pub security: Security,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionIdentity {
+    pub source: Option<InputSource>,
+    pub outbound: Option<Outbound>,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum CheckOutcome {
     Reachable,
     Timeout,
@@ -46,6 +92,8 @@ pub struct Observations {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub check_progress: Option<CheckProgress>,
     pub traffic: Option<Traffic>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_traffic: Option<Traffic>,
 }
 impl Default for Observations {
     fn default() -> Self {
@@ -54,6 +102,7 @@ impl Default for Observations {
             check: None,
             check_progress: Some(CheckProgress::Idle),
             traffic: None,
+            previous_traffic: None,
         }
     }
 }
@@ -86,7 +135,18 @@ impl Observations {
             Some(Protocol::Socks5) => "SOCKS5",
             None => "Unavailable",
         };
-        let check = self.check.map_or_else(
+        let check = self.display_check_at(now_unix_ms);
+        let progress = self.display_check_progress();
+        let traffic = self
+            .traffic
+            .map_or_else(|| "Unavailable".into(), |v| v.to_string());
+        format!(
+            "Protocol: {protocol}\nCheck: {check}\nCheck progress: {progress}\nTraffic: {traffic}"
+        )
+    }
+
+    pub fn display_check_at(&self, now_unix_ms: Option<u64>) -> String {
+        self.check.map_or_else(
             || "Untested".into(),
             |result| {
                 let display = result.to_string();
@@ -95,18 +155,15 @@ impl Observations {
                     None => display,
                 }
             },
-        );
-        let progress = match self.check_progress {
+        )
+    }
+
+    pub fn display_check_progress(&self) -> &'static str {
+        match self.check_progress {
             Some(CheckProgress::Idle) => "Idle",
             Some(CheckProgress::Checking) => "Checking",
             None => "Unknown",
-        };
-        let traffic = self
-            .traffic
-            .map_or_else(|| "Unavailable".into(), |v| v.to_string());
-        format!(
-            "Protocol: {protocol}\nCheck: {check}\nCheck progress: {progress}\nTraffic: {traffic}"
-        )
+        }
     }
 
     pub(crate) fn sample(&mut self, at: u64, bytes: Option<Bytes>) {
@@ -117,6 +174,7 @@ impl Observations {
                 .is_none_or(|b| now.received < b.received || now.sent < b.sent),
             _ => false,
         };
+        self.previous_traffic = self.traffic;
         self.traffic = Some(Traffic {
             observed_at_unix_ms: at,
             bytes,

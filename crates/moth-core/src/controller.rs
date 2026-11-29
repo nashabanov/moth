@@ -21,7 +21,7 @@ enum Message {
     Finished(Generation),
     Budget(Generation, Instant, Fault),
     Checker(Generation, CheckOperation),
-    Check(url::Url, Reply),
+    Check(url::Url, Option<(ProfileRef, Generation)>, Reply),
     Checked(CheckId, crate::observations::Check),
     HostGone,
 }
@@ -81,8 +81,23 @@ impl Controller {
         rx
     }
     pub fn check(&self, origin: url::Url) -> oneshot::Receiver<ResultSnapshot> {
+        self.submit_check(origin, None)
+    }
+    pub fn check_profile(
+        &self,
+        origin: url::Url,
+        profile: ProfileRef,
+        generation: Generation,
+    ) -> oneshot::Receiver<ResultSnapshot> {
+        self.submit_check(origin, Some((profile, generation)))
+    }
+    fn submit_check(
+        &self,
+        origin: url::Url,
+        expected: Option<(ProfileRef, Generation)>,
+    ) -> oneshot::Receiver<ResultSnapshot> {
         let (reply, rx) = oneshot::channel();
-        let _ = self.commands.send(Message::Check(origin, reply));
+        let _ = self.commands.send(Message::Check(origin, expected, reply));
         rx
     }
     pub fn stop(&self) -> oneshot::Receiver<ResultSnapshot> {
@@ -148,8 +163,13 @@ impl Controller {
                             checker = Some(operation);
                         }
                     }
-                    Message::Check(origin, reply) => {
-                        if let Some(operation) = &checker {
+                    Message::Check(origin, expected, reply) => {
+                        let status = model.status();
+                        if expected.is_some_and(|(profile, generation)| {
+                            status.profile != Some(profile) || status.generation != generation
+                        }) {
+                            let _ = reply.send(Err(Fault::Conflict));
+                        } else if let Some(operation) = &checker {
                             match model.begin_check() {
                                 Ok(id) => {
                                     check = Some(PendingCheck {
@@ -375,6 +395,73 @@ mod diagnostic_tests {
     use super::*;
     use crate::observations::{Check, CheckOutcome, CheckProgress};
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[tokio::test]
+    async fn profile_check_admission_requires_the_exact_generation_and_revision() {
+        let invocations = std::sync::Arc::new(AtomicUsize::new(0));
+        let count = invocations.clone();
+        let controller = Controller::with_runner(move |_, mut effects| {
+            let count = count.clone();
+            async move {
+                effects.set_checker(move |_| {
+                    count.fetch_add(1, Ordering::Relaxed);
+                    async {
+                        Check {
+                            observed_at_unix_ms: 5,
+                            outcome: CheckOutcome::Reachable,
+                            elapsed_ms: Some(2),
+                        }
+                    }
+                });
+                effects.report(Event::Spawned);
+                effects.report(Event::Ready(Duration::ZERO));
+                effects.stop.changed().await.unwrap();
+                effects.report(Event::Released(Resource::Child));
+            }
+        });
+        let profile = ProfileRef {
+            id: uuid::Uuid::from_u128(1),
+            revision: 7,
+        };
+        let mut input = Input::new(vec![], "/".into());
+        input.profile = Some(profile);
+        let started = controller.start(input).await.unwrap().unwrap();
+        let origin = crate::observations::origin("https://localhost").unwrap();
+        for (profile, generation) in [
+            (profile, Generation::default()),
+            (
+                ProfileRef {
+                    revision: 6,
+                    ..profile
+                },
+                started.generation,
+            ),
+            (
+                ProfileRef {
+                    id: uuid::Uuid::from_u128(2),
+                    ..profile
+                },
+                started.generation,
+            ),
+        ] {
+            assert_eq!(
+                controller
+                    .check_profile(origin.clone(), profile, generation)
+                    .await
+                    .unwrap(),
+                Err(Fault::Conflict),
+            );
+        }
+        assert_eq!(invocations.load(Ordering::Relaxed), 0);
+        let observed = controller
+            .check_profile(origin, profile, started.generation)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(observed.observations.check.unwrap().elapsed_ms, Some(2));
+        assert_eq!(invocations.load(Ordering::Relaxed), 1);
+        controller.stop().await.unwrap().unwrap();
+    }
 
     #[tokio::test]
     async fn admitted_check_is_visible_after_its_waiter_exits() {

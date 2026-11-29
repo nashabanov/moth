@@ -33,7 +33,11 @@ impl Fixture {
             "{}",
             String::from_utf8_lossy(&out.stderr)
         );
-        serde_json::from_slice(&out.stdout).unwrap()
+        assert!(out.stderr.is_empty());
+        let status: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(status["version"], 1);
+        assert!(status.get("observations").is_none());
+        status
     }
     fn signal_daemon(&self, signal: &str) -> Option<()> {
         let socket = self.0.join("run/control.sock");
@@ -381,6 +385,19 @@ fn shutdown_retains_failed_file_cleanup_and_accepts_retry() {
         }
         assert!(Instant::now() < until);
     }
+    let human = f.command().arg("status").output().unwrap();
+    assert!(human.status.success());
+    assert!(human.stderr.is_empty());
+    let human = String::from_utf8(human.stdout).unwrap();
+    assert!(human.starts_with("Failed\n"));
+    assert!(human.contains("Retry moth down"));
+    assert!(
+        human
+            .lines()
+            .any(|line| line.starts_with("Outstanding") && line.contains("private config copy")),
+        "{human}"
+    );
+    assert!(!human.contains(snapshot.to_str().unwrap()));
     let rejected = f
         .command()
         .args(["up", "--config"])
@@ -567,9 +584,30 @@ fn profile_bootstrap_and_switch_keep_generation_identity() {
     };
     let a = add();
     let b = add();
-    assert!(cli(&["up", "--profile", &a]).status.success());
+    let up = cli(&["up", "--profile", &a]);
+    assert!(up.status.success());
+    assert!(up.stderr.is_empty());
+    let summary = String::from_utf8(up.stdout).unwrap();
+    assert!(summary.starts_with("Connected · Lab\n"));
+    assert!(summary.contains(&format!("Profile ID       {a}")));
+    assert!(summary.contains("Local proxy      Ready"));
     let old = f.status();
     assert_eq!(old["profile"]["id"], a);
+    let missing_catalog = f.0.join("missing-catalog");
+    let human = f
+        .command()
+        .env("MOTH_CATALOG_DIR", &missing_catalog)
+        .arg("status")
+        .output()
+        .unwrap();
+    assert!(human.status.success());
+    assert!(human.stderr.is_empty());
+    assert!(
+        String::from_utf8(human.stdout)
+            .unwrap()
+            .starts_with(&format!("Connected · {a}\n"))
+    );
+    assert!(!missing_catalog.exists());
     assert!(cli(&["up", "--profile", &a]).status.success());
     assert_eq!(f.status(), old);
     assert!(cli(&["switch", "--profile", &a]).status.success());
@@ -583,7 +621,18 @@ fn profile_bootstrap_and_switch_keep_generation_identity() {
     assert_ne!(f.status()["generation"], old["generation"]);
     assert!(cli(&["profile", "remove", &b]).status.success());
     assert_eq!(f.status()["profile"]["id"], b);
-    assert!(cli(&["down"]).status.success());
+    let status = cli(&["status"]);
+    assert!(status.status.success());
+    assert!(status.stderr.is_empty());
+    let status = String::from_utf8(status.stdout).unwrap();
+    assert!(
+        status.starts_with(&format!("Connected · {b}\n")),
+        "{status:?}"
+    );
+    let down = cli(&["down"]);
+    assert!(down.status.success());
+    assert!(down.stderr.is_empty());
+    assert_eq!(down.stdout, b"Disconnected\n");
 }
 
 fn http_config(f: &Fixture, port: u16) -> PathBuf {

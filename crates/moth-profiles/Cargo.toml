@@ -10,6 +10,7 @@ libc.workspace = true
 moth-core.workspace = true
 moth-user-paths.workspace = true
 moth-xray.workspace = true
+percent-encoding = "2.3"
 reqwest = { workspace = true, features = ["blocking"] }
 serde.workspace = true
 serde_json.workspace = true

@@ -3,6 +3,7 @@ use crate::catalog::{INVALID, Result};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use moth_core::lifecycle::Input;
 use moth_xray::config;
+use percent_encoding::percent_decode_str;
 use serde_json::json;
 use std::collections::BTreeMap;
 use url::{Host, Url};
@@ -31,6 +32,21 @@ fn hostname(value: &str) -> Result<String> {
     Ok(name.to_ascii_lowercase())
 }
 
+pub(crate) fn supported_scheme(scheme: &str) -> bool {
+    scheme.eq_ignore_ascii_case("vless") || scheme.eq_ignore_ascii_case("trojan")
+}
+
+fn transport(value: &str) -> Result<&'static str> {
+    match value {
+        "tcp" | "raw" => Ok("raw"),
+        "ws" | "websocket" => Ok("ws"),
+        "httpupgrade" => Ok("httpupgrade"),
+        "grpc" => Ok("grpc"),
+        "xhttp" | "splithttp" => Ok("xhttp"),
+        _ => Err(INVALID),
+    }
+}
+
 pub fn parse(link: &str) -> Result<Input> {
     if link.len() > 8192
         || link.chars().any(|c| c.is_control() || c.is_whitespace())
@@ -45,10 +61,16 @@ pub fn parse(link: &str) -> Result<Input> {
         return Err(INVALID);
     }
     let url = Url::parse(link).map_err(|_| INVALID)?;
-    if url.scheme() != "vless" || url.password().is_some() || !url.path().is_empty() {
+    let (scheme, authority) = link.split_once("://").ok_or(INVALID)?;
+    let authority = authority.split(['/', '?', '#']).next().ok_or(INVALID)?;
+    let (credential, remote) = authority.split_once('@').ok_or(INVALID)?;
+    if !supported_scheme(scheme)
+        || credential.contains(':')
+        || remote.contains('@')
+        || !url.path().is_empty()
+    {
         return Err(INVALID);
     }
-    let id = Uuid::parse_str(url.username()).map_err(|_| INVALID)?;
     let port = url.port().filter(|p| *p > 0).ok_or(INVALID)?;
     let address = match url.host().ok_or(INVALID)? {
         Host::Domain(s) => hostname(s)?,
@@ -56,32 +78,59 @@ pub fn parse(link: &str) -> Result<Input> {
         Host::Ipv6(s) => s.to_string(),
     };
     let mut fields = BTreeMap::new();
-    for (k, v) in url.query_pairs() {
-        if v.chars().any(|c| c.is_control() || c == '\u{fffd}')
-            || fields.insert(k.into_owned(), v.into_owned()).is_some()
-        {
+    for (key, value) in url.query_pairs() {
+        if value.chars().any(|c| c.is_control() || c == '\u{fffd}') {
+            return Err(INVALID);
+        }
+        let value = if key == "type" {
+            transport(&value)?.to_owned()
+        } else {
+            value.into_owned()
+        };
+        if fields.insert(key.into_owned(), value).is_some() {
             return Err(INVALID);
         }
     }
-    let security = fields.remove("security").ok_or(INVALID)?;
-    let network = fields.remove("type").unwrap_or_else(|| "raw".into());
-    let network = match network.as_str() {
-        "tcp" | "raw" => "raw",
-        "xhttp" => "xhttp",
+    let protocol = url.scheme();
+    let security = match fields.remove("security") {
+        Some(security) => security,
+        None if protocol == "trojan" => "tls".into(),
+        None => return Err(INVALID),
+    };
+    let network = fields.remove("type");
+    let network = network.as_deref().unwrap_or("raw");
+    let mut server = match protocol {
+        "vless" => {
+            let id = Uuid::parse_str(url.username()).map_err(|_| INVALID)?;
+            if fields.remove("encryption").is_some_and(|v| v != "none") {
+                return Err(INVALID);
+            }
+            json!({"address":address,"port":port,"id":id,"encryption":"none"})
+        }
+        "trojan" => {
+            let password = percent_decode_str(url.username())
+                .decode_utf8()
+                .map_err(|_| INVALID)?;
+            if password.is_empty() || password.chars().any(char::is_control) {
+                return Err(INVALID);
+            }
+            json!({"address":address,"port":port,"password":password})
+        }
         _ => return Err(INVALID),
     };
-    if fields.remove("encryption").is_some_and(|v| v != "none") {
-        return Err(INVALID);
-    }
-    let mut server = json!({"address":address,"port":port,"id":id,"encryption":"none"});
     let mut stream = json!({"network":network,"security":security});
     let sni = fields.remove("sni").unwrap_or_else(|| address.clone());
     let mut options = json!({"serverName":hostname(&sni)?});
     if network == "raw" && fields.remove("headerType").is_some_and(|v| v != "none") {
         return Err(INVALID);
     }
-    if fields.get("flow").is_some_and(String::is_empty) {
-        fields.remove("flow");
+    if protocol == "vless"
+        && let Some(flow) = fields.remove("flow").filter(|flow| !flow.is_empty())
+    {
+        if network != "raw" || flow != "xtls-rprx-vision" {
+            return Err(INVALID);
+        }
+        server["flow"] = json!(flow);
     }
     if let Some(fp) = fields.remove("fp") {
         if !matches!(
@@ -95,7 +144,9 @@ pub fn parse(link: &str) -> Result<Input> {
     match security.as_str() {
         "tls" => {
             if let Some(pin) = fields.remove("pcs") {
-                if pin.len() != 64 || !pin.bytes().all(|b| b.is_ascii_hexdigit()) {
+                if pin.split(',').any(|digest| {
+                    digest.len() != 64 || !digest.bytes().all(|b| b.is_ascii_hexdigit())
+                }) {
                     return Err(INVALID);
                 }
                 options["pinnedPeerCertSha256"] = json!(pin.to_ascii_lowercase());
@@ -109,7 +160,7 @@ pub fn parse(link: &str) -> Result<Input> {
             }
             stream["tlsSettings"] = options;
         }
-        "reality" if network == "raw" => {
+        "reality" if matches!(network, "raw" | "xhttp") => {
             let key = fields.remove("pbk").ok_or(INVALID)?;
             if URL_SAFE_NO_PAD.decode(&key).map_err(|_| INVALID)?.len() != 32 {
                 return Err(INVALID);
@@ -132,32 +183,57 @@ pub fn parse(link: &str) -> Result<Input> {
                 }
                 options["spiderX"] = json!(path);
             }
-            if let Some(flow) = fields.remove("flow") {
-                if flow != "xtls-rprx-vision" {
-                    return Err(INVALID);
-                }
-                server["flow"] = json!(flow);
-            }
             stream["realitySettings"] = options;
         }
         _ => return Err(INVALID),
     }
-    if network == "xhttp" {
-        let host = hostname(&fields.remove("host").ok_or(INVALID)?)?;
-        let path = fields.remove("path").ok_or(INVALID)?;
-        let mode = fields.remove("mode").ok_or(INVALID)?;
-        if !path.starts_with('/') || mode != "packet-up" {
-            return Err(INVALID);
+    match network {
+        "ws" | "httpupgrade" | "xhttp" => {
+            let mut host = fields.remove("host").unwrap_or_default();
+            let path = fields.remove("path").unwrap_or_else(|| "/".into());
+            if !path.starts_with('/') || host.chars().any(char::is_whitespace) {
+                return Err(INVALID);
+            }
+            let settings = if network == "xhttp" {
+                let mode = fields.remove("mode").unwrap_or_else(|| "auto".into());
+                if !matches!(
+                    mode.as_str(),
+                    "auto" | "packet-up" | "stream-up" | "stream-one"
+                ) {
+                    return Err(INVALID);
+                }
+                // Keep the existing canonical host spelling for previously accepted XHTTP links.
+                if protocol == "vless" && security == "tls" && mode == "packet-up" {
+                    host = hostname(&host).unwrap_or(host);
+                }
+                json!({"host":host,"path":path,"mode":mode})
+            } else {
+                json!({"host":host,"path":path})
+            };
+            stream[format!("{network}Settings")] = settings;
         }
-        stream["xhttpSettings"] = json!({"host":host,"path":path,"mode":mode});
+        "grpc" => {
+            let service = fields
+                .remove("serviceName")
+                .filter(|value| !value.is_empty())
+                .ok_or(INVALID)?;
+            let authority = fields.remove("authority").unwrap_or_default();
+            if authority.chars().any(char::is_whitespace) {
+                return Err(INVALID);
+            }
+            stream["grpcSettings"] = json!({"serviceName":service,"authority":authority});
+        }
+        _ => {}
     }
     if !fields.is_empty() {
         return Err(INVALID);
     }
-    let config = json!({"inbounds":[{"listen":"127.0.0.1","port":1080,"protocol":"socks","settings":{"auth":"noauth","udp":false}}],"outbounds":[{"protocol":"vless","settings":server,"streamSettings":stream}]});
+    let config = json!({"inbounds":[{"listen":"127.0.0.1","port":1080,"protocol":"socks","settings":{"auth":"noauth","udp":false}}],"outbounds":[{"protocol":protocol,"settings":server,"streamSettings":stream}]});
     let bytes = serde_json::to_vec(&config).map_err(|_| INVALID)?;
     config::endpoint(&bytes).map_err(|_| INVALID)?;
-    Ok(Input::new(bytes, "/".into()))
+    let mut input = Input::new(bytes, "/".into());
+    input.source = Some(moth_core::observations::InputSource::ShareLink);
+    Ok(input)
 }
 
 #[cfg(test)]
@@ -210,6 +286,73 @@ mod tests {
             assert_eq!(generated["outbounds"][0]["protocol"], "vless");
             assert_eq!(generated["outbounds"][0]["streamSettings"], stream);
             assert_eq!(generated["outbounds"][0]["settings"]["flow"], flow);
+        }
+    }
+
+    #[test]
+    fn share_link_fields_preserve_credentials_and_decoded_transport_values() {
+        let pin = "AB".repeat(32);
+        for (link, expected_settings, expected_network, expected_transport) in [
+            (
+                format!("trojan://p%40%3A%2F%2B+%E2%98%83@[::1]:443?type=websocket&host=Edge.Example:443&path=%2Fa%3Fq%3Da%2Bb&pcs={pin}"),
+                json!({"address":"::1","port":443,"password":"p@:/++☃"}),
+                "ws",
+                json!({"host":"Edge.Example:443","path":"/a?q=a+b"}),
+            ),
+            (
+                format!("vless://{CREDENTIAL}@edge.example:443?security=tls&type=httpupgrade&host=Edge.Example&path=%2Fa%252Fb"),
+                json!({"address":"edge.example","port":443,"id":CREDENTIAL,"encryption":"none"}),
+                "httpupgrade",
+                json!({"host":"Edge.Example","path":"/a%2Fb"}),
+            ),
+            (
+                "trojan://pass@edge.example:443?type=grpc&serviceName=fixture%2Fname&authority=Edge.Example%3A443".into(),
+                json!({"address":"edge.example","port":443,"password":"pass"}),
+                "grpc",
+                json!({"serviceName":"fixture/name","authority":"Edge.Example:443"}),
+            ),
+        ] {
+            let input = parse(&link).unwrap();
+            let value: Value = serde_json::from_slice(&input.bytes).unwrap();
+            let outbound = &value["outbounds"][0];
+            assert_eq!(outbound["settings"], expected_settings);
+            let stream = &outbound["streamSettings"];
+            assert_eq!(stream["network"], expected_network);
+            assert_eq!(stream[format!("{expected_network}Settings")], expected_transport);
+            if link.contains("pcs=") {
+                assert_eq!(stream["tlsSettings"]["pinnedPeerCertSha256"], pin.to_lowercase());
+            }
+        }
+        let first = parse("trojan://pass@edge.example:443?type=tcp").unwrap();
+        let second = parse("trojan://pass@EDGE.EXAMPLE:443?type=raw&security=tls").unwrap();
+        assert_eq!(first.bytes, second.bytes);
+        let xhttp = parse("trojan://pass@edge.example:443?type=xhttp").unwrap();
+        let explicit =
+            parse("trojan://pass@edge.example:443?type=splithttp&mode=auto&path=%2F").unwrap();
+        assert_eq!(xhttp.bytes, explicit.bytes);
+    }
+
+    #[test]
+    fn invalid_share_link_fields_fail_as_one_sanitized_error() {
+        for suffix in [
+            "&type=websocket",
+            "&%74ype=ws",
+            "&security=reality",
+            "&flow=",
+            "&encryption=none",
+            "&extra=%7B%7D",
+            "&fm=%7B%7D",
+            "&path=relative",
+            "&path=%FF",
+            "&host=%0A",
+            "&allowInsecure=1",
+        ] {
+            let link = format!("trojan://secret@edge.example:443?type=ws{suffix}");
+            assert_eq!(parse(&link).err().unwrap().to_string(), INVALID.to_string());
+        }
+        for credential in ["", "pa:ss", "pass:", "%FF", "%0D", "p%ZZ", "a@b"] {
+            let link = format!("trojan://{credential}@edge.example:443");
+            assert_eq!(parse(&link).err().unwrap().to_string(), INVALID.to_string());
         }
     }
 

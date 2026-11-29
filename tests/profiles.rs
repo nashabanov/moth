@@ -51,7 +51,11 @@ fn independent_clients_reopen_saved_profile() {
     let list = cli(&dir, &["profile", "list"]);
     assert!(list.status.success());
     let list = String::from_utf8(list.stdout).unwrap();
-    assert!(list.contains(id.trim()) && list.contains("Office"));
+    assert_eq!(list, format!("{}\tOffice\tmanual\n", id.trim()));
+    assert_eq!(
+        id,
+        format!("{}\n", uuid::Uuid::parse_str(id.trim()).unwrap())
+    );
     assert!(!list.contains("fixture-secret"));
     assert!(
         cli(&dir, &["profile", "remove", id.trim()])
@@ -60,6 +64,36 @@ fn independent_clients_reopen_saved_profile() {
     );
     assert!(cli(&dir, &["profile", "list"]).stdout.is_empty());
 }
+#[test]
+fn explicit_pickers_require_a_terminal_and_exclude_direct_inputs() {
+    let dir = tempfile::tempdir().unwrap();
+    let id = "00000000-0000-0000-0000-000000000001";
+    for args in [
+        &["up", "--pick"][..],
+        &["switch", "--pick"],
+        &["profile", "remove", "--pick"],
+    ] {
+        let out = cli(dir.path(), args);
+        assert!(!out.status.success());
+        let error = String::from_utf8(out.stderr).unwrap();
+        assert!(
+            error.contains("--pick requires an interactive terminal"),
+            "{error}"
+        );
+    }
+    for args in [
+        &["up", "--pick", "--config", "unused.json"][..],
+        &["up", "--pick", "--profile", id],
+        &["switch", "--pick", "--profile", id],
+        &["profile", "remove", "--pick", id],
+    ] {
+        let out = cli(dir.path(), args);
+        assert_eq!(out.status.code(), Some(2));
+        let error = String::from_utf8(out.stderr).unwrap();
+        assert!(error.contains("Invalid arguments"), "{error}");
+    }
+}
+
 fn secret_cli(dir: &std::path::Path, args: &[&str], secret: &str) -> Output {
     use std::{io::Write, process::Stdio};
     let mut child = Command::new(env!("CARGO_BIN_EXE_moth"))
@@ -94,8 +128,36 @@ fn stdin_import_is_atomic_and_private() {
         assert!(!String::from_utf8_lossy(&out.stderr).contains("example.invalid"));
     }
     assert!(cli(dir.path(), &["profile", "list"]).stdout.is_empty());
-    assert!(secret_cli(dir.path(), &args, LINK).status.success());
+    let imported = secret_cli(dir.path(), &args, LINK);
+    assert!(imported.status.success());
+    assert!(imported.stderr.is_empty());
+    let id = String::from_utf8(imported.stdout).unwrap();
+    assert_eq!(
+        id,
+        format!("{}\n", uuid::Uuid::parse_str(id.trim()).unwrap())
+    );
 }
+#[test]
+fn readme_share_link_examples_return_only_profile_ids() {
+    let directory = tempfile::tempdir().unwrap();
+    let examples: Vec<_> = include_str!("../README.md")
+        .lines()
+        .filter_map(|line| {
+            line.split('\'')
+                .find(|value| value.starts_with("vless://") || value.starts_with("trojan://"))
+        })
+        .collect();
+    assert_eq!(examples.len(), 2);
+    let args = ["profile", "import", "--stdin", "--name", "Fixture"];
+    for link in examples {
+        let output = secret_cli(directory.path(), &args, link);
+        assert!(output.status.success());
+        assert!(output.stderr.is_empty());
+        let id = std::str::from_utf8(&output.stdout).unwrap();
+        assert!(uuid::Uuid::parse_str(id.trim_end()).is_ok());
+    }
+}
+
 #[test]
 fn subscription_registration_is_offline_and_private() {
     let dir = tempfile::tempdir().unwrap();
@@ -107,13 +169,86 @@ fn subscription_registration_is_offline_and_private() {
     assert!(out.status.success());
     let id = String::from_utf8(out.stdout).unwrap();
     let list = cli(dir.path(), &["subscription", "list"]);
-    assert!(String::from_utf8_lossy(&list.stdout).contains("Lab"));
+    assert_eq!(list.stdout, format!("{}\tLab\n", id.trim()).as_bytes());
+    assert_eq!(
+        id,
+        format!("{}\n", uuid::Uuid::parse_str(id.trim()).unwrap())
+    );
     assert!(!String::from_utf8_lossy(&list.stdout).contains("private-token"));
     assert!(
         cli(dir.path(), &["subscription", "remove", id.trim()])
             .status
             .success()
     );
+}
+
+#[test]
+fn terminal_lists_align_wide_labels_and_keep_complete_ids_at_40_columns() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("source.json"), CONFIG).unwrap();
+    let add = |label| {
+        let result = cli(
+            dir.path(),
+            &["profile", "add", "--config", "source.json", "--name", label],
+        );
+        assert!(result.status.success());
+        String::from_utf8(result.stdout).unwrap().trim().to_owned()
+    };
+    let office = add("Office");
+    let travel = add("旅途研究室");
+    let subscribed = secret_cli(
+        dir.path(),
+        &["subscription", "add", "--stdin", "--name", "Provider"],
+        "https://example.invalid/sub/private-token",
+    );
+    assert!(subscribed.status.success());
+    let provider = String::from_utf8(subscribed.stdout).unwrap();
+    let list = |kind: &str, width: &str| {
+        let output = Command::new("python3")
+            .args([
+                "-c",
+                r#"
+import fcntl, os, pty, select, struct, subprocess, sys, termios
+master, slave = pty.openpty()
+fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, int(sys.argv[1]), 0, 0))
+child = subprocess.run(sys.argv[2:], stdout=slave, stderr=subprocess.PIPE, start_new_session=True, timeout=5)
+while select.select([master], [], [], 0.1)[0]:
+    sys.stdout.buffer.write(os.read(master, 4096))
+os.close(slave)
+os.close(master)
+sys.stderr.buffer.write(child.stderr)
+sys.exit(child.returncode)
+"#,
+                width,
+                env!("CARGO_BIN_EXE_moth"),
+                kind,
+                "list",
+            ])
+            .env("MOTH_CATALOG_DIR", dir.path().join("catalog"))
+            .env("TERM", "xterm-256color")
+            .env("NO_COLOR", "1")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert!(output.stderr.is_empty());
+        let view = String::from_utf8(output.stdout)
+            .unwrap()
+            .replace("\r\n", "\n");
+        assert!(!view.contains('\x1b'));
+        view
+    };
+    let wide = list("profile", "100");
+    assert!(
+        wide.contains(&format!("Office       {office}  manual")),
+        "{wide:?}"
+    );
+    assert!(wide.contains(&format!("旅途研究室   {travel}  manual")));
+    let narrow = list("profile", "40");
+    assert!(narrow.contains(&format!("Office\n  {office}\n")));
+    assert!(narrow.contains(&format!("旅途研究室\n  {travel}\n")));
+    let narrow = list("subscription", "40");
+    assert!(narrow.contains(&format!("Provider\n  {}\n", provider.trim())));
+    assert!(!narrow.contains("private-token"));
 }
 
 #[test]
@@ -270,7 +405,7 @@ fn equivalent_raw_defaults_normalize_and_invalid_combinations_are_rejected() {
         "&path=/secret",
         "&sni=bad..host",
         "&headerType=http",
-        "&flow=xtls-rprx-vision",
+        "&flow=unsupported",
         "&allowInsecure=1",
         "&unknown=%GG",
     ] {
@@ -321,6 +456,21 @@ fn dashboard_http_and_observation_workflow() {
                 "-B",
                 "tests/fixtures/dashboard_workflow.py",
                 env!("CARGO_BIN_EXE_moth")
+            ])
+            .status()
+            .unwrap()
+            .success()
+    );
+}
+
+#[test]
+fn dashboard_identity_is_captured_before_profile_removal() {
+    assert!(
+        Command::new("python3")
+            .args([
+                "-B",
+                "tests/fixtures/dashboard_identity.py",
+                env!("CARGO_BIN_EXE_moth"),
             ])
             .status()
             .unwrap()

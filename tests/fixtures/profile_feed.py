@@ -16,7 +16,7 @@ import time
 from profile_peer import certificate, port
 
 LINK = "vless://01234567-89ab-4def-8123-456789abcdef@localhost:443?security=tls"
-SECOND = LINK.replace("443", "444")
+SECOND = "trojan://private%2Bpassword@localhost:444?type=ws&path=%2Fsocket"
 
 
 class Feed(http.server.BaseHTTPRequestHandler):
@@ -61,7 +61,9 @@ def verify(root, server, cert, workflow):
     def cli(*args, secret=None, ok=True, settings=env):
         out = subprocess.run([sys.argv[1], *args], env=settings, input=secret, text=True,
                              capture_output=True, timeout=50)
-        assert ("private-token" not in out.stdout + out.stderr and LINK not in out.stdout + out.stderr)
+        output = out.stdout + out.stderr
+        for secret_fragment in ("private-token", "private%2Bpassword", "private-password", LINK):
+            assert secret_fragment not in output
         assert (out.returncode == 0) == ok, (args[0], args[1], out.stderr)
         return out.stdout.strip()
 
@@ -70,13 +72,18 @@ def verify(root, server, cert, workflow):
         return cli("subscription", "add", "--stdin", "--name", "Fixture", secret=url)
     sid = source()
     server.mode = "normal"
-    server.body = (LINK + "#first\n" + SECOND + "\n" + LINK + "\ntrojan://unsupported").encode()
+    server.body = (LINK + "#first\n" + SECOND + "\n" + LINK + "\nvmess://unsupported").encode()
     assert "2 profiles, 1 unsupported" in cli("subscription", "refresh", sid)
     before = cli("profile", "list")
     server.body = base64.b64encode((SECOND + "\n" + LINK + "#changed").encode())
     cli("subscription", "refresh", sid)
     assert cli("profile", "list") == before
-    for body in (b"", b"no!", (LINK + "\nvless://damaged").encode(), (LINK + "\n").encode() * 1001, b"x" * (2**21+1)):
+    invalid_bodies = (
+        b"", b"no!", (LINK + "\nvless://damaged").encode(),
+        (LINK + "\ntrojan://private-password@localhost:0").encode(),
+        (LINK + "\n").encode() * 1001, b"x" * (2**21 + 1),
+    )
+    for body in invalid_bodies:
         server.body = body
         cli("subscription", "refresh", sid, ok=False)
         assert cli("profile", "list") == before

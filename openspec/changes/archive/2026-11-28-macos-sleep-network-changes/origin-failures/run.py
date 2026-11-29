@@ -118,11 +118,13 @@ def dashboard(binary, env, snapshot, private, verify_progress):
     try:
         original = termios.tcgetattr(slave)
         fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 30, 140, 0, 0))
-        expected = [
-            f"Connected   generation {snapshot['generation']}",
-            f"Local ready: {snapshot['ready_at_unix_ms']}",
-            "Protocol: " + snapshot["observations"]["protocol"].upper(),
-        ]
+        protocol = snapshot["observations"]["protocol"].upper()
+        generation = snapshot["generation"]
+        expected = [f"Local ready: {snapshot['ready_at_unix_ms']}"]
+        if snapshot.get("identity") is not None:
+            expected += [f"generation {generation}   profile", "Local inbound: " + protocol]
+        else:
+            expected += [f"Connected   generation {generation}", "Protocol: " + protocol]
         result = snapshot["observations"]["check"]
         if result is None:
             expected.append("Check: Untested")
@@ -262,8 +264,11 @@ def verify(binary, root, stack, verify_progress):
                 assert reply["observations"]["check_progress"] == "idle"
                 assert observed["observations"]["check_progress"] == "idle"
                 human, _ = cli("observe")
-                assert b"Check progress: Idle" in human
-                assert str(result["observed_at_unix_ms"]).encode() in human
+                if b"Check progress: Idle" in human:
+                    assert str(result["observed_at_unix_ms"]).encode() in human
+                else:
+                    assert b"Check progress   Idle" in human
+                    assert re.search(rb"Last check +[^\n]+ \d+ (?:ms|s|min|h) ago", human)
             dashboard(binary, env, observed, private, verify_progress)
             assert after == (a.heads, b.heads, b.tls_errors, a.handshakes, b.handshakes)
             record("check", protocol=expected_protocol, case=label,

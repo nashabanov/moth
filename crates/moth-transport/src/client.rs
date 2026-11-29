@@ -71,7 +71,10 @@ pub async fn execute(request: Request, launch: fn() -> Result<()>) -> Result<Sta
 }
 
 async fn exchange(stream: &mut UnixStream, request: &Request) -> Result<Status> {
-    let version = if matches!(request, Request::Check(_) | Request::Observe) {
+    let version = if matches!(
+        request,
+        Request::Check(_) | Request::ProfileCheck { .. } | Request::Observe
+    ) {
         3
     } else {
         1

@@ -13,6 +13,7 @@ import tempfile
 import threading
 import time
 import uuid
+from urllib.parse import quote, urlencode
 
 
 def port():
@@ -57,47 +58,125 @@ def certificate(root):
     return key, cert
 
 
-def roundtrip(mode, root, origin, key, cert):
+def validate_config(config, rejected_with=None):
+    result = subprocess.run(["xray", "run", "-test", "-config", config],
+                            capture_output=True, timeout=5)
+    if rejected_with:
+        assert result.returncode != 0, "Xray accepted an unsupported transport"
+        assert rejected_with in result.stdout + result.stderr, "unexpected Xray rejection"
+    else:
+        assert result.returncode == 0, "Xray rejected a supported config"
+
+
+def rejected_transports(config, link, env, root):
+    catalog = root / "catalog/catalog.toml"
+    before = catalog.read_bytes()
+    for network, reason in (
+        ("ws", b"REALITY only supports"),
+        ("httpupgrade", b"REALITY only supports"),
+        ("http", b"removed"),
+        ("quic", b"removed"),
+    ):
+        config["outbounds"][0]["streamSettings"]["network"] = network
+        rejected = root / "rejected.json"
+        rejected.write_text(json.dumps(config))
+        validate_config(rejected, reason)
+        result = subprocess.run(
+            [sys.argv[1], "profile", "import", "--stdin", "--name", "Fixture"],
+            input=link.replace("type=raw", f"type={network}"),
+            text=True, env=env, capture_output=True, timeout=5,
+        )
+        assert result.returncode != 0 and result.stdout == ""
+        assert result.stderr == "Moth: Invalid or unsupported profile input.\n"
+        assert catalog.read_bytes() == before
+
+
+def roundtrip(protocol, network, security, mode, flow, root, origin, key, cert):
     import tomllib
 
     socks, remote = port(), port()
-    user = {"id": str(uuid.uuid4())}
-    stream = {"network": "raw", "security": "tls"}
-    query = "security=tls&sni=localhost&pcs=" + hashlib.sha256(
-        ssl.PEM_cert_to_DER_cert(cert.read_text())).hexdigest()
-    stream["tlsSettings"] = {"certificates": [{"certificateFile": str(cert), "keyFile": str(key)}]}
+    while remote == socks:
+        remote = port()
+    if protocol == "vless":
+        credential = str(uuid.uuid4())
+        user = {"id": credential}
+        settings = {"clients": [user], "decryption": "none"}
+    else:
+        credential = f"{uuid.uuid4()}@:/+"
+        user = {"password": credential}
+        settings = {"clients": [user]}
+    if flow:
+        user["flow"] = flow
+    stream = {"network": network, "security": security}
+    query = {"type": network, "sni": "localhost", "security": security}
+    if flow:
+        query["flow"] = flow
+
     with contextlib.ExitStack() as stack:
-        if mode == "xhttp":
-            query += "&type=xhttp&host=localhost&path=%2Ffixture&mode=packet-up"
-            stream.update(network="xhttp", xhttpSettings={"host": "localhost", "path": "/fixture", "mode": "packet-up"})
-        if mode in ("reality", "vision"):
-            keys = subprocess.check_output(["xray", "x25519"], text=True).splitlines()
-            private, public = (s.split(": ", 1)[1] for s in keys[:2])
+        if security == "tls":
+            query["pcs"] = hashlib.sha256(
+                ssl.PEM_cert_to_DER_cert(cert.read_text())).hexdigest()
+            alpn = "http/1.1" if network in ("ws", "httpupgrade") else "h2"
+            query["alpn"] = alpn
+            stream["tlsSettings"] = {
+                "alpn": [alpn],
+                "certificates": [{"certificateFile": str(cert), "keyFile": str(key)}],
+            }
+        else:
+            keys = subprocess.check_output(["xray", "x25519"], text=True, timeout=5).splitlines()
+            private, public = (line.split(": ", 1)[1] for line in keys[:2])
             target = port()
-            camouflage = stack.enter_context(process("openssl", "s_server", "-accept", f"127.0.0.1:{target}",
-                                                      "-key", key, "-cert", cert, "-tls1_3", "-alpn", "h2", "-www"))
+            while target in (socks, remote):
+                target = port()
+            camouflage = stack.enter_context(process(
+                "openssl", "s_server", "-accept", f"127.0.0.1:{target}",
+                "-key", key, "-cert", cert, "-tls1_3", "-alpn", "h2", "-www",
+            ))
             wait_port(target, camouflage)
-            stream = {"network": "raw", "security": "reality", "realitySettings": {
-                "target": f"127.0.0.1:{target}", "serverNames": ["localhost"], "privateKey": private,
-                "shortIds": ["ab"]}}
-            query = f"security=reality&sni=localhost&sid=ab&pbk={public}"
-            if mode == "vision":
-                user["flow"] = "xtls-rprx-vision"
-                query += "&flow=xtls-rprx-vision"
-        link = f"vless://{user['id']}@127.0.0.1:{remote}?{query}"
+            stream["realitySettings"] = {
+                "target": f"127.0.0.1:{target}", "serverNames": ["localhost"],
+                "privateKey": private, "shortIds": ["ab"],
+            }
+            query.update(sid="ab", pbk=public, fp="chrome", spx="/fixture")
+        if network in ("ws", "httpupgrade", "xhttp"):
+            query.update(host="localhost", path="/fixture")
+            stream[f"{network}Settings"] = {"host": "localhost", "path": "/fixture"}
+        if network == "xhttp":
+            query["mode"] = mode
+            stream["xhttpSettings"]["mode"] = mode
+        if network == "grpc":
+            query.update(serviceName="fixture/echo", authority="localhost")
+            stream["grpcSettings"] = {"serviceName": "fixture/echo"}
+
+        link = f"{protocol}://{quote(credential, safe='')}@127.0.0.1:{remote}?{urlencode(query, quote_via=quote)}"
         env = dict(os.environ, MOTH_CATALOG_DIR=str(root / "catalog"))
-        pid = subprocess.check_output([sys.argv[1], "profile", "import", "--stdin", "--name", "Fixture"],
-                                      input=link, text=True, env=env).strip()
-        config = json.loads(tomllib.loads((root / "catalog/catalog.toml").read_text())["profiles"][pid]["config"])
+        imported = subprocess.run(
+            [sys.argv[1], "profile", "import", "--stdin", "--name", "Fixture"],
+            input=link, text=True, env=env, capture_output=True, timeout=5,
+        )
+        assert imported.returncode == 0, "Moth rejected the fixture link"
+        assert imported.stderr == ""
+        profile = str(uuid.UUID(imported.stdout.strip()))
         client = root / "client.json"
-        client.write_text(json.dumps(config))
-        subprocess.run(["xray", "run", "-test", "-config", client], check=True, capture_output=True)
+        catalog = tomllib.loads((root / "catalog/catalog.toml").read_text())
+        generated = catalog["profiles"][profile]["config"]
+        client.write_text(generated)
+        validate_config(client)
+        config = json.loads(generated)
         config["inbounds"][0]["port"] = socks
         client.write_text(json.dumps(config))
+        validate_config(client)
+        if network == "raw" and security == "reality" and flow is None:
+            rejected_transports(config, link, env, root)
         server = root / "server.json"
-        server.write_text(json.dumps({"inbounds": [{"listen": "127.0.0.1", "port": remote, "protocol": "vless",
-            "settings": {"clients": [user], "decryption": "none"}, "streamSettings": stream}],
-            "outbounds": [{"protocol": "freedom", "settings": {"finalRules": [{"action": "allow", "ip": ["127.0.0.1"], "port": str(origin)}]}}]}))
+        server.write_text(json.dumps({
+            "inbounds": [{"listen": "127.0.0.1", "port": remote, "protocol": protocol,
+                          "settings": settings, "streamSettings": stream}],
+            "outbounds": [{"protocol": "freedom", "settings": {"finalRules": [
+                {"action": "allow", "ip": ["127.0.0.1"], "port": str(origin)},
+            ]}}],
+        }))
+        validate_config(server)
         peer = stack.enter_context(process("xray", "run", "-config", server))
         wait_port(remote, peer)
         engine = stack.enter_context(process("xray", "run", "-config", client))
@@ -105,13 +184,34 @@ def roundtrip(mode, root, origin, key, cert):
         with socket.create_connection(("127.0.0.1", socks), timeout=2) as probe:
             probe.sendall(bytes([5, 1, 0]))
             assert probe.makefile("rb").read(2) == bytes([5, 0])
-        reply = subprocess.check_output(["curl", "-fsS", "--max-time", "8", "--noproxy", "",
-            "--socks5-hostname", f"127.0.0.1:{socks}", f"http://127.0.0.1:{origin}/"], stderr=subprocess.PIPE)
-        assert reply == b"moth-peer"
-    for number in (remote, socks):
+        reply = subprocess.run(
+            ["curl", "-fsS", "--max-time", "8", "--noproxy", "",
+             "--socks5-hostname", f"127.0.0.1:{socks}", f"http://127.0.0.1:{origin}/"],
+            capture_output=True, timeout=10,
+        )
+        assert reply.returncode == 0 and reply.stdout == b"moth-peer", "forwarding failed"
+
+    released = [remote, socks]
+    if security == "reality":
+        released.append(target)
+    for number in released:
         with socket.socket() as sock:
             sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             sock.bind(("127.0.0.1", number))
+
+
+def cases():
+    for protocol in ("vless", "trojan"):
+        for network, securities in [
+            ("raw", ("tls", "reality")), ("ws", ("tls",)), ("httpupgrade", ("tls",)),
+            ("grpc", ("tls",)), ("xhttp", ("tls", "reality")),
+        ]:
+            modes = ("auto", "packet-up", "stream-up", "stream-one") if network == "xhttp" else (None,)
+            flows = (None, "xtls-rprx-vision") if network == "raw" and protocol == "vless" else (None,)
+            for security in securities:
+                for mode in modes:
+                    for flow in flows:
+                        yield protocol, network, security, mode, flow
 
 
 class Origin(http.server.BaseHTTPRequestHandler):
@@ -131,8 +231,12 @@ if __name__ == "__main__":
         root = Path(directory)
         key, cert = certificate(root)
         try:
-            for mode in ("tls", "reality", "vision", "xhttp"):
-                roundtrip(mode, root, origin.server_port, key, cert)
-                print(f"{mode}: Xray 26.11.9 validated, SOCKS ready, proxied request verified, listeners released")
+            for case in cases():
+                name = "/".join(part for part in case if part)
+                try:
+                    roundtrip(*case, root, origin.server_port, key, cert)
+                except Exception as error:
+                    raise RuntimeError(f"{name}: fixture failed") from error
+                print(f"{name}: Xray 26.11.9 validated, SOCKS ready, forwarded HTTP, listeners released", flush=True)
         finally:
             origin.shutdown()
