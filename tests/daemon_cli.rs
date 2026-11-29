@@ -26,7 +26,7 @@ fn usage_errors_omit_untrusted_arguments() {
 }
 
 #[test]
-fn observation_commands_validate_origins_and_do_not_bootstrap() {
+fn removed_observation_commands_do_not_bootstrap() {
     let dir = tempfile::tempdir().unwrap();
     for args in [
         vec!["observe", "--json"],
@@ -37,7 +37,7 @@ fn observation_commands_validate_origins_and_do_not_bootstrap() {
             .args(args)
             .output()
             .unwrap();
-        assert_eq!(out.status.code(), Some(1));
+        assert_eq!(out.status.code(), Some(2));
         assert!(!dir.path().join("run/control.sock").exists());
     }
 }
@@ -45,10 +45,9 @@ fn observation_commands_validate_origins_and_do_not_bootstrap() {
 #[test]
 fn tui_rejects_nonterminal_without_escape_sequences() {
     let out = std::process::Command::new(env!("CARGO_BIN_EXE_moth"))
-        .arg("tui")
         .output()
         .unwrap();
-    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(out.status.code(), Some(2));
     assert!(out.stdout.is_empty());
     assert!(String::from_utf8_lossy(&out.stderr).contains("terminal"));
 }
@@ -70,7 +69,7 @@ fn unsafe_ancestor_is_rejected_by_both_private_stores() {
         ),
         (
             "MOTH_CATALOG_DIR",
-            vec!["profile", "list"],
+            vec!["logs"],
             "Check the catalog directory ownership and permissions.",
         ),
     ] {
@@ -108,14 +107,27 @@ fn refused_private_socket_preserves_identity_and_reports_unknown_proxy_state() {
         "outbounds": [{"protocol":"trojan","settings":{"address":"example.invalid","port":443,"password":"fixture-secret"},
             "streamSettings":{"network":"raw","security":"tls","tlsSettings":{"serverName":"example.invalid"}}}]
     }"#).unwrap();
+    fs::set_permissions(&config, fs::Permissions::from_mode(0o600)).unwrap();
+    let catalog = root.path().join("catalog");
+    let store = moth_profiles::catalog::Store::open(catalog.clone()).unwrap();
+    store
+        .save(
+            &store.named().unwrap(),
+            &format!(
+                "[profiles.fixture]\nfile={}\n",
+                toml::Value::String(config.to_str().unwrap().into())
+            ),
+        )
+        .unwrap();
     for args in [
         vec!["status", "--json"],
         vec!["down"],
-        vec!["up", "--config", config.to_str().unwrap()],
+        vec!["up", "fixture"],
     ] {
         let start = Instant::now();
         let out = Command::new(env!("CARGO_BIN_EXE_moth"))
             .env("MOTH_RUNTIME_DIR", &runtime)
+            .env("MOTH_CATALOG_DIR", root.path().join("catalog"))
             .args(args)
             .output()
             .unwrap();
@@ -157,6 +169,7 @@ fn unsafe_entry_is_preserved_without_bootstrapping() {
     for args in [vec!["status", "--json"], vec!["down"]] {
         let out = Command::new(env!("CARGO_BIN_EXE_moth"))
             .env("MOTH_RUNTIME_DIR", &runtime)
+            .env("MOTH_CATALOG_DIR", root.path().join("catalog"))
             .args(args)
             .output()
             .unwrap();
@@ -228,4 +241,67 @@ fn lost_mutation_reply_does_not_replay_the_request() {
             .contains("Reply unavailable after submission. Check moth status before retrying.")
     );
     assert_eq!(listener.accept().unwrap_err().kind(), ErrorKind::WouldBlock);
+}
+
+#[test]
+fn named_commands_negotiate_before_disclosing_input_to_an_old_daemon() {
+    use std::{
+        io::{Read, Write},
+        os::unix::{
+            fs::{DirBuilderExt, PermissionsExt},
+            net::UnixListener,
+        },
+        process::Stdio,
+        time::Duration,
+    };
+    let root = tempfile::tempdir().unwrap();
+    let store = moth_profiles::catalog::Store::open(root.path().join("catalog")).unwrap();
+    store
+        .save(
+            &store.named().unwrap(),
+            "[profiles.office]\nurl='trojan://fixture-secret@edge.invalid:443'",
+        )
+        .unwrap();
+    let runtime = root.path().join("run");
+    fs::DirBuilder::new().mode(0o700).create(&runtime).unwrap();
+    let path = runtime.join("control.sock");
+    let listener = UnixListener::bind(&path).unwrap();
+    fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+    for operation in ["up", "ping"] {
+        let child = Command::new(env!("CARGO_BIN_EXE_moth"))
+            .env("MOTH_CATALOG_DIR", store.path())
+            .env("MOTH_RUNTIME_DIR", &runtime)
+            .args([operation, "office"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let (mut stream, _) = listener.accept().unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let mut prefix = [0u8; 4];
+        stream.read_exact(&mut prefix).unwrap();
+        let expected = br#"{"command":"hello","version":5}"#;
+        assert_eq!(u32::from_be_bytes(prefix) as usize, expected.len());
+        let mut hello = vec![0; expected.len()];
+        stream.read_exact(&mut hello).unwrap();
+        assert_eq!(hello, expected);
+        let rejection = br#"{"version":1,"result":{"Err":"invalid_frame"}}"#;
+        stream
+            .write_all(&(rejection.len() as u32).to_be_bytes())
+            .unwrap();
+        stream.write_all(rejection).unwrap();
+        let mut remaining = Vec::new();
+        stream.read_to_end(&mut remaining).unwrap();
+        assert!(remaining.is_empty());
+        let out = child.wait_with_output().unwrap();
+        assert_eq!(out.status.code(), Some(1));
+        let message = String::from_utf8(out.stderr).unwrap();
+        assert!(
+            out.stdout.is_empty()
+                && message.contains("old daemon")
+                && !message.contains("fixture-secret")
+        );
+    }
 }

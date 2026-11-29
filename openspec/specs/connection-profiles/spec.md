@@ -7,22 +7,31 @@ Let a terminal user retain reproducible local connection inputs and move a runni
 ## Requirements
 
 ### Requirement: Durable private profile catalog
-Moth SHALL assign opaque persistent IDs to imported profiles, retain validated connection inputs across restarts, and list only safe metadata. Catalog edits SHALL publish atomically and preserve the immutable input of a running generation.
+
+Moth SHALL publish valid named profiles as one private editor transaction. Each profile supplies one compatible URL or one reference to supported local Xray JSON. The accepted revision pins validated bytes and execution context. A failed or conflicting save SHALL preserve the last accepted snapshot.
 
 #### Scenario: Source file goes away
-- **WHEN** a user imports supported self-contained JSON and later removes the source file
-- **THEN** a fresh CLI can list the profile and start it by ID using the saved bytes and recorded execution context.
+- **WHEN** accepted JSON later disappears
+- **THEN** the saved revision remains usable and the next edit reports any unresolved reference before publication.
 
 #### Scenario: Remove active entry
-- **WHEN** the active profile is removed from the catalog
-- **THEN** the session continues until an explicit lifecycle command and a later lookup of the removed ID fails.
+- **WHEN** the user changes, renames or deletes the active entry
+- **THEN** the captured name, input, endpoint and ownership of the running session persist until explicit activation or down.
+
+#### Scenario: First edit
+- **WHEN** the user opens edit with no prior configuration
+- **THEN** open a minimal commented TOML template in VISUAL or EDITOR, and allow adding, renaming, changing and deleting named tables without exposing internal metadata.
+
+#### Scenario: Reject the complete edit
+- **WHEN** a duplicate name, unsupported link, invalid reference, insecure file, editor failure or concurrent publication prevents a save
+- **THEN** identify the cause and corrective action without secret values, publish no part of the edit and keep status, down and logs usable even with malformed local configuration.
 
 ### Requirement: Checked VLESS import
 Moth SHALL parse the supported VLESS URI fields, generate a self-contained Xray configuration with one loopback SOCKS inbound and reject unsupported transport combinations or ambiguous parameters before persisting a profile.
 
 #### Scenario: Supported link
-- **WHEN** a user supplies a supported link via standard input
-- **THEN** import returns a profile ID and subsequent activation passes the generated configuration through checked Xray startup.
+- **WHEN** a user saves a supported link through the editor
+- **THEN** the profile becomes selectable by name and subsequent activation passes the generated configuration through checked Xray startup.
 
 #### Scenario: Ambiguous input
 - **WHEN** a link contains duplicate security parameters or unsupported transport settings
@@ -55,7 +64,7 @@ Moth SHALL accept VLESS and Trojan URIs in the supported matrix, preserve the me
 #### Scenario: Credential forms
 
 - **WHEN** a Trojan URI contains a percent-encoded password or a VLESS URI contains a UUID
-- **THEN** the engine receives the correct credential and the command returns only a profile ID.
+- **THEN** the engine receives the correct credential and saving reports success without echoing the link.
 
 #### Scenario: Invalid combination
 
@@ -83,29 +92,37 @@ TLS rows include sni, fp, alpn and pcs. REALITY rows include sni, fp, pbk, sid a
 
 #### Scenario: Previously supported profile
 
-- **WHEN** an existing raw REALITY or packet-up TLS VLESS link is imported again during subscription refresh
-- **THEN** the resulting connection retains its prior identity and remains usable.
+- **WHEN** an existing raw REALITY or packet-up TLS VLESS link is saved in the editor
+- **THEN** the resulting connection preserves its connection semantics and remains usable.
 
-### Requirement: Interactive profile selection and removal
+### Requirement: Confirm a named profile
 
-The CLI SHALL provide a terminal list for start, switch and removal. CLI and dashboard SHALL support confirmed interactive deletion of manual catalog entries while preserving active session ownership.
+CLI and TUI SHALL allow keyboard navigation, search and explicit confirmation by unique saved name. Highlight and active identity SHALL have distinct indicators. Removal SHALL occur only through the editor.
 
-#### Scenario: Pick a duplicate label
+#### Scenario: Select or cancel
+- **WHEN** a user filters, highlights, then cancels
+- **THEN** no activation or verification is submitted.
 
-- **WHEN** the operator selects one of two equally named entries for switch
-- **THEN** show the source and ID to disambiguate and submit only the chosen ID through the existing switch path.
+#### Scenario: Switch from the selector
+- **WHEN** office is ready, the user opens unnamed up, navigates to home and presses Enter
+- **THEN** the daemon keeps office serving until home passes preflight, confirms release before replacement and returns the verified home endpoint. Cancelling before Enter keeps office serving.
 
-#### Scenario: Remove or cancel
+#### Scenario: Confirm a changed selection
+- **WHEN** another client changes or removes the highlighted revision before confirmation
+- **THEN** refresh the list and require a fresh selection.
 
-- **WHEN** a user requests interactive deletion from the CLI or dashboard
-- **THEN** cancel keeps the entry and confirmation removes exactly the chosen manual ID, leaving a running generation intact.
+### Requirement: Named activation
 
-#### Scenario: Managed or stale selection
+The daemon SHALL resolve an admitted pinned activation against current state, joining equivalent starts, reusing the identical ready profile revision and serializing a switch for a different ready target.
 
-- **WHEN** the row belongs to a subscription or another client removed it
-- **THEN** identify its owner or report it missing, refresh the view and leave other rows intact.
+#### Scenario: Explicit reconnect
+- **WHEN** the saved active profile changed and the user explicitly submits up by name or confirms Enter
+- **THEN** preflight its new revision and switch using the usual cleanup contract. A repeat against the ready unchanged revision starts no child.
 
-#### Scenario: Noninteractive caller
+### Requirement: Review legacy data
 
-- **WHEN** a script requests --pick without a terminal or supplies an explicit removal ID
-- **THEN** the picker fails promptly with usage guidance and direct-ID removal retains its existing behavior.
+Migration SHALL preserve original catalog and preference files and publish only on explicit editor save.
+
+#### Scenario: Legacy catalog contains duplicate names and managed entries
+- **WHEN** edit prepares the first named configuration
+- **THEN** it offers distinct names for stored manual and managed inputs, identifies managed entries as static copies, excludes source URLs, and leaves legacy data recoverable after success, failure or interruption.

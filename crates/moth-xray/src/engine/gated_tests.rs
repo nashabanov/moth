@@ -223,6 +223,7 @@ async fn ownership_requires_both_listener_and_accepted_socket_records() {
         let results = results.take().unwrap();
         async move {
             let mut session = Session {
+                stderr: None,
                 effects,
                 directory: "/".into(),
                 file: None,

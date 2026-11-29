@@ -1,0 +1,388 @@
+use super::*;
+use std::path::Path;
+
+pub const TEMPLATE: &str = "# Add one table per connection. Save and close to apply.\n# [profiles.office]\n# url = \"trojan://password@proxy.example.invalid:443\"\n";
+const SNAPSHOT: &str = "profiles-v1.toml";
+const FILE_ERROR: Error =
+    Error::stage("Check the file field. Use a private, supported regular JSON file.");
+
+#[derive(Serialize, Deserialize, Default)]
+#[serde(default, deny_unknown_fields)]
+struct Document {
+    profiles: BTreeMap<String, Entry>,
+}
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Entry {
+    url: Option<toml::Spanned<String>>,
+    file: Option<toml::Spanned<PathBuf>>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NamedProfiles {
+    version: u32,
+    publication: Option<Uuid>,
+    document: String,
+    profiles: BTreeMap<Uuid, Profile>,
+    #[serde(default)]
+    migrated_contexts: BTreeMap<String, Vec<u8>>,
+}
+impl Default for NamedProfiles {
+    fn default() -> Self {
+        Self {
+            version: 1,
+            publication: None,
+            document: TEMPLATE.into(),
+            profiles: BTreeMap::new(),
+            migrated_contexts: BTreeMap::new(),
+        }
+    }
+}
+impl NamedProfiles {
+    pub fn document(&self) -> &str {
+        &self.document
+    }
+    pub fn rows(&self) -> Vec<(String, ProfileRef)> {
+        let mut rows: Vec<_> = self
+            .profiles
+            .iter()
+            .map(|(id, p)| {
+                (
+                    p.name.clone(),
+                    ProfileRef {
+                        id: *id,
+                        revision: p.revision,
+                    },
+                )
+            })
+            .collect();
+        rows.sort_by(|a, b| a.0.cmp(&b.0));
+        rows
+    }
+    pub fn resolve(&self, name: &str) -> Result<Input> {
+        self.profiles
+            .iter()
+            .find(|(_, p)| p.name == name)
+            .map(|(id, p)| {
+                let mut input = p.input(*id);
+                input.name = Some(p.name.clone());
+                input
+            })
+            .ok_or(Error::stage(
+                "Unknown saved profile. Check the name in moth edit.",
+            ))
+    }
+}
+
+fn validate_name(name: &str) -> Result<()> {
+    if !moth_core::lifecycle::valid_profile_name(name) {
+        return Err(Error::stage(
+            "Use letters, numbers, spaces or punctuation for profile names. Omit links and surrounding spaces.",
+        ));
+    }
+    Ok(())
+}
+
+fn read_private(path: &Path, limit: usize) -> io::Result<String> {
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)?;
+    verify(&file).map_err(io::Error::other)?;
+    let mut text = String::new();
+    file.take(limit as u64 + 1).read_to_string(&mut text)?;
+    if text.len() > limit {
+        return Err(io::Error::other("Size limit exceeded."));
+    }
+    Ok(text)
+}
+
+impl Store {
+    pub fn named(&self) -> Result<NamedProfiles> {
+        let text = match read_private(&self.0.join(SNAPSHOT), LIMIT) {
+            Ok(text) => text,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(NamedProfiles::default()),
+            Err(_) => return Err(STORAGE),
+        };
+        let saved: NamedProfiles = toml::from_str(&text).map_err(|_| STORAGE)?;
+        if saved.version != 1
+            || saved.publication.is_none()
+            || saved.profiles.values().any(|p| {
+                validate_name(&p.name).is_err()
+                    || p.revision == 0
+                    || p.config.len() > moth_core::INPUT_LIMIT
+                    || !p.directory.starts_with(b"/")
+                    || p.directory.contains(&0)
+            })
+        {
+            return Err(STORAGE);
+        }
+        Ok(saved)
+    }
+    pub fn save(&self, base: &NamedProfiles, text: &str) -> Result<NamedProfiles> {
+        self.save_checked(base, text, None, None)
+    }
+    fn save_checked(
+        &self,
+        base: &NamedProfiles,
+        text: &str,
+        legacy: Option<&str>,
+        migration_stage: Option<&Path>,
+    ) -> Result<NamedProfiles> {
+        if text.len() > LIMIT {
+            return Err(Error::stage("The profiles document exceeds 16 MiB."));
+        }
+        let document: Document = toml::from_str(text).map_err(|e| {
+            let start = e.span().map_or(0, |span| span.start.min(text.len()));
+            Error::InvalidLine(
+                1 + text.as_bytes()[..start]
+                    .iter()
+                    .filter(|&&c| c == b'\n')
+                    .count(),
+            )
+        })?;
+        let mut next = NamedProfiles {
+            document: text.into(),
+            publication: Some(Uuid::new_v4()),
+            ..Default::default()
+        };
+        let mut total = text.len();
+        let previous: BTreeMap<_, _> = base
+            .profiles
+            .iter()
+            .map(|(id, p)| (p.name.as_str(), (id, p)))
+            .collect();
+        for (name, entry) in document.profiles {
+            validate_name(&name)?;
+            let line = |start: usize| {
+                1 + text.as_bytes()[..start]
+                    .iter()
+                    .filter(|&&c| c == b'\n')
+                    .count()
+            };
+            let input = match (entry.url, entry.file) {
+                (Some(url), None) => {
+                    crate::share_link::parse_link(url.get_ref()).map_err(|reason| {
+                        Error::ShareLink {
+                            line: Some(line(url.span().start)),
+                            reason,
+                        }
+                    })?
+                }
+                (None, Some(file)) => {
+                    let start = file.span().start;
+                    let error = || Error::InvalidField {
+                        field: "file",
+                        line: line(start),
+                        help: "Use a private, supported regular JSON file.",
+                    };
+                    let file = file.into_inner();
+                    let path = private_path(self.0.join(&file)).map_err(|_| error())?;
+                    let bytes = read_private(&path, moth_core::INPUT_LIMIT).map_err(|_| error())?;
+                    let mut input =
+                        Input::new(bytes.into_bytes(), path.parent().ok_or(FILE_ERROR)?.into());
+                    config::endpoint(&input.bytes).map_err(|_| error())?;
+                    if let Some((reference, context)) = path
+                        .strip_prefix(&self.0)
+                        .ok()
+                        .and_then(Path::to_str)
+                        .and_then(|key| base.migrated_contexts.get_key_value(key))
+                    {
+                        input.directory = std::ffi::OsString::from_vec(context.clone()).into();
+                        if !input.directory.is_dir() {
+                            return Err(Error::stage(
+                                "The original working directory is unavailable. Restore it or replace the migrated file reference.",
+                            ));
+                        }
+                        next.migrated_contexts
+                            .insert(reference.clone(), context.clone());
+                    }
+                    input.source = Some(InputSource::Json);
+                    input
+                }
+                _ => {
+                    return Err(Error::stage(
+                        "Supply exactly one url or file field in each profile.",
+                    ));
+                }
+            };
+            total = total.saturating_add(input.bytes.len());
+            if total > LIMIT {
+                return Err(Error::stage("Profiles exceed the 16 MiB limit."));
+            }
+            let mut profile = Profile::manual(name.clone(), input)?;
+            let id = if let Some((id, old)) = previous.get(name.as_str()) {
+                let changed = old.config != profile.config || old.directory != profile.directory;
+                profile.revision = old
+                    .revision
+                    .checked_add(u64::from(changed))
+                    .ok_or(STORAGE)?;
+                **id
+            } else {
+                Uuid::new_v4()
+            };
+            next.profiles.insert(id, profile);
+        }
+        let data = toml::to_string(&next).map_err(|_| STORAGE)?;
+        let _lock = self.lock()?;
+        if self.named()?.publication != base.publication {
+            return Err(Error::ConcurrentEdit);
+        }
+        if let Some(original) = legacy
+            && self.legacy_text()? != original
+        {
+            return Err(Error::ConcurrentEdit);
+        }
+        self.publish(SNAPSHOT, &data)?;
+        if let Some(stage) = migration_stage {
+            // Only files created for this migration are eligible. Keep the lock
+            // until omissions are pruned so the next editor sees a stable set.
+            for key in base.migrated_contexts.keys() {
+                let path = self.0.join(key);
+                if path.parent() == Some(stage) && !next.migrated_contexts.contains_key(key) {
+                    let _ = fs::remove_file(path);
+                }
+            }
+        }
+        Ok(next)
+    }
+}
+
+pub struct EditDraft {
+    directory: tempfile::TempDir,
+    base: NamedProfiles,
+    legacy: Option<String>,
+    sidecars: Option<tempfile::TempDir>,
+}
+impl EditDraft {
+    pub fn path(&self) -> PathBuf {
+        self.directory.path().join("profiles.toml")
+    }
+    pub fn apply(&mut self, store: &Store) -> Result<usize> {
+        let text = read_private(&self.path(), LIMIT).map_err(|_| {
+            Error::stage("Cannot read draft. Save a private UTF-8 file of at most 16 MiB.")
+        })?;
+        let saved = store.save_checked(
+            &self.base,
+            &text,
+            self.legacy.as_deref(),
+            self.sidecars.as_ref().map(|d| d.path()),
+        )?;
+        if let Some(sidecars) = self.sidecars.take()
+            && !saved.migrated_contexts.is_empty()
+        {
+            // The published document now owns the referenced private JSON files.
+            let _ = sidecars.keep();
+        }
+        Ok(saved.profiles.len())
+    }
+}
+impl Store {
+    pub fn edit_draft(&self) -> Result<EditDraft> {
+        let lock = self.lock()?;
+        let base = self.named()?;
+        let directory = tempfile::Builder::new()
+            .prefix(".edit-")
+            .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700))
+            .tempdir_in(&self.0)
+            .map_err(|_| STORAGE)?;
+        let mut draft = EditDraft {
+            directory,
+            base,
+            sidecars: None,
+            legacy: None,
+        };
+        if draft.base.publication.is_none() {
+            draft.legacy = Some(self.legacy_text()?);
+            let catalog = self.read()?;
+            if !catalog.profiles.is_empty() || !catalog.sources.is_empty() {
+                self.prepare_legacy(&mut draft, catalog)?;
+            }
+        }
+        drop(lock);
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(draft.path())
+            .map_err(|_| STORAGE)?;
+        file.write_all(draft.base.document.as_bytes())
+            .map_err(|_| STORAGE)?;
+        Ok(draft)
+    }
+}
+
+impl Store {
+    fn legacy_text(&self) -> Result<String> {
+        match read_private(&self.0.join("catalog.toml"), LIMIT) {
+            Ok(text) => Ok(text),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(String::new()),
+            Err(_) => Err(STORAGE),
+        }
+    }
+    fn prepare_legacy(&self, draft: &mut EditDraft, catalog: Catalog) -> Result<()> {
+        let mut document = Document::default();
+        let files = tempfile::Builder::new()
+            .prefix("imported-")
+            .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700))
+            .tempdir_in(&self.0)
+            .map_err(|_| STORAGE)?;
+        let mut managed = 0;
+        for (index, (id, mut old)) in catalog.profiles.into_iter().enumerate() {
+            let label = if validate_name(&old.name).is_ok() {
+                old.name.as_str()
+            } else {
+                "Profile"
+            };
+            let mut name = label.to_owned();
+            let mut suffix = 2;
+            while document.profiles.contains_key(&name) {
+                let ending = format!(" ({suffix})");
+                let mut prefix = label.to_owned();
+                while prefix.len() + ending.len() > 80 {
+                    prefix.pop();
+                }
+                name = format!("{prefix}{ending}");
+                suffix += 1;
+            }
+            let path = files.path().join(format!("profile-{}.json", index + 1));
+            let reference = path
+                .strip_prefix(&self.0)
+                .map_err(|_| STORAGE)?
+                .to_str()
+                .ok_or(STORAGE)?
+                .to_owned();
+            let mut file = OpenOptions::new()
+                .create_new(true)
+                .write(true)
+                .mode(0o600)
+                .open(path)
+                .map_err(|_| STORAGE)?;
+            file.write_all(old.config.as_bytes())
+                .and_then(|_| file.sync_all())
+                .map_err(|_| STORAGE)?;
+            draft
+                .base
+                .migrated_contexts
+                .insert(reference.clone(), old.directory.clone());
+            managed += usize::from(old.source.is_some());
+            old.name = name.clone();
+            draft.base.profiles.insert(id, old);
+            document.profiles.insert(
+                name,
+                Entry {
+                    url: None,
+                    file: Some(toml::Spanned::new(0..0, reference.into())),
+                },
+            );
+        }
+        draft.base.document = format!(
+            "# Review imported profiles before saving. {managed} subscription members become static files. {} provider definitions stay in the original catalog.\n{}",
+            catalog.sources.len(),
+            toml::to_string(&document).map_err(|_| STORAGE)?
+        );
+        draft.sidecars = Some(files);
+        Ok(())
+    }
+}

@@ -25,6 +25,21 @@ pub async fn serve_request(
         }
         Err(_) => return,
     };
+    let request = if matches!(request, Request::Hello) {
+        let ack = Status::from(moth_core::lifecycle::Snapshot::default());
+        if !matches!(
+            timeout(FRAME_TIME, ipc::write_reply(&mut stream, Ok(ack))).await,
+            Ok(Ok(()))
+        ) {
+            return;
+        }
+        match timeout(FRAME_TIME, ipc::read_request(&mut stream)).await {
+            Ok(Ok(next @ (Request::Activate(_) | Request::Verify(_)))) => next,
+            _ => return,
+        }
+    } else {
+        request
+    };
     let deadline = request.reply_time();
     let response = dispatch(request);
     let mut extra = [0u8; 1];

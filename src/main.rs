@@ -1,283 +1,238 @@
+mod editor;
 mod launcher;
-mod ping;
-mod presentation;
-mod profile_cli;
-mod settings;
 use clap::{Parser, Subcommand};
+use moth_core::{
+    lifecycle::{Input, ProfileRef},
+    observations::{CheckOutcome, VERIFY_URL},
+};
+use moth_daemon::history::{History, Kind, Stage};
+use moth_profiles::catalog::Store;
 use moth_transport::{
     client,
     ipc::{Error, Request, Status},
 };
-use moth_xray::config;
-use presentation::Output;
+use moth_tui::terminal::{self, Exit, Mode, Services};
 use std::{
     io::{self, Write},
-    path::PathBuf,
     process::ExitCode,
-    time::{Duration, SystemTime},
 };
+use tokio::signal::unix::{SignalKind, signal};
 
 #[derive(Parser)]
-#[command(name = "moth", about = "Control the local Moth session")]
+#[command(
+    name = "moth",
+    version,
+    disable_help_subcommand = true,
+    about = "Manage named proxy profiles. Run moth to open the terminal interface."
+)]
 struct Cli {
-    /// Read terminal client preferences from this TOML file.
-    #[arg(long, global = true, value_name = "PATH")]
-    settings: Option<PathBuf>,
     #[command(subcommand)]
-    command: Command,
+    command: Option<Command>,
 }
-
 #[derive(Subcommand)]
 enum Command {
-    #[command(subcommand)]
-    Profile(profile_cli::Profiles),
-    #[command(subcommand)]
-    Subscription(profile_cli::Subscriptions),
-    /// Open the interactive terminal dashboard.
-    Tui,
-    /// Start a session and wait for verified local readiness.
-    Up {
-        #[arg(long, conflicts_with = "profile")]
-        config: Option<PathBuf>,
-        #[arg(long)]
-        profile: Option<uuid::Uuid>,
-        /// Select a saved profile in the terminal.
-        #[arg(long, conflicts_with_all = ["config", "profile"])]
-        pick: bool,
-    },
-    Switch {
-        #[arg(long, required_unless_present = "pick")]
-        profile: Option<uuid::Uuid>,
-        /// Select a saved profile in the terminal.
-        #[arg(long, conflicts_with = "profile")]
-        pick: bool,
-    },
-    /// Inspect local protocol, destination check and socket byte samples.
-    Observe {
-        #[arg(long)]
-        json: bool,
-    },
-    /// Measure one HTTPS HEAD request through the active proxy.
-    Check {
-        #[arg(long)]
-        origin: String,
-        #[arg(long)]
-        json: bool,
-    },
-    /// Measure latency for a saved profile.
-    Ping {
-        #[arg(long)]
-        profile: uuid::Uuid,
-        #[arg(long, value_enum, default_value_t = PingMethod::Tcp)]
-        method: PingMethod,
-        #[arg(long)]
-        origin: Option<String>,
-    },
-    #[command(name = "__resolve", hide = true)]
-    Resolve { host: String, port: u16 },
-    /// Show the session observed by the running daemon.
+    /// Manage saved profiles in your external editor.
+    Edit,
+    /// Connect or switch to a profile. Omit its name to select interactively.
+    Up { profile: Option<String> },
+    /// Disconnect and wait for cleanup.
+    Down,
+    /// Verify HTTPS through a profile to https://connectivitycheck.gstatic.com/generate_204.
+    Ping { profile: Option<String> },
+    /// Read the latest attempt or retained history for a name.
+    Logs { profile: Option<String> },
+    /// Inspect the local session without starting the daemon.
     Status {
         #[arg(long)]
         json: bool,
     },
-    /// Stop the session and wait for resource cleanup.
-    Down,
     #[command(name = "__daemon", hide = true)]
     Daemon,
 }
-#[derive(Clone, Copy, clap::ValueEnum)]
-enum PingMethod {
-    Tcp,
-    Icmp,
-    Proxy,
+fn history() -> Result<History, String> {
+    Store::discover()
+        .map(|s| History::new(s.path().into()))
+        .map_err(|e| e.to_string())
 }
-
-async fn ping(
-    profile: uuid::Uuid,
-    method: PingMethod,
-    origin: Option<String>,
-) -> Result<(), Box<dyn std::error::Error>> {
-    use moth_tui::ping::Method;
-    use tokio::signal::unix::{SignalKind, signal};
-
-    let method = match (method, origin) {
-        (PingMethod::Tcp, None) => Method::Tcp,
-        (PingMethod::Icmp, None) => Method::Icmp,
-        (PingMethod::Proxy, Some(origin)) => Method::Proxy(origin),
-        (PingMethod::Proxy, None) => {
-            return Err(format!("Via proxy: {}", Error::InvalidOrigin).into());
-        }
-        (PingMethod::Tcp, Some(_)) => {
-            return Err("TCP: --origin is only used for via-proxy ping.".into());
-        }
-        (PingMethod::Icmp, Some(_)) => {
-            return Err("ICMP: --origin is only used for via-proxy ping.".into());
-        }
-    };
-    let label = method.label();
-    let input = moth_profiles::catalog::Store::discover()
-        .and_then(|s| s.lookup(profile))
-        .map_err(|error| format!("{label}: {error}"))?;
-    let mut interrupt = signal(SignalKind::interrupt())?;
-    let mut terminate = signal(SignalKind::terminate())?;
-    let (stop, cancel) = tokio::sync::oneshot::channel();
-    let measurement = ping::measure(input, method, cancel);
-    tokio::pin!(measurement);
-    let result = tokio::select! {
-        result = &mut measurement => result,
-        _ = async { tokio::select! { _ = interrupt.recv() => {}, _ = terminate.recv() => {} } } => {
-            let _ = stop.send(());
-            measurement.await
-        }
-    };
-    println!(
-        "{label} {}",
-        result.map_err(|error| format!("{label}: {error}"))?
-    );
-    Ok(())
+fn logs(name: Option<&str>) -> Result<String, String> {
+    history()?.render(name).map_err(str::to_owned)
 }
-
-fn display(s: Status, json: bool) -> Result<(), Error> {
-    let now = SystemTime::now()
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .ok()
-        .and_then(|at| u64::try_from(at.as_millis()).ok());
-    let output = Output {
-        now,
-        ..Output::stdout()
-    };
-    let name = if json { None } else { profile_name(&s) };
-    write_status(io::stdout().lock(), s, json, output, name.as_deref())
+fn checks() -> Result<Vec<(ProfileRef, CheckOutcome, u64)>, String> {
+    history()?.checks().map_err(str::to_owned)
 }
-
-fn profile_name(status: &Status) -> Option<String> {
-    let profile = status.profile?;
-    let mut catalog = moth_profiles::catalog::Store::discover_existing()
-        .ok()?
-        .read()
-        .ok()?;
-    let saved = catalog.profiles.remove(&profile.id)?;
-    (saved.revision == profile.revision).then_some(saved.name)
-}
-
-fn write_status(
-    mut out: impl Write,
-    status: Status,
-    json: bool,
-    output: Output,
-    name: Option<&str>,
-) -> Result<(), Error> {
-    if json {
-        serde_json::to_writer(&mut out, &status).map_err(|_| Error::Unavailable)?;
-        writeln!(out)
-    } else {
-        output.status(&mut out, &status, name)
+fn services() -> Services {
+    Services {
+        launch: launcher::bootstrap,
+        edit: || editor::edit().map_err(|e| e.to_string()),
+        logs,
+        checks,
     }
-    .map_err(|_| Error::Unavailable)
 }
-
-async fn run(
-    command: Command,
-    settings: settings::Settings,
-) -> Result<(), Box<dyn std::error::Error>> {
-    let json = matches!(
-        command,
-        Command::Status { json: true }
-            | Command::Observe { json: true }
-            | Command::Check { json: true, .. }
-    );
-    let request = match command {
-        Command::Subscription(cmd) => {
-            tokio::task::spawn_blocking(move || cmd.run())
-                .await
-                .map_err(|_| Error::Unavailable)??;
-            return Ok(());
-        }
-        Command::Profile(cmd) => {
-            cmd.run()?;
-            return Ok(());
-        }
-        Command::Tui => {
-            return Ok(moth_tui::run(
-                launcher::bootstrap,
-                |input, method, cancel| Box::pin(ping::measure(input, method, cancel)),
-                settings.dashboard,
-            )
-            .await?);
-        }
-        Command::Ping {
-            profile,
-            method,
-            origin,
-        } => return ping(profile, method, origin).await,
-        Command::Resolve { host, port } => {
-            return ping::resolve_helper(host, port)
-                .map_err(|_| "Could not resolve the saved server.".into());
-        }
-        Command::Daemon => return Ok(moth_daemon::serve().await?),
-        Command::Observe { .. } => Request::Observe,
-        Command::Check { origin, .. } => {
-            Request::Check(moth_core::observations::origin(&origin).map_err(Error::from)?)
-        }
-        Command::Down => Request::Down,
-        Command::Status { .. } => Request::Status,
-        Command::Up {
-            profile: Some(id), ..
-        } => Request::Up(moth_profiles::catalog::Store::discover()?.lookup(id)?),
-        Command::Switch {
-            profile: Some(id), ..
-        } => Request::Switch(moth_profiles::catalog::Store::discover()?.lookup(id)?),
-        Command::Up { pick: true, .. } => {
-            let Some(input) = profile_cli::pick_input()? else {
-                return Ok(());
-            };
-            Request::Up(input)
-        }
-        Command::Switch { pick: true, .. } => {
-            let Some(input) = profile_cli::pick_input()? else {
-                return Ok(());
-            };
-            Request::Switch(input)
-        }
-        Command::Switch { .. } => {
-            return Err(Error::InvalidFrame.into());
-        }
-        Command::Up { config: None, .. } => {
-            let link = settings.link.as_deref().ok_or(Error::InvalidFrame)?;
-            let input = moth_profiles::share_link::parse(link)
-                .map_err(|_| "Invalid share link in settings connection.link.")?;
-            Request::Up(input)
-        }
-        Command::Up {
-            config: Some(path), ..
-        } => {
-            let read = tokio::task::spawn_blocking(move || {
-                let input = config::read_input(&path)?;
-                config::endpoint(&input.bytes)?;
-                Ok(input)
-            });
-            let input = tokio::time::timeout(Duration::from_secs(5), read)
-                .await
-                .map_err(|_| Error::Timeout)?
-                .map_err(|_| Error::Unavailable)?
-                .map_err(Error::Lifecycle)?;
-            Request::Up(input)
+async fn execute(request: Request) -> Result<Status, String> {
+    client::execute(request, launcher::bootstrap)
+        .await
+        .map_err(|e| match e {
+            Error::InvalidFrame => {
+                "Incompatible daemon. Run moth down, stop the old daemon and retry.".into()
+            }
+            _ => e.to_string(),
+        })
+}
+async fn choose(profile: Option<String>, mode: Mode) -> Result<Option<Input>, String> {
+    if let Some(name) = profile {
+        let store = Store::discover().map_err(|e| e.to_string())?;
+        return match store.named().and_then(|s| s.resolve(&name)) {
+            Ok(input) => Ok(Some(input)),
+            Err(error) => {
+                let kind = if matches!(mode, Mode::Verify) {
+                    Kind::Verify
+                } else {
+                    Kind::Connect
+                };
+                // A failed lookup provides no authenticated display name.
+                let _ = History::new(store.path().into()).begin(
+                    "Unresolved profile",
+                    None,
+                    kind,
+                    Stage::Invalid,
+                );
+                Err(error.to_string())
+            }
+        };
+    }
+    match terminal::run(mode, services()).await? {
+        Exit::Chosen(input) => Ok(Some(input)),
+        _ => Ok(None),
+    }
+}
+async fn lifecycle(request: Request) -> Result<u8, String> {
+    let mut interrupt = signal(SignalKind::interrupt()).map_err(|_| "Cannot monitor interrupt.")?;
+    let mut terminate =
+        signal(SignalKind::terminate()).map_err(|_| "Cannot monitor termination.")?;
+    let command = execute(request);
+    tokio::pin!(command);
+    let progress = async {
+        let mut previous = String::new();
+        loop {
+            tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+            if let Ok(state) = execute(Request::Status).await {
+                let stage = if let Some(name) = state.switching_to.as_ref() {
+                    format!("Checking switch to {name}…")
+                } else if state.phase == moth_core::lifecycle::Phase::Connecting
+                    && state.process == moth_core::lifecycle::Process::Running
+                {
+                    "Waiting for the local proxy…".into()
+                } else {
+                    terminal::summary(&state)
+                };
+                if stage != previous {
+                    eprintln!("{stage}");
+                    previous = stage;
+                }
+            }
         }
     };
-    let checking = matches!(request, Request::Check(_));
-    let status = client::execute(request, launcher::bootstrap).await?;
-    let failed = checking
-        && !status
-            .observations
-            .and_then(|v| v.check)
-            .is_some_and(|v| v.outcome == moth_core::observations::CheckOutcome::Reachable);
-    display(status, json)?;
-    if failed {
-        return Err(
-            "Destination check failed. Run a fresh moth check after the path recovers.".into(),
-        );
+    let code = tokio::select! {
+        result = &mut command => {
+            let status=result?;
+            println!("{}",terminal::summary(&status));
+            return Ok(0);
+        }
+        _ = progress => unreachable!(),
+        _ = interrupt.recv() => 130,
+        _ = terminate.recv() => 143,
+    };
+    eprintln!("Stopped waiting. Inspect moth status before retrying.");
+    Ok(code)
+}
+async fn verify(input: Input) -> Result<u8, String> {
+    let mut interrupt = signal(SignalKind::interrupt()).map_err(|_| "Cannot monitor interrupt.")?;
+    let mut terminate =
+        signal(SignalKind::terminate()).map_err(|_| "Cannot monitor termination.")?;
+    eprintln!(
+        "Checking {} through {VERIFY_URL}…",
+        input.name.as_deref().unwrap_or("profile")
+    );
+    let accepted = execute(Request::Verify(input))
+        .await?
+        .verification
+        .ok_or("Verification admission unavailable.")?;
+    let attempt = accepted.attempt;
+    let code = tokio::select! {
+        status=execute(Request::VerificationResult{attempt,cancel:false})=>{
+            let info=status?.verification.ok_or("Verification result unavailable.")?;
+            let summary=terminal::verification_summary(&info);
+            if info.failure.is_some() || info.outcome!=Some(CheckOutcome::Reachable){return Err(summary);}
+            println!("{summary}");return Ok(0);
+        },
+        _=interrupt.recv()=>130,
+        _=terminate.recv()=>143,
+    };
+    let result = execute(Request::VerificationResult {
+        attempt,
+        cancel: true,
+    })
+    .await?;
+    if result.verification.and_then(|v| v.failure) == Some(moth_core::lifecycle::Fault::Cleanup) {
+        return Err("Cleanup incomplete. Retry moth down.".into());
     }
-    Ok(())
+    eprintln!("Verification interrupted. Inspect moth logs for the attempt outcome.");
+    Ok(code)
+}
+async fn run(command: Option<Command>) -> Result<u8, String> {
+    match command {
+        None => {
+            terminal::run(Mode::Dashboard, services()).await?;
+        }
+        Some(Command::Daemon) => {
+            let log = Store::discover_existing()
+                .ok()
+                .map(|s| History::new(s.path().into()));
+            moth_daemon::serve(log).await.map_err(|e| e.to_string())?;
+        }
+        Some(Command::Edit) => editor::edit().map_err(|e| e.to_string())?,
+        Some(Command::Logs { profile }) => print!("{}", logs(profile.as_deref())?),
+        Some(Command::Status { json }) => {
+            let status = execute(Request::Status).await?;
+            if json {
+                let mut out = io::stdout().lock();
+                serde_json::to_writer(&mut out, &status).map_err(|_| "Cannot write status.")?;
+                writeln!(out).map_err(|_| "Cannot write status.")?;
+            } else {
+                println!("{}", terminal::summary(&status));
+                if status.history_unavailable {
+                    println!("History incomplete. Check the private Moth directory.");
+                }
+                if status.cleanup_failed {
+                    println!("Cleanup incomplete. Retry moth down.");
+                }
+                if let Some(info) = &status.verification {
+                    println!("{}", terminal::verification_summary(info));
+                }
+            }
+        }
+        Some(Command::Down) => {
+            eprintln!("Disconnecting…");
+            return lifecycle(Request::Down).await;
+        }
+        Some(Command::Up { profile }) => {
+            let Some(input) = choose(profile, Mode::Connect).await? else {
+                return Ok(130);
+            };
+            eprintln!(
+                "Connecting to {}…",
+                input.name.as_deref().unwrap_or("profile")
+            );
+            return lifecycle(Request::Activate(input)).await;
+        }
+        Some(Command::Ping { profile }) => {
+            let Some(input) = choose(profile, Mode::Verify).await? else {
+                return Ok(130);
+            };
+            return verify(input).await;
+        }
+    }
+    Ok(0)
 }
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> ExitCode {
@@ -292,203 +247,26 @@ async fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let settings = if matches!(cli.command, Command::Daemon | Command::Resolve { .. }) {
-        settings::Settings::default()
-    } else {
-        match settings::Settings::load(cli.settings) {
-            Ok(settings) => settings,
-            Err(error) => {
-                eprintln!("Moth: {error}");
-                return ExitCode::FAILURE;
-            }
-        }
-    };
-    if matches!(
+    let needs_window = matches!(
         cli.command,
-        Command::Up {
-            config: None,
-            profile: None,
-            pick: false,
-        }
-    ) && settings.link.is_none()
-    {
-        eprintln!("Moth: Supply --config, --profile, --pick, or a connection.link in settings.");
+        None | Some(Command::Up { profile: None } | Command::Ping { profile: None })
+    );
+    let needs_terminal = needs_window || matches!(cli.command, Some(Command::Edit));
+    if needs_terminal && (!editor::interactive() || (needs_window && !terminal::has_window())) {
+        let guidance = match cli.command {
+            Some(Command::Up { .. }) => "Use moth up PROFILE.",
+            Some(Command::Ping { .. }) => "Use moth ping PROFILE.",
+            Some(Command::Edit) => "Run moth edit in a terminal.",
+            _ => "Use moth --help for commands.",
+        };
+        eprintln!("An interactive terminal is required. {guidance}");
         return ExitCode::from(2);
     }
-    match run(cli.command, settings).await {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(error) => {
-            eprintln!("Moth: {error}");
+    match run(cli.command).await {
+        Ok(code) => ExitCode::from(code),
+        Err(e) => {
+            eprintln!("{e}");
             ExitCode::FAILURE
-        }
-    }
-}
-
-#[cfg(test)]
-mod observation_display_tests {
-    use super::*;
-    use moth_core::{
-        lifecycle::{Phase, Snapshot},
-        observations::{Check, CheckOutcome, CheckProgress, Protocol},
-    };
-
-    fn render(snapshot: &Snapshot, now: u64) -> String {
-        let mut out = Vec::new();
-        write_status(
-            &mut out,
-            Status::observed(snapshot.clone()),
-            false,
-            Output {
-                now: Some(now),
-                ..Output::default()
-            },
-            None,
-        )
-        .unwrap();
-        String::from_utf8(out).unwrap()
-    }
-
-    #[test]
-    fn failed_session_reports_the_next_cleanup_action() {
-        use moth_core::lifecycle::{Fault, ProfileRef, Resource};
-        let snapshot = Snapshot {
-            phase: Phase::Failed,
-            profile: Some(ProfileRef {
-                id: uuid::Uuid::nil(),
-                revision: 1,
-            }),
-            failure: Some(Fault::Exited),
-            owned: [Resource::Child].into(),
-            ..Default::default()
-        };
-        let output = render(&snapshot, 100);
-        assert!(output.starts_with("Failed · 00000000-0000-0000-0000-000000000000\n"));
-        assert!(output.contains("Failure          Xray exited."));
-        assert!(output.contains("Outstanding      Xray process"));
-        assert!(
-            output.contains("Cleanup          Run moth down to release outstanding resources.")
-        );
-    }
-
-    #[test]
-    fn incomplete_observations_show_unknowns_without_inventing_evidence() {
-        use moth_core::observations::Traffic;
-
-        let mut snapshot = Snapshot {
-            phase: Phase::Connecting,
-            ..Default::default()
-        };
-        snapshot.observations.check_progress = None;
-        snapshot.observations.traffic = Some(Traffic {
-            observed_at_unix_ms: 500,
-            bytes: None,
-            discontinuity: true,
-        });
-        assert_eq!(
-            render(&snapshot, 1_500),
-            concat!(
-                "Connecting\n",
-                "Generation       0\n",
-                "Local proxy      Unverified\n",
-                "Last check       Untested\n",
-                "Check progress   Unknown\n",
-                "Process traffic  Unavailable · Sample gap · 1 s ago\n",
-            )
-        );
-        assert_eq!(render(&Snapshot::default(), 100), "Disconnected\n");
-    }
-
-    #[test]
-    fn ready_session_shows_named_profile_and_process_bytes() {
-        use moth_core::{
-            lifecycle::ProfileRef,
-            observations::{Bytes, Traffic},
-        };
-
-        let mut snapshot = Snapshot {
-            phase: Phase::Connected,
-            ready_at: Some(Duration::from_millis(5)),
-            profile: Some(ProfileRef {
-                id: uuid::Uuid::nil(),
-                revision: 1,
-            }),
-            ..Default::default()
-        };
-        snapshot.observations.traffic = Some(Traffic {
-            observed_at_unix_ms: 25,
-            bytes: Some(Bytes {
-                received: 128 * 1024,
-                sent: 24 * 1024,
-            }),
-            discontinuity: false,
-        });
-        let mut out = Vec::new();
-        write_status(
-            &mut out,
-            Status::observed(snapshot),
-            false,
-            Output {
-                now: Some(12_025),
-                ..Output::default()
-            },
-            Some("Office\x1b"),
-        )
-        .unwrap();
-        let output = String::from_utf8(out).unwrap();
-        assert!(output.starts_with("Connected · Office�\n"));
-        assert!(output.contains("Profile ID       00000000-0000-0000-0000-000000000000"));
-        assert!(output.contains("Process traffic  Received 128 KiB · Sent 24 KiB · 12 s ago"));
-    }
-
-    #[test]
-    fn describes_check_age_without_changing_wire_timestamps() {
-        let mut snapshot = Snapshot {
-            phase: Phase::Connected,
-            ready_at: Some(Duration::from_millis(5)),
-            ..Default::default()
-        };
-        for protocol in [Protocol::Socks5, Protocol::Http] {
-            snapshot.observations.protocol = Some(protocol);
-            snapshot.observations.check = None;
-            snapshot.observations.check_progress = Some(CheckProgress::Idle);
-            assert!(render(&snapshot, 100).contains("Last check       Untested"));
-
-            let timed_out = Check {
-                observed_at_unix_ms: 70,
-                outcome: CheckOutcome::Timeout,
-                elapsed_ms: None,
-            };
-            snapshot.observations.check = Some(timed_out);
-            snapshot.observations.check_progress = Some(CheckProgress::Checking);
-            let pending = render(&snapshot, 100);
-            assert!(pending.contains("Local proxy      Ready"));
-            assert!(pending.contains("Last check       Timed out · 30 ms ago"));
-            assert!(pending.contains("Check progress   Checking"));
-            assert!(render(&snapshot, 120).contains("Timed out · 50 ms ago"));
-
-            snapshot.observations.check_progress = None;
-            let skew = render(&snapshot, 60);
-            assert!(skew.contains("Last check       Timed out\nCheck time       70 ms since Unix epoch\nCheck progress   Unknown"));
-            let mut json = Vec::new();
-            write_status(
-                &mut json,
-                Status::observed(snapshot.clone()),
-                true,
-                Output::default(),
-                None,
-            )
-            .unwrap();
-            let json: serde_json::Value = serde_json::from_slice(&json).unwrap();
-            assert_eq!(json["observations"]["check"]["observed_at_unix_ms"], 70);
-            assert!(json["observations"].get("check_progress").is_none());
-
-            snapshot.observations.check = Some(Check {
-                observed_at_unix_ms: 110,
-                outcome: CheckOutcome::Reachable,
-                elapsed_ms: Some(15),
-            });
-            snapshot.observations.check_progress = Some(CheckProgress::Idle);
-            assert!(render(&snapshot, 120).contains("Passed · 15 ms · 10 ms ago"));
         }
     }
 }

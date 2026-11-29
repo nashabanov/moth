@@ -12,18 +12,18 @@ A developer starts a known configuration and checks whether a tool can use its l
 
 macOS first, terminal first, reliability first and local first. Favor native platform behavior and a small command surface. The daemon is the product. The interfaces are just clients.
 
-Rust with Tokio owns the control plane. The official external Xray-core process handles network traffic. CLI (Clap), TUI (Ratatui and Crossterm) and a possible native SwiftUI client reach the independent daemon through a Unix domain socket. App configuration uses TOML and Xray consumes JSON. Use mise for development and prefer Homebrew for distribution. See the [accepted decisions](adr/).
+Rust with Tokio owns the control plane. The official external Xray-core process handles network traffic. The CLI (Clap) and TUI (Ratatui and Crossterm) reach the independent daemon through a Unix domain socket. App configuration uses TOML and Xray consumes JSON. Use mise for development and prefer Homebrew for distribution. See the [accepted decisions](adr/).
 
-## MVP scope and milestones
+## First public release
 
-The MVP covers all four milestones.
+| User workflow | Release contract |
+| --- | --- |
+| Manage profiles | Edit named TOML tables in an external editor. Validate the whole change, retain the last valid inputs and preserve the running session. |
+| Use a proxy | Open the list with bare moth. Select and confirm a saved name, connect or switch with up, see the verified local endpoint and disconnect with down. Status and status --json remain available independently. |
+| Verify a profile | Explicit ping performs a bounded TLS-verified request through the selected revision, including an isolated check while another connection stays ready. Show timing and age. |
+| Understand a failure | Read private bounded attempt logs in CLI or TUI after startup failure or shutdown. Provide a safe next action. |
 
-1. Review the lifecycle contract. Demonstrate one foreground session using an existing JSON file, an installed engine and a local SOCKS5 readiness check.
-2. Move ownership into a user daemon. Deliver independent up, status and down invocations and machine-readable status. Verify disconnecting a client leaves the session intact.
-3. Introduce profiles, server switching, VLESS links and subscription refresh including 3x-ui. Exercise VLESS, REALITY, XTLS Vision and XHTTP configurations against supported engine versions.
-4. Extend proxy support to HTTP, add latency and reachability diagnostics, traffic statistics and a minimal TUI.
-
-The [research plan](research.md) tracks the separate macOS experiments for TUN, system routing and crash restoration.
+The first release excludes subscription management, unsaved defaults, configurable dashboards and keys, traffic analysis, direct TCP/ICMP ping modes, automatic monitoring and latency-based selection. Preserve legacy data during migration. The [research plan](research.md) tracks separate macOS experiments for TUN, system routing and crash restoration.
 
 ## Non-goals
 
@@ -31,6 +31,6 @@ Developing protocols, forking Xray, embedding Go through FFI and designing a gen
 
 ## Assumptions, risks and open questions
 
-The proposed first slice assumes one trusted, self-contained configuration and a single unambiguous loopback SOCKS listener. Local readiness suffices for the first slice. Remote reachability requires independent evidence. Process attribution, orphan handling and engine CLI drift can undermine status or cleanup. Platform networking may require privileges and can conflict with existing routes.
+One trusted, self-contained profile provides a single loopback SOCKS5 or HTTP listener. A verified local listener can remain ready when the remote path fails. A profile check therefore needs independent HTTPS delivery evidence. Process attribution, orphan handling, engine CLI drift and connectivity to the chosen verification origin affect the claims the client can make.
 
-Which engine versions and macOS releases pass the contract suite? What evidence will permit safe orphan reconciliation? Which IPC framing, authorization, persistence and service registration fit daemon requirements? Which license should the owner select before distribution? See the [research plan](research.md) for evidence gates.
+Release evidence must identify the macOS and Xray versions actually tested. Safe orphan reconciliation and privileged networking remain evidence-gated. The distribution license remains an owner decision. See the [research plan](research.md).

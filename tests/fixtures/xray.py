@@ -44,6 +44,8 @@ if "-test" in sys.argv:
 with (root / "launches").open("a") as launches:
     print(os.getpid(), file=launches)
 if mode == "exit":
+    print("fixture-secret " * 10000, file=sys.stderr)
+    print("connection refused: trojan://fixture-secret@secret.invalid", file=sys.stderr)
     sys.exit(1)
 if mode in ("foreign", "foreign-after-launch"):
     time.sleep(30)

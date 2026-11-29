@@ -1,0 +1,115 @@
+## MODIFIED Requirements
+
+### Requirement: Durable private profile catalog
+
+Moth SHALL publish valid named profiles as one private editor transaction. Each profile supplies one compatible URL or one reference to supported local Xray JSON. The accepted revision pins validated bytes and execution context. A failed or conflicting save SHALL preserve the last accepted snapshot.
+
+#### Scenario: Source file goes away
+- **WHEN** accepted JSON later disappears
+- **THEN** the saved revision remains usable and the next edit reports any unresolved reference before publication.
+
+#### Scenario: Remove active entry
+- **WHEN** the user changes, renames or deletes the active entry
+- **THEN** the captured name, input, endpoint and ownership of the running session persist until explicit activation or down.
+
+#### Scenario: First edit
+- **WHEN** the user opens edit with no prior configuration
+- **THEN** open a minimal commented TOML template in VISUAL or EDITOR, and allow adding, renaming, changing and deleting named tables without exposing internal metadata.
+
+#### Scenario: Reject the complete edit
+- **WHEN** a duplicate name, unsupported link, invalid reference, insecure file, editor failure or concurrent publication prevents a save
+- **THEN** identify the cause and corrective action without secret values, publish no part of the edit and keep status, down and logs usable even with malformed local configuration.
+
+### Requirement: Checked VLESS import
+Moth SHALL parse the supported VLESS URI fields, generate a self-contained Xray configuration with one loopback SOCKS inbound and reject unsupported transport combinations or ambiguous parameters before persisting a profile.
+
+#### Scenario: Supported link
+- **WHEN** a user saves a supported link through the editor
+- **THEN** the profile becomes selectable by name and subsequent activation passes the generated configuration through checked Xray startup.
+
+#### Scenario: Ambiguous input
+- **WHEN** a link contains duplicate security parameters or unsupported transport settings
+- **THEN** import returns a sanitized failure, preserves the catalog and omits the link and credentials from output.
+
+### Requirement: VLESS and Trojan share-link compatibility
+
+Moth SHALL accept VLESS and Trojan URIs in the supported matrix, preserve the meaning of recognized fields and reject ambiguous or unsupported settings before catalog mutation.
+
+#### Scenario: Transport mapping
+
+- **WHEN** a supported TLS link specifies WS or HTTPUpgrade host and path, gRPC serviceName, or XHTTP host, path and mode
+- **THEN** the generated outbound retains the selected transport and its exact decoded settings.
+
+#### Scenario: Credential forms
+
+- **WHEN** a Trojan URI contains a percent-encoded password or a VLESS URI contains a UUID
+- **THEN** the engine receives the correct credential and saving reports success without echoing the link.
+
+#### Scenario: Invalid combination
+
+- **WHEN** a URI has conflicting aliases, a VLESS-only flow on Trojan or an unlisted setting
+- **THEN** return a sanitized failure without publishing a partial profile.
+
+### Requirement: Versioned import matrix
+
+Moth SHALL implement the following URI matrix for the supported engine baseline. Each advertised combination requires a successful checked launch and loopback forwarding fixture.
+
+#### Scenario: Transport compatibility
+
+- **WHEN** a syntactically valid share link uses a combination listed below
+- **THEN** import preserves its protocol, transport, security and applicable settings.
+
+| Transport | VLESS | Trojan | URI settings in scope |
+| --- | --- | --- | --- |
+| tcp / raw | TLS, REALITY | TLS, REALITY | headerType=none |
+| ws | TLS | TLS | host, path |
+| httpupgrade | TLS | TLS | host, path |
+| grpc | TLS | TLS | serviceName, authority |
+| xhttp | TLS, REALITY | TLS, REALITY | host, path, mode=auto/packet-up/stream-up/stream-one |
+
+TLS rows include sni, fp, alpn and pcs. REALITY rows include sni, fp, pbk, sid and spx. VLESS accepts encryption=none and optional Vision flow on raw TLS/REALITY. Trojan defaults to TLS when security is omitted. TLS verification stays enabled. Check each combination against a compatible peer before marking it supported. Document engine rejection separately from unknown query keys.
+
+#### Scenario: Previously supported profile
+
+- **WHEN** an existing raw REALITY or packet-up TLS VLESS link is saved in the editor
+- **THEN** the resulting connection preserves its connection semantics and remains usable.
+
+## ADDED Requirements
+
+### Requirement: Confirm a named profile
+
+CLI and TUI SHALL allow keyboard navigation, search and explicit confirmation by unique saved name. Highlight and active identity SHALL have distinct indicators. Removal SHALL occur only through the editor.
+
+#### Scenario: Select or cancel
+- **WHEN** a user filters, highlights, then cancels
+- **THEN** no activation or verification is submitted.
+
+#### Scenario: Switch from the selector
+- **WHEN** office is ready, the user opens unnamed up, navigates to home and presses Enter
+- **THEN** the daemon keeps office serving until home passes preflight, confirms release before replacement and returns the verified home endpoint. Cancelling before Enter keeps office serving.
+
+#### Scenario: Confirm a changed selection
+- **WHEN** another client changes or removes the highlighted revision before confirmation
+- **THEN** refresh the list and require a fresh selection.
+
+### Requirement: Named activation
+
+The daemon SHALL resolve an admitted pinned activation against current state, joining equivalent starts, reusing the identical ready profile revision and serializing a switch for a different ready target.
+
+#### Scenario: Explicit reconnect
+- **WHEN** the saved active profile changed and the user explicitly submits up by name or confirms Enter
+- **THEN** preflight its new revision and switch using the usual cleanup contract. A repeat against the ready unchanged revision starts no child.
+
+### Requirement: Review legacy data
+
+Migration SHALL preserve original catalog and preference files and publish only on explicit editor save.
+
+#### Scenario: Legacy catalog contains duplicate names and managed entries
+- **WHEN** edit prepares the first named configuration
+- **THEN** it offers distinct names for stored manual and managed inputs, identifies managed entries as static copies, excludes source URLs, and leaves legacy data recoverable after success, failure or interruption.
+
+## REMOVED Requirements
+
+### Requirement: Interactive profile selection and removal
+**Reason**: Selection and deletion have distinct workflows.
+**Migration**: Confirm a name in the selector and remove a table through moth edit.

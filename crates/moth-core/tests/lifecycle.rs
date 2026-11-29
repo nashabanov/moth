@@ -137,8 +137,8 @@ fn failed_cleanup_retains_primary_cause_and_only_pending_resources() {
 }
 
 #[test]
-fn diagnostic_failures_and_late_samples_cannot_change_session_readiness() {
-    use moth_core::observations::{Bytes, Check, CheckOutcome, CheckProgress, Protocol, Traffic};
+fn diagnostic_failures_and_late_results_cannot_change_session_readiness() {
+    use moth_core::observations::{Check, CheckOutcome, CheckProgress, Protocol};
     let mut model = Model::default();
     let input = Input::new(Vec::new(), "/".into());
     assert_eq!(model.up(input.clone()), Up::Start);
@@ -172,15 +172,6 @@ fn diagnostic_failures_and_late_samples_cannot_change_session_readiness() {
         model.status().observations.check_progress,
         Some(CheckProgress::Idle)
     );
-    let old_bytes = Bytes {
-        received: 72,
-        sent: 82,
-    };
-    model.observe(old, Event::Sample(10, Some(old_bytes)));
-    assert_eq!(
-        model.status().observations.traffic.unwrap().bytes,
-        Some(old_bytes)
-    );
     let cancelled = model.begin_check().unwrap();
     assert_eq!(model.status().phase, Phase::Connected);
     model.down();
@@ -193,19 +184,6 @@ fn diagnostic_failures_and_late_samples_cannot_change_session_readiness() {
     assert_ne!(current, old);
     assert_eq!(model.status().observations, Default::default());
 
-    let current_bytes = Bytes {
-        received: 12,
-        sent: 24,
-    };
-    model.observe(current, Event::Sample(20, Some(current_bytes)));
-    assert_eq!(
-        model.status().observations.traffic,
-        Some(Traffic {
-            observed_at_unix_ms: 20,
-            bytes: Some(current_bytes),
-            discontinuity: false,
-        })
-    );
     let completed = model.begin_check().unwrap();
     let current_result = Check {
         observed_at_unix_ms: 21,
@@ -219,7 +197,23 @@ fn diagnostic_failures_and_late_samples_cannot_change_session_readiness() {
     assert_eq!(expected.check_progress, Some(CheckProgress::Checking));
 
     assert!(!model.complete_check(cancelled, timed_out));
-    model.observe(old, Event::Sample(22, Some(old_bytes)));
     assert_eq!(model.status().observations, expected);
     assert!(model.complete_check(pending, recovered));
+}
+
+#[test]
+fn named_activation_publishes_only_the_ready_listener() {
+    let mut model = Model::default();
+    let mut chosen = input(b"fixture", "/");
+    chosen.name = Some("office".into());
+    assert_eq!(model.up(chosen), Up::Start);
+    let generation = model.status().generation;
+    let address = "127.0.0.1:19234".parse().unwrap();
+    model.observe(generation, Event::Spawned);
+    model.observe(generation, Event::Listener(address));
+    model.observe(generation, Event::Ready(std::time::Duration::ZERO));
+    assert_eq!(model.status().name.as_deref(), Some("office"));
+    assert_eq!(model.status().endpoint, Some(address));
+    model.down();
+    assert!(model.status().endpoint.is_none());
 }

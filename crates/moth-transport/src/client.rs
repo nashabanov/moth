@@ -4,6 +4,7 @@ use crate::{
 };
 use std::time::Duration;
 use tokio::{
+    io::AsyncReadExt,
     net::UnixStream,
     time::{sleep, timeout},
 };
@@ -56,17 +57,23 @@ async fn connect_inner(
     }
 }
 
-/// Contact the verified endpoint. Only an initial up can invoke the supplied launcher.
+/// Contact the verified endpoint. Only connection and verification requests can start the daemon.
 /// Once submitted, a mutation with a lost reply returns OutcomeUnknown.
 pub async fn execute(request: Request, launch: fn() -> Result<()>) -> Result<Status> {
     let endpoint = Endpoint::discover()?;
     let mut stream = connect(
         &endpoint,
-        matches!(request, Request::Up(_)),
+        matches!(
+            request,
+            Request::Up(_) | Request::Activate(_) | Request::Verify(_)
+        ),
         launch,
         Duration::from_secs(5),
     )
     .await?;
+    if matches!(request, Request::Activate(_) | Request::Verify(_)) {
+        exchange(&mut stream, &Request::Hello).await?;
+    }
     exchange(&mut stream, &request).await
 }
 
@@ -93,11 +100,13 @@ async fn exchange(stream: &mut UnixStream, request: &Request) -> Result<Status> 
             _ => Err(lost),
         };
     }
-    timeout(request.reply_time(), stream.readable())
+    let first = timeout(request.reply_time(), stream.read_u8())
         .await
         .map_err(|_| lost)?
         .map_err(|_| lost)?;
-    timeout(FRAME_TIME, ipc::read_reply(stream, version))
+    let prefix = [first];
+    let mut frame = prefix.as_slice().chain(stream);
+    timeout(FRAME_TIME, ipc::read_reply(&mut frame, version))
         .await
         .map_err(|_| lost)?
         .map_err(|e| if e == Error::Unavailable { lost } else { e })

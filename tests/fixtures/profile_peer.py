@@ -4,6 +4,8 @@ import hashlib
 import http.server
 import json
 import os
+import pty
+import shlex
 from pathlib import Path
 import socket
 import ssl
@@ -68,8 +70,26 @@ def validate_config(config, rejected_with=None):
         assert result.returncode == 0, "Xray rejected a supported config"
 
 
+def edit_link(link, env, root):
+    editor = root / "editor.py"
+    editor.write_text("import os, pathlib, sys\npathlib.Path(sys.argv[1]).write_text(os.environ['TEST_DOCUMENT'])\n")
+    document = "[profiles.Fixture]\nurl=" + json.dumps(link) + "\n"
+    master, slave = pty.openpty()
+    try:
+        with subprocess.Popen([sys.argv[1], "edit"], stdin=slave, stdout=slave,
+                              stderr=subprocess.PIPE, text=True, env=dict(env, TERM="xterm",
+                              VISUAL=shlex.join([sys.executable, str(editor)]), TEST_DOCUMENT=document)) as child:
+            os.write(master, b"n\n")
+            _, diagnostic = child.communicate(timeout=10)
+            assert link not in diagnostic
+            return child.returncode
+    finally:
+        os.close(master)
+        os.close(slave)
+
+
 def rejected_transports(config, link, env, root):
-    catalog = root / "catalog/catalog.toml"
+    catalog = root / "catalog/profiles-v1.toml"
     before = catalog.read_bytes()
     for network, reason in (
         ("ws", b"REALITY only supports"),
@@ -81,13 +101,7 @@ def rejected_transports(config, link, env, root):
         rejected = root / "rejected.json"
         rejected.write_text(json.dumps(config))
         validate_config(rejected, reason)
-        result = subprocess.run(
-            [sys.argv[1], "profile", "import", "--stdin", "--name", "Fixture"],
-            input=link.replace("type=raw", f"type={network}"),
-            text=True, env=env, capture_output=True, timeout=5,
-        )
-        assert result.returncode != 0 and result.stdout == ""
-        assert result.stderr == "Moth: Invalid or unsupported profile input.\n"
+        assert edit_link(link.replace("type=raw", f"type={network}"), env, root) != 0
         assert catalog.read_bytes() == before
 
 
@@ -150,16 +164,10 @@ def roundtrip(protocol, network, security, mode, flow, root, origin, key, cert):
 
         link = f"{protocol}://{quote(credential, safe='')}@127.0.0.1:{remote}?{urlencode(query, quote_via=quote)}"
         env = dict(os.environ, MOTH_CATALOG_DIR=str(root / "catalog"))
-        imported = subprocess.run(
-            [sys.argv[1], "profile", "import", "--stdin", "--name", "Fixture"],
-            input=link, text=True, env=env, capture_output=True, timeout=5,
-        )
-        assert imported.returncode == 0, "Moth rejected the fixture link"
-        assert imported.stderr == ""
-        profile = str(uuid.UUID(imported.stdout.strip()))
+        assert edit_link(link, env, root) == 0, "Moth rejected the fixture link"
         client = root / "client.json"
-        catalog = tomllib.loads((root / "catalog/catalog.toml").read_text())
-        generated = catalog["profiles"][profile]["config"]
+        catalog = tomllib.loads((root / "catalog/profiles-v1.toml").read_text())
+        generated = next(iter(catalog["profiles"].values()))["config"]
         client.write_text(generated)
         validate_config(client)
         config = json.loads(generated)

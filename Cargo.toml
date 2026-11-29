@@ -38,6 +38,7 @@ publish.workspace = true
 description = "Terminal-first network client for macOS"
 
 [dependencies]
+shlex = "2"
 clap.workspace = true
 libc.workspace = true
 moth-core.workspace = true
@@ -45,17 +46,12 @@ moth-daemon.workspace = true
 moth-profiles.workspace = true
 moth-transport.workspace = true
 moth-tui.workspace = true
-moth-user-paths.workspace = true
-moth-xray.workspace = true
-rustix = { version = "1", features = ["termios"] }
-serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
-toml.workspace = true
 tokio = { workspace = true, features = ["rt", "process", "time", "macros", "net", "io-util", "signal", "sync"] }
-unicode-segmentation = "1"
-unicode-width = "0.2"
-uuid.workspace = true
 
 [dev-dependencies]
+moth-xray.workspace = true
+toml.workspace = true
+uuid.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }

@@ -1,5 +1,5 @@
 use crate::config::ProxyEndpoint;
-use moth_core::observations::{Bytes, Check, CheckOutcome, Protocol};
+use moth_core::observations::{Check, CheckOutcome, Protocol};
 use std::time::{Duration, Instant, SystemTime};
 use url::Url;
 pub(crate) fn now() -> u64 {
@@ -40,24 +40,8 @@ pub(crate) async fn check(client: Option<reqwest::Client>, origin: Url) -> Check
     Check {
         outcome,
         observed_at_unix_ms: now(),
-        elapsed_ms: (outcome == CheckOutcome::Reachable)
-            .then(|| start.elapsed().as_millis() as u64),
+        elapsed_ms: Some(start.elapsed().as_millis() as u64),
     }
-}
-
-pub(crate) fn parse_sample(output: &[u8], pid: u32) -> Option<Bytes> {
-    let mut lines = std::str::from_utf8(output).ok()?.lines();
-    let header: Vec<_> = lines.next()?.split(',').collect();
-    let rx = header.iter().position(|v| *v == "bytes_in")?;
-    let tx = header.iter().position(|v| *v == "bytes_out")?;
-    let fields: Vec<_> = lines.next()?.split(',').collect();
-    if lines.next().is_some() || fields.first()?.rsplit_once('.')?.1.parse::<u32>().ok()? != pid {
-        return None;
-    }
-    Some(Bytes {
-        received: fields.get(rx)?.parse().ok()?,
-        sent: fields.get(tx)?.parse().ok()?,
-    })
 }
 
 #[cfg(test)]
@@ -128,35 +112,7 @@ mod tests {
             .await
             .unwrap();
             assert_eq!(result.outcome, CheckOutcome::Connection);
-            assert_eq!(result.elapsed_ms, None);
-        }
-    }
-
-    #[test]
-    fn sample_columns_are_resolved_by_name_and_pid() {
-        assert_eq!(
-            parse_sample(b",bytes_out,bytes_in,\nxray.42,17,31,\n", 42),
-            Some(Bytes {
-                received: 31,
-                sent: 17
-            })
-        );
-        assert_eq!(
-            parse_sample(b",bytes_in,bytes_out,\nxray.42,0,0,\n", 42),
-            Some(Bytes {
-                received: 0,
-                sent: 0
-            })
-        );
-        for output in [
-            ",bytes_in,bytes_out,\nxray.43,0,0,\n",
-            ",bytes_in,bytes_out,\n",
-            ",bytes_in,bytes_out,\nxray.42,17",
-            ",bytes_in,bytes_out,\nxray.42,-1,10,\n",
-            ",bytes_in,bytes_out,\nxray.42,0,0,\ntail",
-            ",bytes_in,unknown,\nxray.42,0,0,\n",
-        ] {
-            assert_eq!(parse_sample(output.as_bytes(), 42), None, "{output:?}");
+            assert!(result.elapsed_ms.is_some());
         }
     }
 }

@@ -1,3 +1,5 @@
+pub mod history;
+mod verification;
 use moth_transport::{
     ipc::{self, Error, Request, Status},
     server::{self, Bound},
@@ -18,14 +20,41 @@ use std::sync::Mutex;
 use tokio::sync::oneshot;
 
 type Pending = oneshot::Receiver<Result<Snapshot, Fault>>;
+type SwitchWaiter = oneshot::Sender<Result<Snapshot, Fault>>;
 struct Admission {
+    probe: Option<verification::Probe>,
+    recent: std::collections::VecDeque<ipc::Verification>,
     active: Arc<Controller>,
     candidate: Option<Arc<Controller>>,
+    joining: Option<(Input, Vec<SwitchWaiter>)>,
     cancelled: bool,
     terminating: bool,
     stops: usize,
 }
 impl Admission {
+    fn snapshot(&self) -> Snapshot {
+        let mut status = self.active.status();
+        if let Some(candidate) = &self.candidate
+            && !Arc::ptr_eq(candidate, &self.active)
+        {
+            let staged = candidate.status();
+            status.cleanup_failed |= staged.cleanup_failed;
+            status.owned.extend(staged.owned);
+        }
+        if let Some(controller) = self.probe.as_ref().and_then(|p| p.isolated.as_ref()) {
+            let temporary = controller.status();
+            if temporary.cleanup_failed || self.verification_cleanup_failed() {
+                status.cleanup_failed = true;
+                status.owned.extend(temporary.owned);
+            }
+        }
+        status
+    }
+    fn verification_cleanup_failed(&self) -> bool {
+        self.probe
+            .as_ref()
+            .is_some_and(|p| p.info.failure == Some(Fault::Cleanup))
+    }
     fn owns_candidate(&self, candidate: &Arc<Controller>) -> bool {
         self.candidate
             .as_ref()
@@ -36,6 +65,7 @@ impl Admission {
     }
 }
 struct Host {
+    history: Option<history::History>,
     state: Mutex<Admission>,
 }
 async fn outcome(pending: Pending) -> Result<Snapshot, Fault> {
@@ -44,9 +74,13 @@ async fn outcome(pending: Pending) -> Result<Snapshot, Fault> {
 impl Host {
     fn new(controller: Controller) -> Self {
         Self {
+            history: None,
             state: Mutex::new(Admission {
                 active: Arc::new(controller),
+                probe: None,
+                recent: Default::default(),
                 candidate: None,
+                joining: None,
                 cancelled: false,
                 terminating: false,
                 stops: 0,
@@ -55,19 +89,11 @@ impl Host {
     }
     fn status(&self) -> Snapshot {
         let state = self.state.lock().expect("daemon admission");
-        let mut status = state.active.status();
-        if let Some(candidate) = &state.candidate
-            && !Arc::ptr_eq(candidate, &state.active)
-        {
-            let staged = candidate.status();
-            status.cleanup_failed |= staged.cleanup_failed;
-            status.owned.extend(staged.owned);
-        }
-        status
+        state.snapshot()
     }
     fn up(&self, input: Input) -> ipc::Result<Pending> {
         let state = self.state.lock().expect("daemon admission");
-        if state.terminating {
+        if state.terminating || state.verification_cleanup_failed() {
             return Err(Error::Busy);
         }
         if state.candidate.is_some() || state.stops != 0 {
@@ -85,21 +111,47 @@ impl Host {
             moth_core::lifecycle::Generation,
         ) -> (Controller, oneshot::Receiver<()>, oneshot::Sender<()>),
     ) -> ipc::Result<Pending> {
+        self.activate_with(input, false, prepare)
+    }
+    fn activate_with(
+        self: &Arc<Self>,
+        input: Input,
+        allow_start: bool,
+        prepare: impl FnOnce(
+            moth_core::lifecycle::Generation,
+        ) -> (Controller, oneshot::Receiver<()>, oneshot::Sender<()>),
+    ) -> ipc::Result<Pending> {
         let mut state = self.state.lock().expect("daemon admission");
         let old = state.active.clone();
         let snapshot = old.status();
+        if allow_start
+            && !state.cancelled
+            && !state.terminating
+            && state.stops == 0
+            && let Some((target, waiters)) = &mut state.joining
+            && target == &input
+        {
+            let (tx, rx) = oneshot::channel();
+            waiters.retain(|w| !w.is_closed());
+            waiters.push(tx);
+            return Ok(rx);
+        }
         if state.terminating
+            || state.verification_cleanup_failed()
             || state.stops != 0
             || state.candidate.is_some()
-            || snapshot.phase != moth_core::lifecycle::Phase::Connected
+            || (!allow_start && snapshot.phase != moth_core::lifecycle::Phase::Connected)
         {
             return Err(Error::Lifecycle(Fault::Conflict));
         }
-        if snapshot.profile == input.profile {
+        if snapshot.phase != moth_core::lifecycle::Phase::Connected
+            || snapshot.profile == input.profile
+        {
             return Ok(old.start(input));
         }
         let (candidate, ready, launch) = prepare(snapshot.generation);
         let candidate = Arc::new(candidate);
+        state.joining = Some((input.clone(), Vec::new()));
         let start = candidate.start(input);
         state.candidate = Some(candidate.clone());
         state.cancelled = false;
@@ -134,6 +186,13 @@ impl Host {
                 result = Err(Fault::Cancelled);
             }
             if state.owns_candidate(&candidate)
+                && let Some((_, waiters)) = state.joining.take()
+            {
+                for waiter in waiters {
+                    let _ = waiter.send(result.clone());
+                }
+            }
+            if state.owns_candidate(&candidate)
                 && (Arc::ptr_eq(&state.active, &candidate) || candidate.status().owned.is_empty())
             {
                 state.candidate = None;
@@ -147,6 +206,16 @@ impl Host {
         state.terminating |= terminate;
         state.cancelled = true;
         state.stops += 1;
+        let probe = state.probe.as_ref().map(|p| {
+            p.cancel.send_replace(true);
+            let retry = p
+                .result
+                .borrow()
+                .is_some()
+                .then(|| p.isolated.as_ref().map(|c| c.stop()))
+                .flatten();
+            (p.info.attempt, p.result.clone(), retry)
+        });
         let active = state.active.stop();
         let candidate = state
             .candidate
@@ -162,6 +231,26 @@ impl Host {
             {
                 result = Err(e);
             }
+            if let Some((token, done, retry)) = probe {
+                if let Some(retry) = retry {
+                    match outcome(retry).await {
+                        Ok(_) => {
+                            let mut state = host.state.lock().expect("daemon admission");
+                            if state
+                                .probe
+                                .as_ref()
+                                .is_some_and(|p| p.info.attempt == token)
+                            {
+                                state.probe = None;
+                            }
+                        }
+                        Err(fault) => result = Err(fault),
+                    }
+                } else if !matches!(verification::finished(done).await, Ok(info) if info.failure!=Some(Fault::Cleanup))
+                {
+                    result = Err(Fault::Cleanup);
+                }
+            }
             let mut state = host.state.lock().expect("daemon admission");
             state.stops -= 1;
             if state
@@ -170,6 +259,11 @@ impl Host {
                 .is_some_and(|c| c.status().owned.is_empty())
             {
                 state.candidate = None;
+                if let Some((_, waiters)) = state.joining.take() {
+                    for waiter in waiters {
+                        let _ = waiter.send(Err(Fault::Cancelled));
+                    }
+                }
             }
             let _ = tx.send(result);
         });
@@ -184,11 +278,25 @@ const HANDLERS: usize = 32;
 
 async fn dispatch(request: Request, host: Arc<Host>) -> ipc::Result<Status> {
     let pending = match request {
+        Request::Verify(input) => {
+            config::endpoint(&input.bytes).map_err(Error::Lifecycle)?;
+            return host.verify(input);
+        }
+        Request::VerificationResult { attempt, cancel } => {
+            return host.verification_result(attempt, cancel).await;
+        }
+        Request::Hello => return Err(Error::InvalidFrame),
+        Request::Activate(input) => {
+            config::endpoint(&input.bytes).map_err(Error::Lifecycle)?;
+            host.activate_with(input, true, |generation| {
+                staged_with_history(generation, host.history.clone())
+            })?
+        }
         Request::Observe => return Ok(Status::observed(host.status())),
         Request::Check(_) | Request::ProfileCheck { .. } => {
             let pending = {
                 let state = host.state.lock().expect("daemon admission");
-                if state.stops != 0 || state.terminating {
+                if state.stops != 0 || state.terminating || state.probe.is_some() {
                     return Err(Error::Busy);
                 }
                 match request {
@@ -206,7 +314,7 @@ async fn dispatch(request: Request, host: Arc<Host>) -> ipc::Result<Status> {
                 .map(Status::observed)
                 .map_err(Error::Lifecycle);
         }
-        Request::Status => return Ok(host.status().into()),
+        Request::Status => return Ok(host.inspect()),
         Request::Up(input) => {
             config::endpoint(&input.bytes).map_err(Error::Lifecycle)?;
             host.up(input)?
@@ -224,8 +332,44 @@ async fn dispatch(request: Request, host: Arc<Host>) -> ipc::Result<Status> {
         .map_err(Error::Lifecycle)
 }
 
-fn foreground() -> Controller {
-    Controller::with_runner(|input, effects| moth_xray::run(input, effects, None))
+async fn run_session(
+    input: Input,
+    mut effects: moth_core::controller::Effects,
+    gate: Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>,
+    history: Option<history::History>,
+) {
+    use history::{Kind, Stage};
+    use moth_core::lifecycle::{Event, Resource};
+    let recorder = input
+        .name
+        .as_ref()
+        .and_then(|name| {
+            history
+                .as_ref()?
+                .begin(name, input.profile, Kind::Connect, Stage::Validated)
+                .ok()
+        })
+        .map(Arc::new);
+    if let Some(log) = recorder.clone() {
+        effects.observe_events(move |event| {
+            let stage = match event {
+                Event::Acquired(Resource::Snapshot) => Stage::Preflight,
+                Event::Acquired(Resource::Spawn) => Stage::Starting,
+                Event::Listener(address) => Stage::Ready(address),
+                Event::Failure(fault) => Stage::Failed(fault),
+                Event::Releasing => Stage::Stopping,
+                Event::EngineRefusedConnection => Stage::EngineRefusedConnection,
+                Event::EngineBindConflict => Stage::EngineBindConflict,
+                Event::CleanupFailed => Stage::CleanupFailed,
+                _ => return,
+            };
+            let _ = log.record(stage);
+        });
+    }
+    moth_xray::run(input, effects, gate).await;
+    if let Some(log) = recorder {
+        let _ = log.record(Stage::Released);
+    }
 }
 
 fn staged(
@@ -235,25 +379,37 @@ fn staged(
     tokio::sync::oneshot::Receiver<()>,
     tokio::sync::oneshot::Sender<()>,
 ) {
+    staged_with_history(generation, None)
+}
+
+fn staged_with_history(
+    generation: moth_core::lifecycle::Generation,
+    history: Option<history::History>,
+) -> (Controller, oneshot::Receiver<()>, oneshot::Sender<()>) {
     let (ready_tx, ready) = tokio::sync::oneshot::channel();
     let (launch, permission) = tokio::sync::oneshot::channel();
     let mut gate = Some((ready_tx, permission));
     (
         Controller::after(generation, move |input, effects| {
-            moth_xray::run(input, effects, gate.take())
+            run_session(input, effects, gate.take(), history.clone())
         }),
         ready,
         launch,
     )
 }
 
-pub async fn serve() -> ipc::Result<()> {
+pub async fn serve(history: Option<history::History>) -> ipc::Result<()> {
     let term = signal(SignalKind::terminate()).map_err(|_| Error::Unavailable)?;
     let interrupt = signal(SignalKind::interrupt()).map_err(|_| Error::Unavailable)?;
     let Some(bound) = server::bind()? else {
         return Ok(());
     };
-    let host = Arc::new(Host::new(foreground()));
+    let log = history.clone();
+    let mut host = Host::new(Controller::with_runner(move |input, effects| {
+        run_session(input, effects, None, log.clone())
+    }));
+    host.history = history;
+    let host = Arc::new(host);
     listen(bound, host, term, interrupt).await
 }
 
@@ -440,6 +596,110 @@ mod switch_tests {
         (host, checks)
     }
 
+    #[tokio::test]
+    async fn cancel_borrowed_verification_keeps_primary_ready() {
+        let (host, mut started) = connected(false, None).await;
+        let active = host.status();
+        let mut input = profile();
+        input.profile = active.profile;
+        input.name = Some("office".into());
+        let accepted = host.verify(input).unwrap();
+        let token = accepted.verification.unwrap().attempt;
+        let _response = started.recv().await.unwrap();
+        assert!(host.verification_result(token, true).await.is_ok());
+        assert_eq!(host.status().phase, Phase::Connected);
+        assert_eq!(host.status().generation, active.generation);
+        outcome(host.stop(false)).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn down_retries_an_isolated_owner_after_late_spawn_and_failed_release() {
+        let (host, _) = connected(false, None).await;
+        let mut input = profile();
+        input.name = Some("home".into());
+        input.bytes = br#"{"inbounds":[{"protocol":"socks","listen":"127.0.0.1","port":1080}],"outbounds":[{"protocol":"trojan","settings":{"address":"localhost","port":443,"password":"synthetic"}}]}"#.as_slice().into();
+        let (began, entered) = oneshot::channel();
+        let mut stage = Some(began);
+        let accepted = host
+            .verify_with(input, || {
+                Controller::with_runner(move |_, mut effects| {
+                    let began = stage.take().unwrap();
+                    async move {
+                        effects.report(Event::Acquired(Resource::Spawn));
+                        began.send(()).unwrap();
+                        effects.stop.changed().await.unwrap();
+                        effects.report(Event::Spawned);
+                        effects.report(Event::CleanupFailed);
+                        effects.stop.changed().await.unwrap();
+                        effects.report(Event::Released(Resource::Child));
+                    }
+                })
+            })
+            .unwrap();
+        entered.await.unwrap();
+        let token = accepted.verification.unwrap().attempt;
+        assert_eq!(
+            host.verification_result(token, true)
+                .await
+                .unwrap()
+                .verification
+                .unwrap()
+                .failure,
+            Some(Fault::Cleanup)
+        );
+        assert!(host.inspect().cleanup_failed);
+        let stopped = outcome(host.stop(false)).await.unwrap();
+        assert!(stopped.owned.is_empty() && !host.inspect().cleanup_failed);
+    }
+
+    #[tokio::test]
+    async fn cancellation_during_isolated_cleanup_withholds_success() {
+        let (host, _) = connected(false, None).await;
+        let mut input = profile();
+        input.name = Some("home".into());
+        input.bytes = br#"{"inbounds":[{"protocol":"socks","listen":"127.0.0.1","port":1080}],"outbounds":[{"protocol":"trojan","settings":{"address":"localhost","port":443,"password":"synthetic"}}]}"#.as_slice().into();
+        let (cleanup, reached) = oneshot::channel();
+        let (release, gate) = oneshot::channel();
+        let mut gates = Some((cleanup, gate));
+        let accepted = host
+            .verify_with(input, || {
+                Controller::with_runner(move |_, mut effects| {
+                    let (cleanup, gate) = gates.take().unwrap();
+                    async move {
+                        effects.set_checker(|_| async {
+                            Check {
+                                observed_at_unix_ms: 1,
+                                elapsed_ms: Some(1),
+                                outcome: CheckOutcome::Reachable,
+                            }
+                        });
+                        effects.report(Event::Spawned);
+                        effects.report(Event::Ready(Duration::ZERO));
+                        effects.stop.changed().await.unwrap();
+                        cleanup.send(()).unwrap();
+                        gate.await.unwrap();
+                        effects.report(Event::Released(Resource::Child));
+                    }
+                })
+            })
+            .unwrap();
+        reached.await.unwrap();
+        let token = accepted.verification.unwrap().attempt;
+        let cancelled = host.verification_result(token, true);
+        tokio::pin!(cancelled);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(10), &mut cancelled)
+                .await
+                .is_err()
+        );
+        release.send(()).unwrap();
+        let result = cancelled.await.unwrap().verification.unwrap();
+        assert_eq!(result.failure, Some(Fault::Cancelled));
+        assert_eq!(result.outcome, None);
+        assert_eq!(host.status().phase, Phase::Connected);
+        outcome(host.stop(false)).await.unwrap();
+    }
+
     #[derive(Clone, Copy)]
     enum CandidateOutcome {
         Ready,
@@ -619,6 +879,22 @@ mod switch_tests {
         assert!(host.status().owned.is_empty());
     }
 
+    #[tokio::test]
+    async fn equivalent_named_switch_joins_the_handoff() {
+        let (host, _) = connected(false, None).await;
+        let f = Fixture::new(&host, CandidateOutcome::Ready);
+        let target = profile();
+        let pending = host
+            .activate_with(target.clone(), true, |_| (f.candidate, f.ready, f.permit))
+            .unwrap();
+        let joined = host
+            .activate_with(target, true, |_| panic!("duplicate runner"))
+            .unwrap();
+        f.prepare.send(()).unwrap();
+        let first = outcome(pending).await.unwrap();
+        assert_eq!(outcome(joined).await.unwrap(), first);
+        outcome(host.stop(false)).await.unwrap();
+    }
     #[tokio::test]
     async fn down_fences_pending_switch_and_conflicts() {
         let (host, mut checks) = connected(false, None).await;

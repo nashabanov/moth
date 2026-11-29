@@ -41,6 +41,7 @@ fn executable() -> Result<PathBuf, Fault> {
 }
 
 struct Session {
+    stderr: Option<tokio::task::JoinHandle<EngineMessages>>,
     effects: Effects,
     directory: PathBuf,
     file: Option<PathBuf>,
@@ -63,6 +64,7 @@ async fn run_with_executable(
 ) {
     let mut stop = effects.stop.clone();
     let mut session = Session {
+        stderr: None,
         effects,
         directory: input.directory.clone(),
         file: None,
@@ -78,6 +80,7 @@ async fn run_with_executable(
     if let Err(error) = result {
         session.report(Event::Failure(error));
     }
+    session.report(Event::Releasing);
     loop {
         if session.cleanup().await.is_ok() {
             break;
@@ -203,38 +206,10 @@ impl Session {
         self.effects
             .set_checker(move |origin| crate::observations::check(client.clone(), origin));
         self.report(Event::Protocol(endpoint.protocol));
+        self.report(Event::Listener(endpoint.address));
         self.report(Event::Ready(at));
-        self.helper_kind = Resource::Sampler;
-        let mut interval = tokio::time::interval(Duration::from_secs(1));
-        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        loop {
-            tokio::select! {
-                biased;
-                _=self.child.as_mut().unwrap().wait()=>return Err(Fault::Exited),
-                _=interval.tick()=>{}
-            }
-            self.check_alive()?;
-            let pid = self
-                .child
-                .as_ref()
-                .and_then(Child::id)
-                .ok_or(Fault::Exited)?;
-            let mut cmd = self.command(Path::new("/usr/bin/nettop"));
-            cmd.args([
-                "-n",
-                "-P",
-                "-p",
-                &pid.to_string(),
-                "-L",
-                "1",
-                "-x",
-                "-J",
-                "bytes_in,bytes_out",
-            ]);
-            let sample = self.sample(cmd, pid, Duration::from_secs(2)).await?;
-            self.check_alive()?;
-            self.report(Event::Sample(crate::observations::now(), sample));
-        }
+        let _ = self.child.as_mut().expect("owned ready child").wait().await;
+        Err(Fault::Exited)
     }
 
     async fn start_proxy(
@@ -255,10 +230,18 @@ impl Session {
             _ => return Err(Fault::EndpointConflict),
         }
         let mut cmd = self.command(exe);
-        cmd.args(["run", "-config"]).arg(snapshot);
+        cmd.args(["run", "-config"])
+            .arg(snapshot)
+            .stderr(Stdio::piped());
         self.report(Event::Acquired(Resource::Spawn));
         match cmd.spawn() {
-            Ok(child) => self.child = Some(child),
+            Ok(mut child) => {
+                self.stderr = child
+                    .stderr
+                    .take()
+                    .map(|pipe| tokio::spawn(classify_stderr(pipe)));
+                self.child = Some(child);
+            }
             Err(_) => {
                 self.report(Event::Released(Resource::Spawn));
                 return Err(Fault::Spawn);
@@ -290,20 +273,6 @@ impl Session {
         result
     }
 
-    async fn sample(
-        &mut self,
-        cmd: Command,
-        pid: u32,
-        limit: Duration,
-    ) -> Result<Option<moth_core::observations::Bytes>, Fault> {
-        let sample = timeout(limit, self.helper(cmd, true, Fault::Validation))
-            .await
-            .ok()
-            .and_then(Result::ok)
-            .and_then(|output| crate::observations::parse_sample(&output, pid));
-        self.release_helper().await.map_err(|_| Fault::Cleanup)?;
-        Ok(sample)
-    }
     fn check_alive(&mut self) -> Result<(), Fault> {
         match self.child.as_mut().unwrap().try_wait() {
             Ok(None) => Ok(()),
@@ -434,6 +403,23 @@ impl Session {
             self.child = None;
             self.report(Event::Released(Resource::Child));
         }
+        if let Some(mut reader) = self.stderr.take() {
+            match timeout(Duration::from_millis(100), &mut reader).await {
+                Ok(Ok(messages)) => {
+                    if messages.refused {
+                        self.report(Event::EngineRefusedConnection);
+                    }
+                    if messages.bind_conflict {
+                        self.report(Event::EngineBindConflict);
+                    }
+                }
+                Ok(Err(_)) => {}
+                Err(_) => {
+                    reader.abort();
+                    let _ = reader.await;
+                }
+            }
+        }
         if let Some(path) = &self.file {
             match std::fs::remove_file(path) {
                 Ok(()) => {}
@@ -445,6 +431,39 @@ impl Session {
         }
         Ok(())
     }
+}
+
+#[derive(Default)]
+struct EngineMessages {
+    refused: bool,
+    bind_conflict: bool,
+}
+
+async fn classify_stderr(mut pipe: tokio::process::ChildStderr) -> EngineMessages {
+    let mut found = EngineMessages::default();
+    let mut chunk = [0u8; 4096];
+    let mut line = Vec::with_capacity(512);
+    let mut overflow = false;
+    while let Ok(count) = pipe.read(&mut chunk).await {
+        if count == 0 {
+            break;
+        }
+        for &byte in &chunk[..count] {
+            if byte == b'\n' {
+                if !overflow && let Ok(text) = std::str::from_utf8(&line) {
+                    found.refused |= text.contains("connection refused");
+                    found.bind_conflict |= text.contains("address already in use");
+                }
+                line.clear();
+                overflow = false;
+            } else if line.len() < 512 {
+                line.push(byte);
+            } else {
+                overflow = true;
+            }
+        }
+    }
+    found
 }
 
 async fn terminate(child: &mut Child) -> io::Result<()> {
@@ -493,6 +512,7 @@ mod tests {
                 async move {
                     let mut stop = effects.stop.clone();
                     let mut session = Session {
+                        stderr: None,
                         effects,
                         directory: "/".into(),
                         file: None,
@@ -570,6 +590,7 @@ mod tests {
             async move {
                 let mut stop = effects.stop.clone();
                 let mut session = Session {
+                    stderr: None,
                     effects,
                     directory: std::env::temp_dir(),
                     file: Some(path),
@@ -593,69 +614,6 @@ mod tests {
         assert!(c.status().owned.contains(&Resource::Snapshot));
         std::fs::remove_dir(&path).unwrap();
         assert_eq!(c.stop().await.unwrap().unwrap().phase, Phase::Disconnected);
-    }
-}
-
-#[cfg(test)]
-mod sampler_tests {
-    use super::*;
-    use moth_core::controller::Controller;
-    use tokio::sync::oneshot;
-    #[tokio::test]
-    async fn timeout_and_stop_reap_the_sample_helper() {
-        for cancel in [true, false] {
-            let (done, finished) = oneshot::channel();
-            let mut report = Some(done);
-            let c = Controller::with_runner(move |_, effects| {
-                let done = report.take().unwrap();
-                async move {
-                    let mut stop = effects.stop.clone();
-                    let mut session = Session {
-                        effects,
-                        directory: "/".into(),
-                        child: None,
-                        file: None,
-                        helper: None,
-                        helper_kind: Resource::Sampler,
-                    };
-                    session.report(Event::Spawned);
-                    session.report(Event::Ready(Duration::ZERO));
-                    let mut cmd = session.command(Path::new("/bin/sleep"));
-                    cmd.arg("30");
-                    tokio::select! {
-                        result=session.sample(cmd,1,if cancel{Duration::from_secs(10)}else{Duration::from_millis(30)})=>assert!(result.unwrap().is_none()),
-                        _=stop.changed()=>{}
-                    }
-                    session.release_helper().await.unwrap();
-                    assert!(session.helper.is_none());
-                    done.send(()).unwrap();
-                    if !cancel {
-                        stop.changed().await.unwrap();
-                    }
-                    session.report(Event::Released(Resource::Child));
-                }
-            });
-            c.start(Input::new(vec![], "/".into()))
-                .await
-                .unwrap()
-                .unwrap();
-            if cancel {
-                timeout(Duration::from_secs(2), async {
-                    while !c.status().owned.contains(&Resource::Sampler) {
-                        tokio::task::yield_now().await;
-                    }
-                })
-                .await
-                .unwrap();
-                let down = c.stop();
-                finished.await.unwrap();
-                assert!(down.await.unwrap().unwrap().owned.is_empty());
-            } else {
-                finished.await.unwrap();
-                assert_eq!(c.status().phase, Phase::Connected);
-                assert!(c.stop().await.unwrap().unwrap().owned.is_empty());
-            }
-        }
     }
 }
 

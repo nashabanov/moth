@@ -45,7 +45,7 @@ impl fmt::Display for Error {
             }
             Self::InvalidOrigin=>"Specify an HTTPS origin with only a host and optional port.",
             Self::Busy => "Daemon is shutting down or busy. Retry after checking status.",
-            Self::Lifecycle(fault) => return write!(f, "{fault:?}. {}", fault.guidance()),
+            Self::Lifecycle(fault) => fault.guidance(),
         })
     }
 }
@@ -59,6 +59,13 @@ impl From<moth_core::observations::InvalidOrigin> for Error {
 pub type Result<T> = std::result::Result<T, Error>;
 
 pub enum Request {
+    Hello,
+    Activate(Input),
+    Verify(Input),
+    VerificationResult {
+        attempt: uuid::Uuid,
+        cancel: bool,
+    },
     Up(Input),
     Switch(Input),
     Observe,
@@ -74,10 +81,12 @@ pub enum Request {
 impl Request {
     pub(crate) fn reply_time(&self) -> Duration {
         Duration::from_secs(match self {
-            Self::Switch(_) => 65,
+            Self::Activate(_) | Self::Switch(_) => 65,
             Self::Up(_) => 45,
+            Self::Verify(_) => 5,
+            Self::VerificationResult { .. } => 40,
             Self::Down => 10,
-            Self::Status | Self::Observe => 2,
+            Self::Hello | Self::Status | Self::Observe => 2,
             Self::Check(_) | Self::ProfileCheck { .. } => 12,
         })
     }
@@ -86,6 +95,24 @@ impl Request {
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "command", rename_all = "snake_case", deny_unknown_fields)]
 enum Header {
+    Hello {
+        version: u8,
+    },
+    VerificationResult {
+        version: u8,
+        attempt: uuid::Uuid,
+        cancel: bool,
+    },
+    Activate {
+        version: u8,
+        #[serde(default)]
+        verify: bool,
+        name: String,
+        profile: ProfileRef,
+        source: Option<InputSource>,
+        directory: Vec<u8>,
+        length: usize,
+    },
     Observe {
         version: u8,
     },
@@ -131,8 +158,28 @@ enum Header {
         version: u8,
     },
 }
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Verification {
+    pub attempt: uuid::Uuid,
+    pub profile: ProfileRef,
+    pub name: String,
+    pub elapsed_ms: u64,
+    pub completed_at_ms: Option<u64>,
+    pub outcome: Option<moth_core::observations::CheckOutcome>,
+    pub failure: Option<Fault>,
+}
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Status {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub switching_to: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub history_unavailable: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verification: Option<Verification>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub endpoint: Option<String>,
     pub version: u8,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub observations: Option<moth_core::observations::Observations>,
@@ -161,6 +208,20 @@ impl From<Snapshot> for Status {
         }
         Self {
             version: VERSION,
+            name: s.name,
+            verification: None,
+            history_unavailable: false,
+            switching_to: None,
+            endpoint: s
+                .endpoint
+                .zip(s.observations.protocol)
+                .map(|(address, protocol)| {
+                    let scheme = match protocol {
+                        moth_core::observations::Protocol::Socks5 => "socks5",
+                        moth_core::observations::Protocol::Http => "http",
+                    };
+                    format!("{scheme}://{address}")
+                }),
             observations: None,
             identity: None,
             profile: s.profile,
@@ -178,6 +239,11 @@ impl From<Snapshot> for Status {
 }
 
 impl Status {
+    pub fn with_verification(mut self, info: Verification) -> Self {
+        self.verification = Some(info);
+        self
+    }
+
     pub fn observed(snapshot: Snapshot) -> Self {
         let observations = snapshot.observations;
         let outstanding = snapshot.owned.clone();
@@ -218,7 +284,28 @@ async fn write_json<T: Serialize>(w: &mut (impl AsyncWrite + Unpin), value: &T) 
     w.write_all(&bytes).await.map_err(|_| Error::Unavailable)
 }
 pub(crate) async fn read_request(r: &mut (impl AsyncRead + Unpin)) -> Result<Request> {
+    let mut name = None;
+    let mut verifying = false;
     let (directory, length, profile, switch, source) = match read_json(r).await? {
+        Header::Hello { version: 5 } => return Ok(Request::Hello),
+        Header::VerificationResult {
+            version: 5,
+            attempt,
+            cancel,
+        } if !attempt.is_nil() => return Ok(Request::VerificationResult { attempt, cancel }),
+        Header::Activate {
+            version: 5,
+            verify,
+            name: label,
+            profile,
+            source,
+            directory,
+            length,
+        } if valid_profile_name(&label) => {
+            name = Some(label);
+            verifying = verify;
+            (directory, length, Some(profile), false, source)
+        }
         Header::Check { version: 3, origin } => {
             return Ok(Request::Check(moth_core::observations::origin(&origin)?));
         }
@@ -282,7 +369,12 @@ pub(crate) async fn read_request(r: &mut (impl AsyncRead + Unpin)) -> Result<Req
     let mut input = Input::new(bytes, path);
     input.profile = profile;
     input.source = source;
-    Ok(if switch {
+    input.name = name;
+    Ok(if verifying {
+        Request::Verify(input)
+    } else if input.name.is_some() {
+        Request::Activate(input)
+    } else if switch {
         Request::Switch(input)
     } else {
         Request::Up(input)
@@ -293,6 +385,25 @@ pub(crate) async fn write_request(
     request: &Request,
 ) -> Result<()> {
     let header = match request {
+        Request::Hello => Header::Hello { version: 5 },
+        Request::VerificationResult { attempt, cancel } => Header::VerificationResult {
+            version: 5,
+            attempt: *attempt,
+            cancel: *cancel,
+        },
+        Request::Activate(input) | Request::Verify(input) => Header::Activate {
+            verify: matches!(request, Request::Verify(_)),
+            version: 5,
+            name: input
+                .name
+                .clone()
+                .filter(|n| valid_profile_name(n))
+                .ok_or(Error::InvalidFrame)?,
+            profile: input.profile.ok_or(Error::InvalidFrame)?,
+            source: input.source,
+            directory: input.directory.as_os_str().as_bytes().into(),
+            length: input.bytes.len(),
+        },
         Request::Observe => Header::Observe { version: 3 },
         Request::Check(origin) => Header::Check {
             version: 3,
@@ -346,7 +457,11 @@ pub(crate) async fn write_request(
         },
     };
     write_json(w, &header).await?;
-    if let Request::Up(input) | Request::Switch(input) = request {
+    if let Request::Up(input)
+    | Request::Switch(input)
+    | Request::Activate(input)
+    | Request::Verify(input) = request
+    {
         w.write_all(&input.bytes)
             .await
             .map_err(|_| Error::Unavailable)?;
@@ -460,6 +575,32 @@ mod tests {
     use super::*;
     use serde_json::json;
     use std::time::Duration;
+
+    #[test]
+    fn render_only_actionable_guidance_for_lifecycle_errors() {
+        assert_eq!(
+            Error::Lifecycle(Fault::ProxyPortOccupied).to_string(),
+            Fault::ProxyPortOccupied.guidance()
+        );
+    }
+
+    #[tokio::test]
+    async fn named_activation_round_trips_profile_and_private_payload() {
+        let mut input = Input::new(vec![0, 255], "/".into());
+        input.name = Some("office".into());
+        input.profile = Some(ProfileRef {
+            id: uuid::Uuid::new_v4(),
+            revision: 3,
+        });
+        let mut frame = Vec::new();
+        write_request(&mut frame, &Request::Activate(input.clone()))
+            .await
+            .unwrap();
+        let Request::Activate(actual) = read_request(&mut frame.as_slice()).await.unwrap() else {
+            panic!("named activation expected")
+        };
+        assert!(actual == input);
+    }
 
     #[tokio::test]
     async fn legacy_binary_request_and_error_reply_match_fixed_frames() {
@@ -893,13 +1034,13 @@ mod listener_compatibility {
 #[cfg(test)]
 mod check_wire_compatibility {
     use super::*;
-    use moth_core::observations::{Check, CheckProgress, Protocol, Traffic};
+    use moth_core::observations::{Check, CheckProgress, Protocol};
 
     #[derive(Debug, Deserialize)]
     struct LegacyObservations {
         protocol: Option<Protocol>,
         check: Option<Check>,
-        traffic: Option<Traffic>,
+        traffic: Option<serde_json::Value>,
     }
 
     #[derive(Debug, Deserialize)]
@@ -934,16 +1075,9 @@ mod check_wire_compatibility {
         assert_eq!(current.identity, None);
         let old = current.observations.unwrap();
         assert_eq!(old.check_progress, None);
-        assert_eq!(old.previous_traffic, None);
         assert_eq!(old.check.unwrap().observed_at_unix_ms, 42);
-        let previous = Traffic {
-            observed_at_unix_ms: 31,
-            bytes: None,
-            discontinuity: true,
-        };
         let observations = current.observations.as_mut().unwrap();
         observations.check_progress = Some(CheckProgress::Checking);
-        observations.previous_traffic = Some(previous);
         current.identity = Some(SessionIdentity {
             source: Some(InputSource::Json),
             outbound: None,
@@ -956,11 +1090,10 @@ mod check_wire_compatibility {
         assert_eq!(status.version, 3);
         assert_eq!(status.observations.protocol, old.protocol);
         assert_eq!(status.observations.check, old.check);
-        assert_eq!(status.observations.traffic, old.traffic);
+        assert!(status.observations.traffic.is_none());
         let current = read_reply(&mut frame.as_slice(), 3).await.unwrap();
         assert_eq!(current.identity.unwrap().source, Some(InputSource::Json));
         let observations = current.observations.unwrap();
-        assert_eq!(observations.previous_traffic, Some(previous));
         assert_eq!(observations.check_progress, Some(CheckProgress::Checking));
     }
 

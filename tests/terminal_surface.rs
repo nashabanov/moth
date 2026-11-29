@@ -1,0 +1,79 @@
+use std::process::Command;
+#[test]
+fn public_help_and_pipes_match_the_named_contract() {
+    let dir = tempfile::tempdir().unwrap();
+    let cli = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_moth"))
+            .env("MOTH_CATALOG_DIR", dir.path().join("catalog"))
+            .env("MOTH_RUNTIME_DIR", dir.path().join("run"))
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let help = String::from_utf8(cli(&["--help"]).stdout).unwrap();
+    for name in ["edit", "up", "down", "status", "ping", "logs"] {
+        assert!(
+            help.lines()
+                .any(|l| l.trim_start().starts_with(&format!("{name} "))),
+            "{help}"
+        );
+    }
+    for obsolete in [
+        "switch",
+        "observe",
+        "check",
+        "tui",
+        "subscription",
+        "profile",
+    ] {
+        assert!(
+            !help
+                .lines()
+                .any(|l| l.trim_start().starts_with(&format!("{obsolete} "))),
+            "{help}"
+        );
+        assert_eq!(cli(&[obsolete]).status.code(), Some(2));
+    }
+    for args in [
+        vec!["up", "--pick"],
+        vec!["up", "--config", "private-path"],
+        vec!["ping", "--method", "tcp"],
+        vec!["up", "--profile", "old-id"],
+        vec!["--settings", "private-path"],
+        vec!["ping", "--all"],
+    ] {
+        let result = cli(&args);
+        assert_eq!(result.status.code(), Some(2));
+        assert!(
+            result.stdout.is_empty()
+                && !String::from_utf8_lossy(&result.stderr).contains("private-path")
+        );
+    }
+    for args in [vec![], vec!["up"], vec!["ping"], vec!["edit"]] {
+        let out = cli(&args);
+        assert_eq!(out.status.code(), Some(2));
+        assert!(out.stdout.is_empty());
+    }
+    assert!(!dir.path().join("catalog").exists());
+    assert!(!dir.path().join("run").exists());
+    assert!(cli(&["--version"]).status.success());
+}
+
+#[test]
+fn failed_name_lookup_never_turns_unrecognized_input_into_log_content() {
+    let dir = tempfile::tempdir().unwrap();
+    let invoke = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_moth"))
+            .env("MOTH_CATALOG_DIR", dir.path().join("profiles"))
+            .env("MOTH_RUNTIME_DIR", dir.path().join("run"))
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let result = invoke(&["up", "accidentally-pasted-secret"]);
+    assert_eq!(result.status.code(), Some(1));
+    let logs = invoke(&["logs"]);
+    for bytes in [result.stdout, result.stderr, logs.stdout, logs.stderr] {
+        assert!(!String::from_utf8_lossy(&bytes).contains("accidentally-pasted-secret"));
+    }
+}

@@ -1,18 +1,9 @@
 use moth_core::{
-    INPUT_LIMIT,
     lifecycle::{Fault, Input},
-    observations::{
-        InputSource, Outbound as VerifiedOutbound, OutboundProtocol, Protocol, Security, Transport,
-    },
+    observations::{Outbound as VerifiedOutbound, OutboundProtocol, Protocol, Security, Transport},
 };
 use serde::Deserialize;
-use std::{
-    fs::OpenOptions,
-    io::Read,
-    net::{IpAddr, SocketAddr},
-    os::unix::fs::OpenOptionsExt,
-    path::Path,
-};
+use std::net::{IpAddr, SocketAddr};
 
 // Deserialize the accepted subset strictly, including duplicate-field checks.
 // Xray validates protocol semantics against the original, unmodified bytes.
@@ -256,15 +247,26 @@ pub fn endpoint(bytes: &[u8]) -> Result<SocketAddr, Fault> {
     Ok(proxy_endpoint(bytes)?.address)
 }
 
-pub fn direct_target(bytes: &[u8]) -> Result<(String, u16), Fault> {
-    Ok(validated_endpoints(bytes)?.1)
+/// Build the isolated listener copy without mutating the accepted input.
+pub fn temporary_input(mut input: Input) -> Result<Input, Fault> {
+    let address = endpoint(&input.bytes)?;
+    let socket =
+        std::net::TcpListener::bind((address.ip(), 0)).map_err(|_| Fault::EndpointConflict)?;
+    let port = socket
+        .local_addr()
+        .map_err(|_| Fault::EndpointConflict)?
+        .port();
+    let mut document: serde_json::Value =
+        serde_json::from_slice(&input.bytes).map_err(|_| Fault::InvalidConfig)?;
+    document["inbounds"][0]["port"] = serde_json::Value::from(port);
+    let bytes = serde_json::to_vec(&document).map_err(|_| Fault::InvalidConfig)?;
+    if bytes.len() > moth_core::INPUT_LIMIT {
+        return Err(Fault::InvalidConfig);
+    }
+    input.bytes = bytes.into();
+    Ok(input)
 }
-
 pub(crate) fn proxy_endpoint(bytes: &[u8]) -> Result<ProxyEndpoint, Fault> {
-    Ok(validated_endpoints(bytes)?.0)
-}
-
-fn validated_endpoints(bytes: &[u8]) -> Result<(ProxyEndpoint, (String, u16)), Fault> {
     let Config {
         inbounds: [inbound],
         outbounds: [outbound],
@@ -346,62 +348,17 @@ fn validated_endpoints(bytes: &[u8]) -> Result<(ProxyEndpoint, (String, u16)), F
             _ => Security::None,
         },
     };
-    Ok((
-        ProxyEndpoint {
-            protocol,
-            outbound,
-            address: SocketAddr::new(inbound.listen, inbound.port),
-        },
-        (address, port),
-    ))
-}
-
-pub fn read_input(path: &Path) -> Result<Input, Fault> {
-    const LIMIT: u64 = INPUT_LIMIT as u64;
-    let file = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NONBLOCK)
-        .open(path)
-        .map_err(|_| Fault::InvalidConfig)?;
-    let meta = file.metadata().map_err(|_| Fault::InvalidConfig)?;
-    if !meta.is_file() || meta.len() > LIMIT {
-        return Err(Fault::InvalidConfig);
-    }
-    let mut bytes = Vec::new();
-    file.take(LIMIT + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|_| Fault::InvalidConfig)?;
-    if bytes.len() as u64 > LIMIT {
-        return Err(Fault::InvalidConfig);
-    }
-    let absolute = std::path::absolute(path).map_err(|_| Fault::InvalidConfig)?;
-    let directory = absolute
-        .parent()
-        .ok_or(Fault::InvalidConfig)?
-        .canonicalize()
-        .map_err(|_| Fault::InvalidConfig)?;
-    let mut input = Input::new(bytes, directory);
-    input.source = Some(InputSource::Json);
-    Ok(input)
+    Ok(ProxyEndpoint {
+        protocol,
+        outbound,
+        address: SocketAddr::new(inbound.listen, inbound.port),
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
-    #[test]
-    fn direct_target_comes_from_the_outbound_server() {
-        let config = json!({
-            "inbounds": [{"protocol": "socks", "listen": "127.0.0.1", "port": 1080}],
-            "outbounds": [{
-                "protocol": "vless",
-                "settings": {"address": "::1", "port": 4242, "id": "fixture"}
-            }]
-        });
-        let bytes = serde_json::to_vec(&config).unwrap();
-        assert_eq!(direct_target(&bytes), Ok(("::1".into(), 4242)));
-    }
-
     #[test]
     fn accepts_supported_inbound_and_outbound_combinations() {
         let vless = json!({

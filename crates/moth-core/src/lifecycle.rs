@@ -7,8 +7,19 @@ pub struct ProfileRef {
     pub revision: u64,
 }
 
+pub fn valid_profile_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 80
+        && name.trim() == name
+        && !name.contains("://")
+        && name
+            .chars()
+            .all(|c| c.is_ascii_punctuation() || c.escape_debug().next() == Some(c))
+}
+
 #[derive(Clone, PartialEq, Eq)]
 pub struct Input {
+    pub name: Option<String>,
     pub profile: Option<ProfileRef>,
     pub source: Option<InputSource>,
     pub bytes: Arc<[u8]>,
@@ -18,6 +29,7 @@ pub struct Input {
 impl Input {
     pub fn new(bytes: Vec<u8>, directory: PathBuf) -> Self {
         Self {
+            name: None,
             profile: None,
             source: None,
             bytes: bytes.into(),
@@ -102,7 +114,7 @@ impl Fault {
             Self::Cancelled => "Start was cancelled by a stop request.",
             Self::Conflict => "Wait for cleanup or stop the current session before changing input.",
             Self::CheckInProgress => {
-                "A destination check is already in progress. Use moth observe and retry after it completes."
+                "A destination check is already in progress. Use moth status and retry after it completes."
             }
             Self::InvalidConfig => {
                 "Check the file and the supported Xray JSON fields in the README."
@@ -142,6 +154,8 @@ pub enum Reachability {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Snapshot {
+    pub name: Option<String>,
+    pub endpoint: Option<std::net::SocketAddr>,
     pub identity: SessionIdentity,
     pub observations: crate::observations::Observations,
     pub profile: Option<ProfileRef>,
@@ -170,13 +184,16 @@ pub enum Down {
 }
 #[derive(Clone, Copy, Debug)]
 pub enum Event {
+    Releasing,
+    EngineRefusedConnection,
+    EngineBindConflict,
     Acquired(Resource),
     Released(Resource),
     Spawned,
+    Listener(std::net::SocketAddr),
     Ready(Duration),
     Protocol(crate::observations::Protocol),
     VerifiedOutbound(Outbound, Option<InputSource>),
-    Sample(u64, Option<crate::observations::Bytes>),
     Failure(Fault),
     CleanupFailed,
 }
@@ -193,6 +210,7 @@ pub struct Model {
     input: Option<Input>,
     next_check: u64,
     pending_check: Option<CheckId>,
+    listener: Option<std::net::SocketAddr>,
 }
 
 impl Model {
@@ -220,9 +238,12 @@ impl Model {
             Phase::Disconnected | Phase::Failed if self.status.owned.is_empty() => {
                 let profile = input.profile;
                 let source = input.source;
+                let name = input.name.clone();
+                self.listener = None;
                 self.input = Some(input);
                 self.status = Snapshot {
                     profile,
+                    name,
                     identity: SessionIdentity {
                         source,
                         outbound: None,
@@ -264,7 +285,7 @@ impl Model {
         true
     }
 
-    fn clear_pending_check(&mut self) {
+    pub(crate) fn clear_pending_check(&mut self) {
         self.pending_check = None;
         self.status.observations.check_progress = Some(CheckProgress::Idle);
     }
@@ -284,6 +305,7 @@ impl Model {
             _ => {
                 self.clear_pending_check();
                 self.status.phase = Phase::Disconnecting;
+                self.status.endpoint = None;
                 self.status.ready_at = None;
                 self.status.cleanup_failed = false;
                 Down::Drain {
@@ -308,9 +330,6 @@ impl Model {
             Event::Protocol(protocol) if s.phase == Phase::Connecting => {
                 s.observations.protocol = Some(protocol)
             }
-            Event::Sample(at, bytes) if s.phase == Phase::Connected => {
-                s.observations.sample(at, bytes)
-            }
             Event::Acquired(kind) => {
                 s.owned.insert(kind);
             }
@@ -319,7 +338,11 @@ impl Model {
                 s.owned.insert(Resource::Child);
                 s.process = Process::Running;
             }
+            Event::Listener(address) if s.phase == Phase::Connecting => {
+                self.listener = Some(address)
+            }
             Event::Ready(time) if s.phase == Phase::Connecting && s.process == Process::Running => {
+                s.endpoint = self.listener;
                 s.ready_at = Some(time);
                 s.phase = Phase::Connected;
             }
@@ -344,6 +367,7 @@ impl Model {
                     } else {
                         s.observations = Default::default();
                         s.profile = None;
+                        s.name = None;
                         s.identity = SessionIdentity::default();
                         Phase::Disconnected
                     };
@@ -352,6 +376,7 @@ impl Model {
             _ => {}
         }
         if s.phase != Phase::Connected {
+            s.endpoint = None;
             self.clear_pending_check();
         }
     }

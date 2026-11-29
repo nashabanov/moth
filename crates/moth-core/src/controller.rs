@@ -22,6 +22,7 @@ enum Message {
     Budget(Generation, Instant, Fault),
     Checker(Generation, CheckOperation),
     Check(url::Url, Option<(ProfileRef, Generation)>, Reply),
+    CancelCheck(ProfileRef, Generation, Reply),
     Checked(CheckId, crate::observations::Check),
     HostGone,
 }
@@ -29,6 +30,7 @@ enum Message {
 /// Generation-bound channel from a runner to its controller. Acquired handles stay
 /// with the runner until it confirms release, including after cancellation.
 pub struct Effects {
+    observer: Option<Box<dyn Fn(Event) + Send + Sync>>,
     generation: Generation,
     events: mpsc::UnboundedSender<Message>,
     /// Each change requests cancellation or another attempt at outstanding cleanup.
@@ -55,7 +57,13 @@ impl Effects {
             .events
             .send(Message::Budget(self.generation, deadline, cause));
     }
+    pub fn observe_events(&mut self, observer: impl Fn(Event) + Send + Sync + 'static) {
+        self.observer = Some(Box::new(observer));
+    }
     pub fn report(&self, event: Event) {
+        if let Some(observer) = &self.observer {
+            observer(event);
+        }
         let _ = self
             .events
             .send(Message::Observation(self.generation, event));
@@ -98,6 +106,17 @@ impl Controller {
     ) -> oneshot::Receiver<ResultSnapshot> {
         let (reply, rx) = oneshot::channel();
         let _ = self.commands.send(Message::Check(origin, expected, reply));
+        rx
+    }
+    pub fn cancel_check(
+        &self,
+        profile: ProfileRef,
+        generation: Generation,
+    ) -> oneshot::Receiver<ResultSnapshot> {
+        let (tx, rx) = oneshot::channel();
+        let _ = self
+            .commands
+            .send(Message::CancelCheck(profile, generation, tx));
         rx
     }
     pub fn stop(&self) -> oneshot::Receiver<ResultSnapshot> {
@@ -186,6 +205,16 @@ impl Controller {
                             let _ = reply.send(Err(Fault::Conflict));
                         }
                     }
+                    Message::CancelCheck(profile, generation, reply) => {
+                        if model.status().profile == Some(profile)
+                            && model.status().generation == generation
+                            && let Some(pending) = check.take()
+                        {
+                            model.clear_pending_check();
+                            let _ = pending.reply.send(Err(Fault::Cancelled));
+                        }
+                        let _ = reply.send(Ok(model.status().clone()));
+                    }
                     Message::Checked(id, result) => {
                         if model.complete_check(id, result)
                             && let Some(completed) = check.take()
@@ -206,6 +235,7 @@ impl Controller {
                             let future = run(
                                 input,
                                 Effects {
+                                    observer: None,
                                     generation,
                                     events: events.clone(),
                                     stop,

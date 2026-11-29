@@ -2,25 +2,30 @@
 
 ## Purpose
 
-A user can check an active proxy with `check`, but cannot compare the network delay to saved servers before connecting. Expose TCP, ICMP and via-proxy measurements in `moth ping` and as explicit dashboard actions. Show the method, elapsed milliseconds and a timestamp or a short failure.
+Verify a saved profile revision with a bounded HTTPS request through its proxy and show when the result was obtained.
 
 ## Requirements
 
-### Requirement: Profile latency measurements
+### Requirement: Verify a selected profile revision
 
-Moth SHALL measure TCP connect or ICMP echo latency to a selected saved server on explicit request, and offer an HTTPS measurement through its active proxy.
+Ping SHALL verify the selected saved revision with a bounded TLS-verified HTTPS HEAD through its outbound to the disclosed fixed origin. Success requires 2xx response headers. Both outcomes SHALL identify the destination, elapsed time and observation time or age. TCP, ICMP and local readiness alone cannot establish success.
 
 #### Scenario: Disconnected profile
 
-- **WHEN** the operator selects a saved profile and requests TCP ping in CLI or TUI
-- **THEN** show the method, timestamp and elapsed milliseconds on success without starting a session.
-
-#### Scenario: Unavailable echo
-
-- **WHEN** ICMP fails due to permissions or the deadline expires
-- **THEN** show the method and sanitized cause, release direct probe resources and leave the generation unchanged.
+- **WHEN** ping selects an inactive profile, even one configured for the active session's port
+- **THEN** the origin receives the request through the selected outbound, the active listener continues serving, and temporary engine, files, sockets and helpers are released before success.
 
 #### Scenario: Via proxy
 
-- **WHEN** the operator requests via-proxy ping for an inactive profile
-- **THEN** explain that this mode needs the selected profile active and send no request through another profile.
+- **WHEN** the selected revision is exactly the ready revision
+- **THEN** use that owned listener, retaining its readiness even if the request fails. TLS errors, redirects and timeouts produce failure with a safe reason and elapsed time.
+
+#### Scenario: Cancel an isolated verification
+
+- **WHEN** the user cancels during preflight, launch, request or cleanup
+- **THEN** settle only that attempt, retain responsibility for late acquisitions, report any outstanding cleanup and leave the active session usable.
+
+#### Scenario: Change during measurement
+
+- **WHEN** the profile is edited or replaced before a result arrives
+- **THEN** the result belongs to the tested revision only. The replacement has no recorded check until explicitly tested.

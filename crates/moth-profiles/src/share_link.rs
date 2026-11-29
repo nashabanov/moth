@@ -1,5 +1,5 @@
 //! Convert the supported share-link subset into a self-contained engine input.
-use crate::catalog::{INVALID, Result};
+use crate::catalog;
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use moth_core::lifecycle::Input;
 use moth_xray::config;
@@ -9,9 +9,9 @@ use std::collections::BTreeMap;
 use url::{Host, Url};
 use uuid::Uuid;
 
-fn hostname(value: &str) -> Result<String> {
+fn hostname(value: &str) -> Option<String> {
     if let Ok(address) = value.parse::<std::net::IpAddr>() {
-        return Ok(address.to_string());
+        return Some(address.to_string());
     }
     let name = value.trim_end_matches('.');
     if name.is_empty()
@@ -27,108 +27,192 @@ fn hostname(value: &str) -> Result<String> {
                     .all(|b| b.is_ascii_alphanumeric() || b == b'-')
         })
     {
-        return Err(INVALID);
+        return None;
     }
-    Ok(name.to_ascii_lowercase())
+    Some(name.to_ascii_lowercase())
 }
 
 pub(crate) fn supported_scheme(scheme: &str) -> bool {
     scheme.eq_ignore_ascii_case("vless") || scheme.eq_ignore_ascii_case("trojan")
 }
 
-fn transport(value: &str) -> Result<&'static str> {
+fn transport(value: &str) -> Result<&'static str, String> {
     match value {
         "tcp" | "raw" => Ok("raw"),
         "ws" | "websocket" => Ok("ws"),
         "httpupgrade" => Ok("httpupgrade"),
         "grpc" => Ok("grpc"),
         "xhttp" | "splithttp" => Ok("xhttp"),
-        _ => Err(INVALID),
+        _ => Err("type: expected raw, ws, httpupgrade, grpc or xhttp.".into()),
     }
 }
 
-pub fn parse(link: &str) -> Result<Input> {
-    if link.len() > 8192
-        || link.chars().any(|c| c.is_control() || c.is_whitespace())
-        || link.as_bytes().iter().enumerate().any(|(i, &b)| {
-            b == b'%'
-                && !link
-                    .as_bytes()
-                    .get(i + 1..i + 3)
-                    .is_some_and(|s| s.iter().all(u8::is_ascii_hexdigit))
-        })
-    {
-        return Err(INVALID);
+pub fn parse(link: &str) -> catalog::Result<Input> {
+    parse_link(link).map_err(|reason| catalog::Error::ShareLink { line: None, reason })
+}
+
+// Only recognized parameter names may be included in diagnostics.
+const PARAMETERS: &[&str] = &[
+    "type",
+    "security",
+    "encryption",
+    "sni",
+    "headerType",
+    "flow",
+    "fp",
+    "pcs",
+    "alpn",
+    "pbk",
+    "sid",
+    "spx",
+    "host",
+    "path",
+    "mode",
+    "serviceName",
+    "authority",
+    "allowInsecure",
+    "extra",
+    "fm",
+];
+
+fn invalid_encoding(text: &str) -> bool {
+    text.as_bytes().iter().enumerate().any(|(i, &b)| {
+        b == b'%'
+            && !text
+                .as_bytes()
+                .get(i + 1..i + 3)
+                .is_some_and(|s| s.iter().all(u8::is_ascii_hexdigit))
+    })
+}
+
+pub(super) fn parse_link(link: &str) -> Result<Input, String> {
+    if link.len() > 8192 {
+        return Err("url: maximum length is 8192 bytes.".into());
     }
-    let url = Url::parse(link).map_err(|_| INVALID)?;
-    let (scheme, authority) = link.split_once("://").ok_or(INVALID)?;
-    let authority = authority.split(['/', '?', '#']).next().ok_or(INVALID)?;
-    let (credential, remote) = authority.split_once('@').ok_or(INVALID)?;
-    if !supported_scheme(scheme)
-        || credential.contains(':')
-        || remote.contains('@')
-        || !url.path().is_empty()
-    {
-        return Err(INVALID);
+    let (scheme, rest) = link
+        .split_once("://")
+        .ok_or("scheme: expected vless:// or trojan://.")?;
+    if !supported_scheme(scheme) {
+        return Err("scheme: expected vless:// or trojan://.".into());
     }
-    let port = url.port().filter(|p| *p > 0).ok_or(INVALID)?;
-    let address = match url.host().ok_or(INVALID)? {
-        Host::Domain(s) => hostname(s)?,
+    let (before_fragment, fragment) = rest.split_once('#').unwrap_or((rest, ""));
+    let (location, query) = before_fragment
+        .split_once('?')
+        .unwrap_or((before_fragment, ""));
+    let (credential, remote) = location
+        .split_once('@')
+        .ok_or("credentials: expected a credential followed by @ and a server address.")?;
+    let unsafe_text =
+        |v: &str| v.chars().any(|c| c.is_control() || c.is_whitespace()) || invalid_encoding(v);
+    if unsafe_text(credential) || credential.contains(':') || remote.contains('@') {
+        return Err(
+            "credentials: percent-encode reserved characters and use valid percent escapes.".into(),
+        );
+    }
+    if unsafe_text(remote) || remote.contains('/') {
+        return Err("server: use a host and explicit port without a path.".into());
+    }
+    if unsafe_text(fragment) {
+        return Err("fragment: percent-encode spaces and use valid percent escapes.".into());
+    }
+    let url = Url::parse(link).map_err(|e| match e {
+        url::ParseError::InvalidPort => "port: expected a number from 1 to 65535.",
+        _ => "server: expected a valid hostname or IP address.",
+    })?;
+    let port = url
+        .port()
+        .filter(|p| *p > 0)
+        .ok_or("port: specify a port from 1 to 65535.")?;
+    let address = match url
+        .host()
+        .ok_or("server: a hostname or IP address is required.")?
+    {
+        Host::Domain(s) => hostname(s).ok_or("server: expected a valid hostname or IP address.")?,
         Host::Ipv4(s) => s.to_string(),
         Host::Ipv6(s) => s.to_string(),
     };
     let mut fields = BTreeMap::new();
-    for (key, value) in url.query_pairs() {
-        if value.chars().any(|c| c.is_control() || c == '\u{fffd}') {
-            return Err(INVALID);
+    for (index, raw) in query.split('&').filter(|pair| !pair.is_empty()).enumerate() {
+        let (key, value) = url::form_urlencoded::parse(raw.as_bytes())
+            .next()
+            .expect("nonempty query pair");
+        let Some(&key) = PARAMETERS.iter().find(|&&name| name == key) else {
+            return Err(format!(
+                "Query parameter #{} has an unsupported name. Check the share-link compatibility table.",
+                index + 1
+            ));
+        };
+        if unsafe_text(raw) || value.chars().any(|c| c.is_control() || c == '\u{fffd}') {
+            return Err(format!(
+                "{key}: use valid percent-encoded UTF-8 and omit control characters."
+            ));
         }
         let value = if key == "type" {
             transport(&value)?.to_owned()
         } else {
             value.into_owned()
         };
-        if fields.insert(key.into_owned(), value).is_some() {
-            return Err(INVALID);
+        if fields.insert(key, value).is_some() {
+            return Err(format!("{key}: parameter appears more than once."));
         }
     }
     let protocol = url.scheme();
     let security = match fields.remove("security") {
         Some(security) => security,
         None if protocol == "trojan" => "tls".into(),
-        None => return Err(INVALID),
+        None => return Err("security: specify tls or reality for VLESS.".into()),
     };
     let network = fields.remove("type");
     let network = network.as_deref().unwrap_or("raw");
+    if network == "grpc" {
+        let mut issues = Vec::new();
+        if security != "tls" {
+            issues.push("security: Moth supports only TLS with type=grpc.");
+        }
+        if fields.get("serviceName").is_none_or(String::is_empty) {
+            issues.push("serviceName: gRPC requires a nonempty service name.");
+        }
+        if fields.contains_key("mode") {
+            issues.push("mode: gRPC mode overrides are unsupported.");
+        }
+        if !issues.is_empty() {
+            return Err(issues.join("\n"));
+        }
+    }
     let mut server = match protocol {
         "vless" => {
-            let id = Uuid::parse_str(url.username()).map_err(|_| INVALID)?;
+            let id = Uuid::parse_str(url.username())
+                .map_err(|_| "credentials: VLESS requires a valid UUID.")?;
             if fields.remove("encryption").is_some_and(|v| v != "none") {
-                return Err(INVALID);
+                return Err("encryption: VLESS supports only none.".into());
             }
             json!({"address":address,"port":port,"id":id,"encryption":"none"})
         }
         "trojan" => {
             let password = percent_decode_str(url.username())
                 .decode_utf8()
-                .map_err(|_| INVALID)?;
+                .map_err(|_| "credentials: Trojan requires a valid UTF-8 password.")?;
             if password.is_empty() || password.chars().any(char::is_control) {
-                return Err(INVALID);
+                return Err(
+                    "credentials: Trojan requires a nonempty password without control characters."
+                        .into(),
+                );
             }
             json!({"address":address,"port":port,"password":password})
         }
-        _ => return Err(INVALID),
+        _ => return Err("scheme: expected vless:// or trojan://.".into()),
     };
     let mut stream = json!({"network":network,"security":security});
     let sni = fields.remove("sni").unwrap_or_else(|| address.clone());
-    let mut options = json!({"serverName":hostname(&sni)?});
+    let mut options = json!({"serverName":hostname(&sni).ok_or("sni: expected a valid hostname or IP address.")?});
     if network == "raw" && fields.remove("headerType").is_some_and(|v| v != "none") {
-        return Err(INVALID);
+        return Err("headerType: raw TCP supports only none.".into());
     }
     if protocol == "vless"
         && let Some(flow) = fields.remove("flow").filter(|flow| !flow.is_empty())
     {
         if network != "raw" || flow != "xtls-rprx-vision" {
-            return Err(INVALID);
+            return Err("flow: Vision requires raw TCP and xtls-rprx-vision.".into());
         }
         server["flow"] = json!(flow);
     }
@@ -137,7 +221,7 @@ pub fn parse(link: &str) -> Result<Input> {
             fp.as_str(),
             "chrome" | "firefox" | "safari" | "edge" | "ios" | "android"
         ) {
-            return Err(INVALID);
+            return Err("fp: expected chrome, firefox, safari, edge, ios or android.".into());
         }
         options["fingerprint"] = json!(fp);
     }
@@ -147,23 +231,28 @@ pub fn parse(link: &str) -> Result<Input> {
                 if pin.split(',').any(|digest| {
                     digest.len() != 64 || !digest.bytes().all(|b| b.is_ascii_hexdigit())
                 }) {
-                    return Err(INVALID);
+                    return Err("pcs: each SHA-256 pin must contain 64 hexadecimal digits.".into());
                 }
                 options["pinnedPeerCertSha256"] = json!(pin.to_ascii_lowercase());
             }
             if let Some(alpn) = fields.remove("alpn") {
                 let values: Vec<_> = alpn.split(',').collect();
                 if values.iter().any(|v| !matches!(*v, "h2" | "http/1.1")) {
-                    return Err(INVALID);
+                    return Err("alpn: expected a comma-separated list of h2 or http/1.1.".into());
                 }
                 options["alpn"] = json!(values);
             }
             stream["tlsSettings"] = options;
         }
         "reality" if matches!(network, "raw" | "xhttp") => {
-            let key = fields.remove("pbk").ok_or(INVALID)?;
-            if URL_SAFE_NO_PAD.decode(&key).map_err(|_| INVALID)?.len() != 32 {
-                return Err(INVALID);
+            let key = fields
+                .remove("pbk")
+                .ok_or("pbk: REALITY requires a public key.")?;
+            if !URL_SAFE_NO_PAD
+                .decode(&key)
+                .is_ok_and(|bytes| bytes.len() == 32)
+            {
+                return Err("pbk: expected a 32-byte base64url key without padding.".into());
             }
             options["password"] = json!(key);
             if options.get("fingerprint").is_none() {
@@ -174,25 +263,29 @@ pub fn parse(link: &str) -> Result<Input> {
                 || !sid.len().is_multiple_of(2)
                 || !sid.bytes().all(|b| b.is_ascii_hexdigit())
             {
-                return Err(INVALID);
+                return Err("sid: expected an even number of hexadecimal digits, up to 16.".into());
             }
             options["shortId"] = json!(sid.to_ascii_lowercase());
             if let Some(path) = fields.remove("spx") {
                 if !path.starts_with('/') {
-                    return Err(INVALID);
+                    return Err("spx: expected a path starting with /.".into());
                 }
                 options["spiderX"] = json!(path);
             }
             stream["realitySettings"] = options;
         }
-        _ => return Err(INVALID),
+        "reality" => return Err("security: REALITY requires raw TCP or XHTTP in Moth.".into()),
+        _ => return Err("security: expected tls or reality.".into()),
     }
     match network {
         "ws" | "httpupgrade" | "xhttp" => {
             let mut host = fields.remove("host").unwrap_or_default();
             let path = fields.remove("path").unwrap_or_else(|| "/".into());
-            if !path.starts_with('/') || host.chars().any(char::is_whitespace) {
-                return Err(INVALID);
+            if !path.starts_with('/') {
+                return Err("path: expected a path starting with /.".into());
+            }
+            if host.chars().any(char::is_whitespace) {
+                return Err("host: omit whitespace from the transport host.".into());
             }
             let settings = if network == "xhttp" {
                 let mode = fields.remove("mode").unwrap_or_else(|| "auto".into());
@@ -200,7 +293,9 @@ pub fn parse(link: &str) -> Result<Input> {
                     mode.as_str(),
                     "auto" | "packet-up" | "stream-up" | "stream-one"
                 ) {
-                    return Err(INVALID);
+                    return Err(
+                        "mode: expected auto, packet-up, stream-up or stream-one for XHTTP.".into(),
+                    );
                 }
                 // Keep the existing canonical host spelling for previously accepted XHTTP links.
                 if protocol == "vless" && security == "tls" && mode == "packet-up" {
@@ -216,21 +311,25 @@ pub fn parse(link: &str) -> Result<Input> {
             let service = fields
                 .remove("serviceName")
                 .filter(|value| !value.is_empty())
-                .ok_or(INVALID)?;
+                .ok_or("serviceName: gRPC requires a nonempty service name.")?;
             let authority = fields.remove("authority").unwrap_or_default();
             if authority.chars().any(char::is_whitespace) {
-                return Err(INVALID);
+                return Err("authority: omit whitespace from the gRPC authority.".into());
             }
             stream["grpcSettings"] = json!({"serviceName":service,"authority":authority});
         }
         _ => {}
     }
-    if !fields.is_empty() {
-        return Err(INVALID);
+    if let Some((key, _)) = fields.first_key_value() {
+        return Err(format!(
+            "{key}: unsupported for the selected protocol, transport and security settings."
+        ));
     }
     let config = json!({"inbounds":[{"listen":"127.0.0.1","port":1080,"protocol":"socks","settings":{"auth":"noauth","udp":false}}],"outbounds":[{"protocol":protocol,"settings":server,"streamSettings":stream}]});
-    let bytes = serde_json::to_vec(&config).map_err(|_| INVALID)?;
-    config::endpoint(&bytes).map_err(|_| INVALID)?;
+    let bytes = serde_json::to_vec(&config)
+        .map_err(|_| "Could not serialize the generated Xray profile.")?;
+    config::endpoint(&bytes)
+        .map_err(|_| "The generated profile exceeds the supported Xray configuration limits.")?;
     let mut input = Input::new(bytes, "/".into());
     input.source = Some(moth_core::observations::InputSource::ShareLink);
     Ok(input)
@@ -239,7 +338,7 @@ pub fn parse(link: &str) -> Result<Input> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::catalog::{Profile, Store};
+    use crate::catalog::Store;
     use serde_json::Value;
 
     const CREDENTIAL: &str = "01234567-89ab-4def-8123-456789abcdef";
@@ -266,14 +365,16 @@ mod tests {
                 Value::Null,
             ),
         ] {
-            let input = parse(&format!(
-                "vless://{CREDENTIAL}@edge.example.invalid:443?{query}"
-            ))
-            .unwrap();
-            let id = store
-                .add(Profile::manual("Server".into(), input).unwrap())
+            let doc = format!(
+                "[profiles.Server]\nurl='vless://{CREDENTIAL}@edge.example.invalid:443?{query}'"
+            );
+            store.save(&store.named().unwrap(), &doc).unwrap();
+            let input = Store::open(path.clone())
+                .unwrap()
+                .named()
+                .unwrap()
+                .resolve("Server")
                 .unwrap();
-            let input = Store::open(path.clone()).unwrap().lookup(id).unwrap();
             let expected_endpoint = "127.0.0.1:1080".parse().unwrap();
             assert!(
                 config::endpoint(&input.bytes).is_ok_and(|endpoint| endpoint == expected_endpoint)
@@ -333,26 +434,42 @@ mod tests {
     }
 
     #[test]
-    fn invalid_share_link_fields_fail_as_one_sanitized_error() {
-        for suffix in [
-            "&type=websocket",
-            "&%74ype=ws",
-            "&security=reality",
-            "&flow=",
-            "&encryption=none",
-            "&extra=%7B%7D",
-            "&fm=%7B%7D",
-            "&path=relative",
-            "&path=%FF",
-            "&host=%0A",
-            "&allowInsecure=1",
+    fn invalid_share_link_fields_produce_sanitized_diagnostics() {
+        for (suffix, diagnostic) in [
+            ("&type=websocket", "type: parameter appears more than once"),
+            ("&%74ype=ws", "type: parameter appears more than once"),
+            ("&security=reality", "security: REALITY requires"),
+            ("&flow=", "flow: unsupported"),
+            ("&encryption=none", "encryption: unsupported"),
+            ("&extra=%7B%7D", "extra: unsupported"),
+            ("&fm=%7B%7D", "fm: unsupported"),
+            ("&path=relative", "path: expected a path"),
+            ("&path=%FF", "path: use valid percent"),
+            ("&host=%0A", "host: use valid percent"),
+            ("&allowInsecure=1", "allowInsecure: unsupported"),
+            (
+                "&private-key=private-value",
+                "Query parameter #2 has an unsupported name",
+            ),
+            ("&pcs=private-value", "pcs: each SHA-256 pin"),
+            ("&fp=private-value", "fp: expected"),
         ] {
             let link = format!("trojan://secret@edge.example:443?type=ws{suffix}");
-            assert_eq!(parse(&link).err().unwrap().to_string(), INVALID.to_string());
+            let error = parse(&link).err().unwrap().to_string();
+            assert!(error.contains(diagnostic), "{error}");
+            for sensitive in ["secret", "edge.example", "private-key", "private-value"] {
+                assert!(!error.contains(sensitive), "{error}");
+            }
         }
         for credential in ["", "pa:ss", "pass:", "%FF", "%0D", "p%ZZ", "a@b"] {
             let link = format!("trojan://{credential}@edge.example:443");
-            assert_eq!(parse(&link).err().unwrap().to_string(), INVALID.to_string());
+            assert!(
+                !parse(&link)
+                    .err()
+                    .unwrap()
+                    .to_string()
+                    .contains("edge.example")
+            );
         }
     }
 
@@ -362,29 +479,21 @@ mod tests {
         let path = root.path().join("catalog");
         let store = Store::open(path.clone()).unwrap();
         let link = format!("vless://{CREDENTIAL}@edge.example.invalid:443?security=tls");
-        let valid = parse(&link).unwrap();
-        let id = store
-            .add(Profile::manual("Existing".into(), valid).unwrap())
-            .unwrap();
-        let before = std::fs::read(path.join("catalog.toml")).unwrap();
-
-        let result = parse(&format!("{link}&security=reality"))
-            .and_then(|input| Profile::manual("Rejected".into(), input))
-            .and_then(|profile| store.add(profile));
-        let error = result.unwrap_err().to_string();
-        assert_eq!(error, "Invalid or unsupported profile input.");
+        let doc = format!("[profiles.Existing]\nurl='{link}'");
+        let saved = store.save(&store.named().unwrap(), &doc).unwrap();
+        let before = std::fs::read(path.join("profiles-v1.toml")).unwrap();
+        let error = store
+            .save(
+                &saved,
+                &doc.replace(&link, &format!("{link}&security=reality")),
+            )
+            .err()
+            .unwrap()
+            .to_string();
         assert!(!error.contains(CREDENTIAL));
-        let reopened = Store::open(path.clone()).unwrap();
         assert_eq!(
-            reopened
-                .read()
-                .unwrap()
-                .profiles
-                .keys()
-                .copied()
-                .collect::<Vec<_>>(),
-            vec![id]
+            std::fs::read(path.join("profiles-v1.toml")).unwrap(),
+            before
         );
-        assert_eq!(std::fs::read(path.join("catalog.toml")).unwrap(), before);
     }
 }

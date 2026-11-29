@@ -21,8 +21,19 @@ impl Fixture {
         fs::DirBuilder::new().mode(0o700).create(&p).unwrap();
         Self(p)
     }
+    fn save_profile(&self, path: &Path) {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+        let store = moth_profiles::catalog::Store::open(self.0.join("catalog")).unwrap();
+        let doc = format!(
+            "[profiles.fixture]\nfile={}\n",
+            toml::Value::String(path.to_str().unwrap().into())
+        );
+        store.save(&store.named().unwrap(), &doc).unwrap();
+    }
     fn command(&self) -> Command {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_moth"));
+        cmd.env("MOTH_CATALOG_DIR", self.0.join("catalog"));
         cmd.env("MOTH_RUNTIME_DIR", self.0.join("run"));
         cmd
     }
@@ -88,6 +99,7 @@ impl Drop for Fixture {
 }
 
 fn start_session(f: &Fixture, path: &Path, mode: &str, real: bool) -> Child {
+    f.save_profile(path);
     let mut c = f.command();
     if !real && mode != "missing" {
         std::os::unix::fs::symlink(
@@ -102,8 +114,7 @@ fn start_session(f: &Fixture, path: &Path, mode: &str, real: bool) -> Child {
     }
     fs::write(f.0.join("mode"), mode).unwrap();
     c.env("TMPDIR", &f.0)
-        .args(["up", "--config"])
-        .arg(path)
+        .args(["up", "fixture"])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -238,25 +249,40 @@ fn failure(mode: &str, stage: &str) {
         decoy_release.send(()).unwrap();
         decoy.join().unwrap();
     }
+    if mode == "invalid" {
+        let log = f.command().args(["logs", "fixture"]).output().unwrap();
+        let log = String::from_utf8(log.stdout).unwrap();
+        assert!(
+            log.contains("Configuration accepted") && log.contains("Cleanup complete"),
+            "{log}"
+        );
+        assert!(!log.contains("fixture-secret"));
+    }
+    if mode == "exit" {
+        let log = f.command().args(["logs", "fixture"]).output().unwrap();
+        let log = String::from_utf8(log.stdout).unwrap();
+        assert!(log.contains("Xray reported a refused connection"), "{log}");
+        assert!(!log.contains("fixture-secret"));
+    }
     assert!(text.contains(stage), "{text}");
     assert!(!text.contains("fixture-secret"));
     assert!(!text.contains(f.0.to_str().unwrap()));
 }
 #[test]
 fn unsupported_version() {
-    failure("unsupported", "UnsupportedVersion");
+    failure("unsupported", "xray version");
 }
 #[test]
 fn validation_timeout() {
-    failure("stall", "Validation");
+    failure("stall", "xray run -test");
 }
 #[test]
 fn sanitized_validation_failure() {
-    failure("invalid", "Validation");
+    failure("invalid", "xray run -test");
 }
 #[test]
 fn foreign_listener() {
-    failure("foreign", "ProxyPortOccupied");
+    failure("foreign", "port had a listener");
 }
 #[test]
 fn foreign_after_launch_does_not_establish_listener_ownership() {
@@ -267,11 +293,11 @@ fn foreign_after_launch_does_not_establish_listener_ownership() {
 }
 #[test]
 fn rejected_method() {
-    failure("reject", "Readiness");
+    failure("reject", "loopback listener");
 }
 #[test]
 fn early_exit() {
-    failure("exit", "Exited");
+    failure("exit", "engine and port");
 }
 #[test]
 fn launch_uses_validated_snapshot_and_resolved_executable() {
@@ -280,16 +306,16 @@ fn launch_uses_validated_snapshot_and_resolved_executable() {
 
 #[test]
 fn missing_engine() {
-    failure("missing", "MissingBinary");
+    failure("missing", "on PATH");
 }
 #[test]
 fn exit_during_negotiation() {
-    failure("exit-probe", "Exited");
+    failure("exit-probe", "engine and port");
 }
 
 #[test]
 fn exit_during_http_negotiation() {
-    failure("http-exit-probe", "Exited");
+    failure("http-exit-probe", "engine and port");
 }
 
 fn new_port() -> u16 {
@@ -322,7 +348,7 @@ fn simultaneous_first_clients_survive_disconnect_and_share_one_child() {
         .current_dir(&f.0)
         .env("PATH", &f.0)
         .env("TMPDIR", &f.0)
-        .args(["up", "--config", "input.json"])
+        .args(["up", "fixture"])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -389,21 +415,10 @@ fn shutdown_retains_failed_file_cleanup_and_accepts_retry() {
     assert!(human.status.success());
     assert!(human.stderr.is_empty());
     let human = String::from_utf8(human.stdout).unwrap();
-    assert!(human.starts_with("Failed\n"));
+    assert!(human.contains("failed"));
     assert!(human.contains("Retry moth down"));
-    assert!(
-        human
-            .lines()
-            .any(|line| line.starts_with("Outstanding") && line.contains("private config copy")),
-        "{human}"
-    );
     assert!(!human.contains(snapshot.to_str().unwrap()));
-    let rejected = f
-        .command()
-        .args(["up", "--config"])
-        .arg(&path)
-        .output()
-        .unwrap();
+    let rejected = f.command().args(["up", "fixture"]).output().unwrap();
     assert!(!rejected.status.success());
     fs::remove_dir(snapshot).unwrap();
     let retry = f.command().arg("down").output().unwrap();
@@ -472,8 +487,7 @@ fn unavailable_bootstrap_has_a_deadline_and_can_be_retried() {
         .command()
         .env("PATH", &f.0)
         .env("TMPDIR", &f.0)
-        .args(["up", "--config"])
-        .arg(path)
+        .args(["up", "fixture"])
         .output()
         .unwrap();
     assert!(
@@ -542,99 +556,6 @@ fn stale_socket_is_reported_and_preserved() {
     fs::remove_file(socket).unwrap();
 }
 
-#[test]
-fn profile_bootstrap_and_switch_keep_generation_identity() {
-    let f = Fixture::new();
-    let port = TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
-    let config = f.config(port);
-    std::os::unix::fs::symlink(
-        concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/xray.py"),
-        f.0.join("xray"),
-    )
-    .unwrap();
-    fs::write(f.0.join("mode"), "normal").unwrap();
-    let cli = |args: &[&str]| {
-        f.command()
-            .env("PATH", &f.0)
-            .env("TMPDIR", &f.0)
-            .env("MOTH_CATALOG_DIR", f.0.join("catalog"))
-            .args(args)
-            .output()
-            .unwrap()
-    };
-    let add = || {
-        String::from_utf8(
-            cli(&[
-                "profile",
-                "add",
-                "--config",
-                config.to_str().unwrap(),
-                "--name",
-                "Lab",
-            ])
-            .stdout,
-        )
-        .unwrap()
-        .trim()
-        .to_owned()
-    };
-    let a = add();
-    let b = add();
-    let up = cli(&["up", "--profile", &a]);
-    assert!(up.status.success());
-    assert!(up.stderr.is_empty());
-    let summary = String::from_utf8(up.stdout).unwrap();
-    assert!(summary.starts_with("Connected · Lab\n"));
-    assert!(summary.contains(&format!("Profile ID       {a}")));
-    assert!(summary.contains("Local proxy      Ready"));
-    let old = f.status();
-    assert_eq!(old["profile"]["id"], a);
-    let missing_catalog = f.0.join("missing-catalog");
-    let human = f
-        .command()
-        .env("MOTH_CATALOG_DIR", &missing_catalog)
-        .arg("status")
-        .output()
-        .unwrap();
-    assert!(human.status.success());
-    assert!(human.stderr.is_empty());
-    assert!(
-        String::from_utf8(human.stdout)
-            .unwrap()
-            .starts_with(&format!("Connected · {a}\n"))
-    );
-    assert!(!missing_catalog.exists());
-    assert!(cli(&["up", "--profile", &a]).status.success());
-    assert_eq!(f.status(), old);
-    assert!(cli(&["switch", "--profile", &a]).status.success());
-    assert_eq!(f.status()["generation"], old["generation"]);
-    fs::write(f.0.join("mode"), "unsupported").unwrap();
-    assert!(!cli(&["switch", "--profile", &b]).status.success());
-    assert_eq!(f.status(), old);
-    fs::write(f.0.join("mode"), "normal").unwrap();
-    assert!(cli(&["switch", "--profile", &b]).status.success());
-    assert_eq!(f.status()["profile"]["id"], b);
-    assert_ne!(f.status()["generation"], old["generation"]);
-    assert!(cli(&["profile", "remove", &b]).status.success());
-    assert_eq!(f.status()["profile"]["id"], b);
-    let status = cli(&["status"]);
-    assert!(status.status.success());
-    assert!(status.stderr.is_empty());
-    let status = String::from_utf8(status.stdout).unwrap();
-    assert!(
-        status.starts_with(&format!("Connected · {b}\n")),
-        "{status:?}"
-    );
-    let down = cli(&["down"]);
-    assert!(down.status.success());
-    assert!(down.stderr.is_empty());
-    assert_eq!(down.stdout, b"Disconnected\n");
-}
-
 fn http_config(f: &Fixture, port: u16) -> PathBuf {
     let path = f.config(port);
     let mut value: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
@@ -666,9 +587,9 @@ fn http_probe_rejects_malformed_local_response_and_settles_cancelled_socket() {
         let err = String::from_utf8_lossy(&out.stderr);
         assert!(
             err.contains(if mode == "http-pause" {
-                "Cancelled"
+                "cancelled"
             } else {
-                "ReadinessRejected"
+                "loopback listener"
             }),
             "{err}"
         );
@@ -685,7 +606,7 @@ fn http_probe_refuses_a_foreign_listener() {
     assert!(!wait(&mut up).success());
     assert!(
         String::from_utf8_lossy(&up.wait_with_output().unwrap().stderr)
-            .contains("ProxyPortOccupied")
+            .contains("port had a listener")
     );
     assert!(!f.0.join("launches").exists());
     assert!(std::net::TcpStream::connect(listener.local_addr().unwrap()).is_ok());
@@ -693,4 +614,78 @@ fn http_probe_refuses_a_foreign_listener() {
     assert_eq!(status["version"], 1);
     assert_eq!(status["failure"], "endpoint_conflict");
     assert_eq!(status["fault_detail"], "proxy_port_occupied");
+}
+
+#[test]
+fn named_profile_can_be_reconnected_and_removed_while_serving() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Fixture::new();
+    let store_path = f.0.join("profiles");
+    let store = moth_profiles::catalog::Store::open(store_path.clone()).unwrap();
+    let mut ports = vec![];
+    let mut document = String::new();
+    for name in ["home", "office"] {
+        let port = TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let file = f.config(port);
+        let target = store_path.join(format!("{name}.json"));
+        fs::rename(file, &target).unwrap();
+        fs::set_permissions(target, fs::Permissions::from_mode(0o600)).unwrap();
+        ports.push(port);
+        document.push_str(&format!("[profiles.{name}]\nfile='{name}.json'\n"));
+    }
+    let base = store.save(&store.named().unwrap(), &document).unwrap();
+    std::os::unix::fs::symlink(
+        concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/xray.py"),
+        f.0.join("xray"),
+    )
+    .unwrap();
+    fs::write(store_path.join("mode"), "trojan").unwrap();
+    let cli = |args: &[&str]| {
+        f.command()
+            .env("MOTH_CATALOG_DIR", &store_path)
+            .env("PATH", &f.0)
+            .env("TMPDIR", &f.0)
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    for (name, port) in ["home", "office"].into_iter().zip(ports) {
+        let up = cli(&["up", name]);
+        assert!(
+            up.status.success(),
+            "{}",
+            String::from_utf8_lossy(&up.stderr)
+        );
+        assert!(
+            String::from_utf8_lossy(&up.stdout).contains(&format!("socks5://127.0.0.1:{port}"))
+        );
+        let gen_before = f.status()["generation"].clone();
+        assert!(cli(&["up", name]).status.success());
+        assert_eq!(gen_before, f.status()["generation"]);
+    }
+    store.save(&base, "").unwrap();
+    assert!(String::from_utf8_lossy(&cli(&["status"]).stdout).contains("office"));
+    assert!(cli(&["down"]).status.success());
+    assert!(f.stop_daemon("-TERM"));
+    let logs = cli(&["logs", "office"]);
+    assert!(
+        logs.status.success(),
+        "{}",
+        String::from_utf8_lossy(&logs.stderr)
+    );
+    let history = String::from_utf8(logs.stdout).unwrap();
+    for expected in [
+        "office",
+        "Configuration accepted",
+        "Starting Xray",
+        "Local proxy ready",
+        "Cleanup complete",
+    ] {
+        assert!(history.contains(expected), "{history}");
+    }
+    assert!(!history.contains("fixture-secret"));
 }
