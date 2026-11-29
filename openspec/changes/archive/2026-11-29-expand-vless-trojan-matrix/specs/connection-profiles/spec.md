@@ -33,7 +33,7 @@ TLS rows include sni, fp, alpn and pcs. REALITY rows include sni, fp, pbk, sid a
 | Extension family | Target settings and applicability |
 | --- | --- |
 | VLESS identity and encryption | Xray-compatible custom user IDs and client-side VLESS Encryption strings alongside UUID and `none`. Reject these fields on Trojan. |
-| gRPC | Both protocols with TLS or REALITY. Cover explicit `gun`, `multi`, upstream `guna`, service name and authority wherever the pinned engine implements the requested mode. |
+| gRPC | Both protocols with TLS or REALITY. Cover explicit `gun`, `multi`, upstream `guna`, service name and authority wherever the pinned engine implements the requested mode. An omitted or empty `serviceName` selects the default gRPC service. |
 | WebSocket | Both protocols over TLS. Cover exporter forms for early-data length and header, including encoded path conventions where equivalent. Preserve literal path queries on existing links. |
 | XHTTP | Both protocols across existing modes and security rows. Cover inline `extra` for headers, padding ranges, upload size/interval, multiplexing and split download settings. Validate each nested key and endpoint. |
 | TLS and REALITY | Both protocols on compatible transports. Cover additional engine fingerprints, explicit ALPN lists, TLS `vcn`, inline `ech` and REALITY `pqv`. Maintain certificate and peer verification. |
@@ -51,3 +51,8 @@ For each extension Moth SHALL support the combinations exported by the reference
 - **WHEN** a combination is documented as supported
 - **THEN** a synthetic fixture SHALL import the profile, pass checked startup, deliver a request through its SOCKS inbound to an independent loopback origin and verify resource release.
 - **AND** each advertised option SHALL have a decoded-config assertion and a peer observation or negative control where the option changes authentication, negotiation or routing.
+
+#### Scenario: Report an active mKCP session
+
+- **WHEN** a current CLI reads status for a verified mKCP session
+- **THEN** the session identity reports transport `kcp`. Users SHALL upgrade the CLI and daemon together before activating mKCP because a previous client can reject this transport value.

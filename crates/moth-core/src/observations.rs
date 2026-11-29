@@ -31,6 +31,7 @@ pub enum Transport {
     Httpupgrade,
     Grpc,
     Xhttp,
+    Kcp,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

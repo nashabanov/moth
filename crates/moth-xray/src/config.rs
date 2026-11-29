@@ -1,7 +1,14 @@
+mod options;
+use base64::{
+    Engine,
+    engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
+};
 use moth_core::{
     lifecycle::{Fault, Input},
     observations::{Outbound as VerifiedOutbound, OutboundProtocol, Protocol, Security, Transport},
 };
+use options::{Extra, FinalMask, Raw};
+pub use options::{parse_extra, parse_final_mask};
 use serde::Deserialize;
 use std::net::{IpAddr, SocketAddr};
 
@@ -67,10 +74,6 @@ enum Servers {
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-#[expect(
-    dead_code,
-    reason = "Accepted JSON fields are validated by deserialization and passed verbatim to Xray."
-)]
 struct FlatVless {
     address: String,
     port: u16,
@@ -94,10 +97,6 @@ struct Vless {
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-#[expect(
-    dead_code,
-    reason = "Accepted JSON fields are validated by deserialization and passed verbatim to Xray."
-)]
 struct User {
     id: String,
     encryption: Option<String>,
@@ -121,6 +120,10 @@ struct Stream {
     ws_settings: Option<HttpTransport>,
     httpupgrade_settings: Option<HttpTransport>,
     grpc_settings: Option<Grpc>,
+    kcp_settings: Option<Kcp>,
+    finalmask: Option<FinalMask>,
+    #[serde(alias = "tcpSettings")]
+    raw_settings: Option<Raw>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -129,6 +132,8 @@ struct Stream {
     reason = "Accepted JSON fields are validated by deserialization and passed verbatim to Xray."
 )]
 struct Tls {
+    verify_peer_cert_by_name: Option<String>,
+    ech_config_list: Option<String>,
     pinned_peer_cert_sha256: Option<String>,
     server_name: Option<String>,
     fingerprint: Option<String>,
@@ -147,11 +152,15 @@ struct Reality {
     password: Option<String>,
     short_id: Option<String>,
     spider_x: Option<String>,
+    mldsa65_verify: Option<String>,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Xhttp {
+    #[serde(flatten)]
+    inline: Extra,
+    extra: Option<Extra>,
     host: String,
     path: String,
     mode: String,
@@ -166,8 +175,101 @@ struct HttpTransport {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct Grpc {
-    service_name: String,
+    #[serde(rename = "multiMode")]
+    _multi_mode: Option<bool>,
+    #[serde(default, rename = "serviceName")]
+    _service_name: String,
     authority: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Kcp {
+    mtu: Option<u32>,
+    tti: Option<u32>,
+}
+
+impl Xhttp {
+    fn valid(&self, allow_split: bool) -> bool {
+        valid_host_header(&self.host)
+            && self.path.starts_with('/')
+            && matches!(
+                self.mode.as_str(),
+                "auto" | "packet-up" | "stream-up" | "stream-one"
+            )
+            && match &self.extra {
+                Some(extra) => {
+                    self.inline.empty() && extra.valid(allow_split && self.mode != "stream-one")
+                }
+                None => self.inline.valid(allow_split && self.mode != "stream-one"),
+            }
+    }
+}
+
+pub fn valid_ech(value: &str) -> bool {
+    STANDARD
+        .decode(value)
+        .is_ok_and(|b| b.len() > 6 && usize::from(u16::from_be_bytes([b[0], b[1]])) == b.len() - 2)
+}
+pub fn valid_pqv(value: &str) -> bool {
+    URL_SAFE_NO_PAD.decode(value).is_ok_and(|b| b.len() == 1952)
+}
+impl Tls {
+    fn valid(&self) -> bool {
+        self.ech_config_list.as_deref().is_none_or(valid_ech)
+            && self.verify_peer_cert_by_name.as_deref().is_none_or(|s| {
+                s.split(',').all(|v| {
+                    !v.is_empty()
+                        && !v.eq_ignore_ascii_case("fromMitm")
+                        && v.bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b".:-".contains(&b))
+                })
+            })
+    }
+}
+impl Reality {
+    fn valid(&self) -> bool {
+        self.mldsa65_verify.as_deref().is_none_or(valid_pqv)
+    }
+}
+pub fn valid_vless_encryption(value: &str) -> bool {
+    if value == "none" {
+        return true;
+    }
+    let mut parts = value.split('.');
+    if parts.next() != Some("mlkem768x25519plus")
+        || !matches!(parts.next(), Some("native" | "xorpub" | "random"))
+        || !matches!(parts.next(), Some("0rtt" | "1rtt"))
+    {
+        return false;
+    }
+    let mut keys = 0;
+    let mut total = 0u32;
+    for (i, part) in parts.enumerate() {
+        if part.len() >= 20 {
+            if !URL_SAFE_NO_PAD
+                .decode(part)
+                .is_ok_and(|v| matches!(v.len(), 32 | 1184))
+            {
+                return false;
+            }
+            keys += 1;
+        } else {
+            let mut values = part.split('-').map(str::parse::<u32>);
+            let (Some(Ok(chance)), Some(Ok(lo)), Some(Ok(hi)), None) =
+                (values.next(), values.next(), values.next(), values.next())
+            else {
+                return false;
+            };
+            if keys > 0 || chance > 100 || lo > hi || (i == 0 && (chance != 100 || lo < 35)) {
+                return false;
+            }
+            if i % 2 == 0 {
+                total = total.saturating_add(hi);
+            }
+        }
+    }
+    keys > 0 && total <= 65553
 }
 
 impl Stream {
@@ -177,7 +279,24 @@ impl Stream {
         if (network != "xhttp" && self.xhttp_settings.is_some())
             || (network != "ws" && self.ws_settings.is_some())
             || (network != "httpupgrade" && self.httpupgrade_settings.is_some())
+            || (network != "kcp" && self.kcp_settings.is_some())
             || (network != "grpc" && self.grpc_settings.is_some())
+        {
+            return false;
+        }
+        if self.tls_settings.as_ref().is_some_and(|v| !v.valid())
+            || self.reality_settings.as_ref().is_some_and(|v| !v.valid())
+            || self.finalmask.as_ref().is_some_and(|v| !v.valid(network))
+            || self
+                .raw_settings
+                .as_ref()
+                .is_some_and(|v| !matches!(network, "raw" | "tcp") || !v.valid())
+        {
+            return false;
+        }
+        if (self.tls_settings.is_some() && security != Some("tls"))
+            || (self.reality_settings.is_some() && security != Some("reality"))
+            || (security == Some("reality") && self.reality_settings.is_none())
         {
             return false;
         }
@@ -187,38 +306,65 @@ impl Stream {
         if flow.is_some_and(|flow| !flow.is_empty()) {
             return false;
         }
-        if (self.tls_settings.is_some() && security != Some("tls"))
-            || (self.reality_settings.is_some() && security != Some("reality"))
-            || (security == Some("reality") && self.reality_settings.is_none())
-        {
-            return false;
-        }
         match network {
-            "xhttp" => {
-                matches!(security, Some("tls" | "reality"))
-                    && self.xhttp_settings.as_ref().is_some_and(|settings| {
-                        valid_host_header(&settings.host)
-                            && settings.path.starts_with('/')
-                            && matches!(
-                                settings.mode.as_str(),
-                                "auto" | "packet-up" | "stream-up" | "stream-one"
-                            )
+            "kcp" => {
+                matches!(security, Some("none" | "tls"))
+                    && self.kcp_settings.as_ref().is_none_or(|k| {
+                        k.mtu.is_none_or(|v| (21..=65507).contains(&v))
+                            && k.tti.is_none_or(|v| (10..=1000).contains(&v))
                     })
             }
-            "ws" => security == Some("tls") && valid_http_options(self.ws_settings.as_ref()),
+            "xhttp" => {
+                matches!(security, Some("none" | "tls" | "reality"))
+                    && self
+                        .xhttp_settings
+                        .as_ref()
+                        .is_some_and(|settings| settings.valid(true))
+            }
+            "ws" => {
+                matches!(security, Some("none" | "tls"))
+                    && valid_http_options(self.ws_settings.as_ref())
+                    && self
+                        .ws_settings
+                        .as_ref()
+                        .and_then(|s| s.path.as_deref())
+                        .is_none_or(|p| websocket_early_data(p).is_ok())
+            }
             "httpupgrade" => {
-                security == Some("tls") && valid_http_options(self.httpupgrade_settings.as_ref())
+                matches!(security, Some("none" | "tls"))
+                    && valid_http_options(self.httpupgrade_settings.as_ref())
             }
             "grpc" => {
-                security == Some("tls")
+                matches!(security, Some("none" | "tls" | "reality"))
                     && self.grpc_settings.as_ref().is_some_and(|settings| {
-                        !settings.service_name.is_empty()
-                            && settings.authority.as_deref().is_none_or(valid_host_header)
+                        settings.authority.as_deref().is_none_or(valid_host_header)
                     })
             }
             _ => false,
         }
     }
+}
+
+/// Xray consumes ed from the query inside the WebSocket path.
+pub fn websocket_early_data(path: &str) -> Result<Option<u32>, &'static str> {
+    let path = path.split('#').next().unwrap_or(path);
+    let Some((_, query)) = path.split_once('?') else {
+        return Ok(None);
+    };
+    let mut result = None;
+    for (key, value) in url::form_urlencoded::parse(query.as_bytes()) {
+        if key == "ed" {
+            if result.is_some() {
+                return Err("ed: early-data length appears more than once.");
+            }
+            result = Some(
+                value
+                    .parse()
+                    .map_err(|_| "ed: expected a nonnegative integer.")?,
+            );
+        }
+    }
+    Ok(result)
 }
 
 fn valid_http_options(settings: Option<&HttpTransport>) -> bool {
@@ -293,7 +439,12 @@ pub(crate) fn proxy_endpoint(bytes: &[u8]) -> Result<ProxyEndpoint, Fault> {
                 vnext: Some([s]),
                 servers: None,
             }),
-        ) if !s.users[0].id.is_empty() => {
+        ) if !s.users[0].id.is_empty()
+            && s.users[0]
+                .encryption
+                .as_deref()
+                .is_none_or(valid_vless_encryption) =>
+        {
             let [user] = s.users;
             (s.address, s.port, user.flow)
         }
@@ -309,7 +460,11 @@ pub(crate) fn proxy_endpoint(bytes: &[u8]) -> Result<ProxyEndpoint, Fault> {
         {
             (s.address, s.port, None)
         }
-        ("vless", Servers::Vless(s)) if !s.id.is_empty() => (s.address, s.port, s.flow),
+        ("vless", Servers::Vless(s))
+            if !s.id.is_empty() && s.encryption.as_deref().is_none_or(valid_vless_encryption) =>
+        {
+            (s.address, s.port, s.flow)
+        }
         _ => return Err(Fault::InvalidConfig),
     };
     if outbound
@@ -338,6 +493,7 @@ pub(crate) fn proxy_endpoint(bytes: &[u8]) -> Result<ProxyEndpoint, Fault> {
             Some("ws") => Transport::Ws,
             Some("httpupgrade") => Transport::Httpupgrade,
             Some("grpc") => Transport::Grpc,
+            Some("kcp") => Transport::Kcp,
             Some("xhttp") => Transport::Xhttp,
             Some("raw") => Transport::Raw,
             _ => Transport::Tcp,

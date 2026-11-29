@@ -5,6 +5,7 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+base64.workspace = true
 libc.workspace = true
 moth-core.workspace = true
 reqwest = { workspace = true, features = ["socks"] }

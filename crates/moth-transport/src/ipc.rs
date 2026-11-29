@@ -223,7 +223,7 @@ impl From<Snapshot> for Status {
                     format!("{scheme}://{address}")
                 }),
             observations: None,
-            identity: None,
+            identity: (s.identity != SessionIdentity::default()).then_some(s.identity),
             profile: s.profile,
             generation: s.generation,
             phase: s.phase,
@@ -256,8 +256,6 @@ impl Status {
             },
             outstanding,
             observations: Some(observations),
-            identity: (snapshot.identity != SessionIdentity::default())
-                .then_some(snapshot.identity),
             ..snapshot.into()
         }
     }

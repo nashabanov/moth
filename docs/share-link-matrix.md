@@ -1,0 +1,60 @@
+# Share-link compatibility evidence
+
+Moth imports one named, self-contained VLESS or Trojan client. This inventory applies to Xray 26.11.9, revision [676eaf6](https://github.com/XTLS/Xray-core/tree/676eaf66f8f05d4d558ee7a74b4736623d3feeb9). The initial release covered 28 transport, security, mode and flow combinations. The fixture retains those cases and exercises the additions through the same editor.
+
+## Reference mappings
+
+The VLESS convention was read on 2026-11-29. For both schemes, the libXray comparison traces `generate_share.go`, `parse_share.go`, `transport_build.go`, `stream.go` and the JSON projection in `marshal_share.go`. The v2rayN comparison follows `VLESSFmt` and `TrojanFmt` into `BaseFmt.ToUriQuery` and `ResolveUriQuery`. Neither client guarantees that an arbitrary embedded JSON object will work with a particular engine. [VLESS convention](https://github.com/XTLS/Xray-core/discussions/716) · [libXray 6e33510](https://github.com/XTLS/libXray/tree/6e33510350d18a9b906495ff81ae9eb572144ddd/share) · [v2rayN b8611c4](https://github.com/2dust/v2rayN/tree/b8611c4ae9fcd2750d04642268624b0c1e079aea/v2rayN/ServiceLib/Handler/Fmt)
+
+The examples below show URI components. For instance, `type=kcp&mtu=1350&tti=30` gives the complete link `trojan://fixture@localhost:443?type=kcp&mtu=1350&tti=30`. Use `vless://fixture@localhost:443?security=tls` for the VLESS equivalent. The peer fixture builds the full synthetic links, including generated keys and percent-encoded JSON, before passing them to `moth edit`. [Peer fixture](../tests/fixtures/profile_peer.py)
+
+| Wire input | Applicability and default | Xray field and example |
+| --- | --- | --- |
+| User info, host, port, fragment | Both schemes require a credential, host and explicit port. The TOML table supplies the display name. | VLESS `id` accepts UUIDs and custom IDs of 1–30 UTF-8 bytes, e.g. `fixture%40user`. Trojan `password` preserves reserved characters, e.g. `p%40%3A%2F%2B`. Bracket IPv6 hosts. |
+| `encryption` | VLESS, default `none`. Trojan rejects it. | `settings.encryption`. The fixture generates both X25519 and ML-KEM authentication with `xray vlessenc`. An incorrect key must fail. |
+| `flow` | VLESS raw TLS/REALITY, default empty. | `settings.flow`. Both `xtls-rprx-vision` and the v2rayN client suffix `xtls-rprx-vision-udp443` carry the TCP test request. The local SOCKS listener only serves TCP. |
+| `type` | Both, default raw. | `network`. `tcp/raw`, `ws/websocket`, `httpupgrade`, `grpc` (reader alias `gun`), `xhttp/splithttp`, `kcp/mkcp`. |
+| `security` | Trojan defaults to TLS. VLESS requires an explicit value. Plaintext always requires `security=none`. | `streamSettings.security`. TLS works with all six transports. REALITY works with raw, gRPC and XHTTP. |
+| `headerType`, `host`, `path` | Raw defaults to no header. Both clients encode HTTP header host/path lists with commas. | `headerType=http&host=localhost&path=%2Fmatrix` produces `rawSettings.header.request.headers.Host` and `request.path` arrays. |
+| `host`, `path`, `ed`, `eh` | WebSocket, HTTPUpgrade and XHTTP default to an empty host and path `/`. WebSocket early data defaults off. | Per-transport `host/path`. Both pinned exporters carry the WebSocket path. Xray reads `path=%2Ffixture%3Fed%3D2048`. Moth also accepts `ed=2048&eh=Sec-WebSocket-Protocol`; each length has one source. This header is fixed in Xray. Other path query parameters survive import. |
+| `serviceName`, `authority`, `mode` | An empty or omitted service name selects the Xray default. The REALITY/gun cases exercise both encodings. Authority defaults to engine selection. The default mode is `gun`. | `grpcSettings`. `type=grpc&serviceName=fixture%2Fecho&authority=localhost&mode=multi` selects `multiMode=true`. An HTTP/2 observer checks the authority and distinguishes the Tun and TunMulti methods. |
+| `mode`, `extra` | XHTTP defaults to `auto`. The other modes are `packet-up`, `stream-up` and `stream-one`. | `xhttpSettings.mode/extra`. `extra=%7B%22xPaddingBytes%22%3A%22128-256%22%7D`. The split fixture constructs a complete inline second stream and records the upload and download separately. |
+| `mtu`, `tti` | mKCP. Xray defaults to 1350 bytes and 50 ms. Moth admits MTU 21–65507 and TTI 10–1000. | `kcpSettings`. `type=mkcp&mtu=1350&tti=30`. v2rayN writes MTU; libXray writes both. |
+| `sni`, `fp` | TLS and REALITY default to the server address and Chrome. | `serverName/fingerprint`. Examples include `sni=localhost&fp=qq` and `fp=360`. TLS `fp=unsafe` selects Xray's native Go TLS handshake. Certificate verification still applies. |
+| `alpn`, `pcs`, `vcn` | Optional TLS fields. The engine supplies ALPN defaults. | `alpn`, `pinnedPeerCertSha256`, `verifyPeerCertByName`. Lists use commas. Pins are 64 hex digits per digest. The fixture combines a CA pin, `vcn=localhost`, a different SNI and `alpn=fixture,http%2F1.1`. The peer accepts only `fixture`. A leaf pin directly authenticates that leaf in Xray; use a CA pin to also require a name check. |
+| `ech` | TLS, optional inline base64 ECHConfigList. | `tlsSettings.echConfigList`. The fixture URL-encodes the public list from `xray tls ech`. A different list must fail delivery. |
+| `pbk`, `sid`, `spx`, `pqv` | REALITY requires a 32-byte unpadded base64url public key. Short ID defaults empty, spider path defaults to the engine path, and ML-DSA verification defaults off. | `password`, `shortId`, `spiderX`, `mldsa65Verify`. Example optional fields are `sid=ab&spx=%2Ffixture`. For `pqv`, the fixture encodes the 1952-byte verification key from `xray mldsa65` and checks an unrelated key fails. |
+| `fm` | Optional inline FinalMask. The fixture pairs raw TCP and mKCP masks with matching peers. | `streamSettings.finalmask`. Encode the JSON as one query value, e.g. `{"udp":[{"type":"salamander","settings":{"password":"fixture"}}]}`. The mask list has a typed settings object for each entry. |
+
+## Nested settings and exclusions
+
+XHTTP accepts ordinary HTTP headers, positive `xPaddingBytes` and `scMaxEachPostBytes`, nonnegative `scMinPostsIntervalMs`, and `xmux` fields `maxConcurrency`, `maxConnections`, `cMaxReuseTimes`, `hMaxRequestTimes`, `hMaxReusableSecs` and `hKeepAlivePeriod`. Ranges are ordered 32-bit integers or strings such as `"128-256"`. A split uses an explicit second address and port, XHTTP transport settings, and inline TLS or REALITY client security. A second split cannot be nested. The independently observed split uses packet-up and TLS on both legs. Unlisted nested fields, duplicate headers or members, conflicting multiplexing limits and external files are rejected before publication.
+
+| Input | Disposition on the pinned revisions |
+| --- | --- |
+| `type=http/h2/h3/quic`, or REALITY on WS, HTTPUpgrade or mKCP | Engine exclusions. The transport builder removes the old HTTP and QUIC transports and restricts REALITY to raw, gRPC and XHTTP. The fixture reproduces the WS, HTTPUpgrade, HTTP and QUIC rejections with engine preflight. |
+| `mode=guna` | The convention lists it. libXray's reader rejects it. Xray's gRPC config selects the wire method with one Boolean and has no guna codec selection. |
+| Legacy mKCP `seed` or a nonempty legacy `headerType` other than `none` | v2rayN still writes them. The engine's KCP builder reads neither setting when building the transport. Use an explicit tested FinalMask with the matching peer. |
+| `allowInsecure=1`, `insecure=1` | v2rayN Trojan can write both spellings. Moth rejects verification bypass. |
+| Resolver URLs in `ech`, file-backed keys, XDrive | Import requires self-contained settings. v2rayN can emit `type=xdrive` but its URI writer emits no XDrive service configuration. A cloud account, a shared directory or a template cannot be reconstructed from that link. |
+| Hysteria transport or a Hysteria-specific link | libXray also handles a separate Hysteria scheme. The generic VLESS/Trojan writer does not encode the required Hysteria v2 settings. |
+| Custom WS early-data header | Xray reads and writes `Sec-WebSocket-Protocol` for early data. An arbitrary header cannot select this feature. |
+| Other FinalMask objects and XHTTP extensions | Both exporters can carry arbitrary JSON. Additional TCP/UDP mask types, QUIC settings, custom headers with scripted transforms and XHTTP H2 tuning have no published forwarding row. Admission requires a typed schema and a compatible independent peer or observer for the requested effect. Script execution, resolver services and external files are outside the self-contained client contract. |
+
+## Reproduce the evidence
+
+Run `cargo test --locked --test profiles local_xray_peers -- --ignored --nocapture` on macOS with Xray 26.11.9, OpenSSL, Node.js, Python 3.11+ and curl. Each case edits an isolated catalog, preflights the generated client, starts the peer and client, completes SOCKS negotiation, and checks delivery to a loopback HTTP origin. Negative controls change one credential, key, name or peer at a time. Every owned child is reaped and the TCP or UDP ports are rebound after teardown. The mKCP named activation case also reopens a pinned file after its source disappears, checks the transport in status JSON and disconnects the daemon.
+
+For one case after `cargo build --locked`, run `python3 tests/fixtures/profile_peer.py target/debug/moth vless/xhttp/tls/packet-up/split`. macOS 27.0.1 (26A434), arm64, was the test environment on 2026-11-29. The matrix contains 62 transport, security, mode and flow cases (including the original 28) and 65 option cases. To exercise catalog migration in the same run, set `MOTH_MATRIX_PREVIOUS_BINARY` to the absolute path of a Moth binary built from revision `1f5020d`. The previous binary publishes a file-backed Trojan profile, and the current binary reopens and activates the same revision after the source file is removed. A successful handshake with a randomized fingerprint samples the chosen ClientHello for that run.
+
+### Limits of the measurements
+
+The extra-option cases cover both schemes, all four XHTTP modes and all three outer security settings. The split-download case independently observes a labelled POST on the upload endpoint and a GET on a different TLS endpoint. For mKCP the fixture uses a UDP socket between the Xray processes and rebinds that UDP port after both processes exit. The wrong-key controls for VLESS Encryption, REALITY ML-DSA, ECH and FinalMask require a failed client request and no matching receipt at the independent origin. The certificate-name control uses a pinned CA and a deliberately different name. The raw-header observer reads the path and Host, and the fingerprint observer records the selected cipher in the Xray peer’s TLS ServerHello.
+
+The following candidate rows are excluded from the published set pending the specified trials.
+
+| Candidate | Prerequisite and pass criterion |
+| --- | --- |
+| FinalMask QUIC parameters, port hopping and DNS/ICMP carriers | Provide a compatible underlying transport, a controlled resolver or privileged isolated interfaces as applicable, and an independent port/packet witness. Require the requested carrier, delivery and complete teardown on successful and mismatched settings. No raw sockets or resolver services run in the routine suite. |
+| Arbitrary FinalMask TCP fragments, generated noise and custom header programs | Enumerate the non-executable, self-contained subset before import. A packet-level observer must distinguish the requested fragment/header from an unmodified control, under cancellation as well as success. Scripts and external resources are excluded. The measured variants are password-based Sudoku on raw TCP and mKCP, plus Salamander and mkcp-legacy on mKCP. |
+| Per-version ClientHello aliases, split download via a different REALITY peer, and XHTTP H2 tuning | Capture the requested ClientHello or HTTP/2 setting at the matching peer. For a REALITY download leg require two separately attributed receipts and failure when only its verification key changes. The current split test verifies independent TLS endpoints. |

@@ -309,19 +309,12 @@ fn invalid_grpc_link_reports_each_incompatible_parameter_together() {
     let base = store
         .save(&store.named().unwrap(), &document("existing"))
         .unwrap();
-    let doc = "# review\n[profiles.office]\nurl='trojan://secret@private.invalid:443?type=grpc&mode=gun&serviceName=&security=reality'";
+    let doc = "# review\n[profiles.office]\nurl='trojan://secret@private.invalid:443?type=grpc&mode=guna&serviceName=&security=invalid'";
     let error = store.save(&base, doc).err().unwrap().to_string();
-    for expected in [
-        "line 3",
-        "security",
-        "gRPC",
-        "TLS",
-        "serviceName",
-        "nonempty",
-        "mode",
-    ] {
+    for expected in ["line 3", "security", "gRPC", "TLS", "mode"] {
         assert!(error.contains(expected), "{error}");
     }
+    assert!(!error.contains("serviceName"));
     assert!(!error.contains("secret") && !error.contains("private.invalid"));
     assert_eq!(store.named().unwrap().rows(), base.rows());
 }

@@ -21,4 +21,4 @@ A provider can export a working Xray profile that Moth rejects because a single 
 
 ## Impact
 
-The implementation affects `moth-profiles`, `moth-xray`, the profile peer fixture and the README compatibility tables. The engine baseline is Xray 26.11.9. The catalog format, IPC and lifecycle APIs need no changes.
+The implementation affects `moth-profiles`, `moth-xray`, the profile peer fixture and the README compatibility tables. The engine baseline is Xray 26.11.9. Status gains the transport value `kcp`. Update the CLI and daemon together for mKCP sessions because earlier clients reject unknown transport values. The catalog format and lifecycle requests retain their existing representations.

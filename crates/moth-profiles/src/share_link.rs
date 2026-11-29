@@ -41,9 +41,10 @@ fn transport(value: &str) -> Result<&'static str, String> {
         "tcp" | "raw" => Ok("raw"),
         "ws" | "websocket" => Ok("ws"),
         "httpupgrade" => Ok("httpupgrade"),
-        "grpc" => Ok("grpc"),
+        "grpc" | "gun" => Ok("grpc"),
+        "kcp" | "mkcp" => Ok("kcp"),
         "xhttp" | "splithttp" => Ok("xhttp"),
-        _ => Err("type: expected raw, ws, httpupgrade, grpc or xhttp.".into()),
+        _ => Err("type: expected raw, ws, httpupgrade, grpc, kcp or xhttp.".into()),
     }
 }
 
@@ -53,6 +54,15 @@ pub fn parse(link: &str) -> catalog::Result<Input> {
 
 // Only recognized parameter names may be included in diagnostics.
 const PARAMETERS: &[&str] = &[
+    "vcn",
+    "pqv",
+    "ech",
+    "ed",
+    "eh",
+    "mtu",
+    "tti",
+    "seed",
+    "insecure",
     "type",
     "security",
     "encryption",
@@ -83,6 +93,83 @@ fn invalid_encoding(text: &str) -> bool {
                 .get(i + 1..i + 3)
                 .is_some_and(|s| s.iter().all(u8::is_ascii_hexdigit))
     })
+}
+
+type Fields = BTreeMap<&'static str, String>;
+
+fn raw_header(fields: &mut Fields, stream: &mut serde_json::Value) -> Result<(), String> {
+    match fields.remove("headerType").as_deref() {
+        Some("http") => {
+            let mut request = json!({});
+            if let Some(host) = fields.remove("host") {
+                if host
+                    .split(',')
+                    .any(|h| h.is_empty() || h.chars().any(char::is_whitespace))
+                {
+                    return Err(
+                        "host: expected comma-separated HTTP hosts without whitespace.".into(),
+                    );
+                }
+                request["headers"] = json!({"Host":host.split(',').collect::<Vec<_>>()});
+            }
+            if let Some(path) = fields.remove("path") {
+                if path.split(',').any(|p| !p.starts_with('/')) {
+                    return Err("path: each raw HTTP path must start with /.".into());
+                }
+                request["path"] = json!(path.split(',').collect::<Vec<_>>());
+            }
+            stream["rawSettings"] = json!({"header":{"type":"http","request":request}});
+        }
+        None | Some("none") => {}
+        _ => return Err("headerType: expected none or http for raw TCP.".into()),
+    }
+    Ok(())
+}
+
+fn websocket_path(fields: &mut Fields, path: &mut String) -> Result<(), String> {
+    let ed = fields.remove("ed");
+    let eh = fields.remove("eh");
+    let embedded = config::websocket_early_data(path)?;
+    if ed.is_some() && embedded.is_some() {
+        return Err("ed: early-data length appears more than once.".into());
+    }
+    if eh.as_deref().is_some_and(|v| {
+        !v.eq_ignore_ascii_case("Sec-WebSocket-Protocol") || (ed.is_none() && embedded.is_none())
+    }) {
+        return Err("eh: early data requires a length and Sec-WebSocket-Protocol.".into());
+    }
+    if let Some(n) = ed {
+        if path.contains('#') {
+            return Err("path: omit the fragment when specifying a separate ed length.".into());
+        }
+        n.parse::<u32>()
+            .map_err(|_| "ed: expected a nonnegative integer.")?;
+        path.push(if path.contains('?') { '&' } else { '?' });
+        path.push_str("ed=");
+        path.push_str(&n);
+    }
+    Ok(())
+}
+
+fn kcp_settings(fields: &mut Fields) -> Result<serde_json::Value, String> {
+    if fields.remove("headerType").is_some_and(|v| v != "none") || fields.contains_key("seed") {
+        return Err(
+            "headerType/seed: legacy KCP headers and seeds cannot be applied by this engine."
+                .into(),
+        );
+    }
+    let mut settings = json!({});
+    for (name, min, max) in [("mtu", 21, 65507), ("tti", 10, 1000)] {
+        if let Some(value) = fields.remove(name) {
+            let n = value
+                .parse::<u32>()
+                .ok()
+                .filter(|n| (min..=max).contains(n))
+                .ok_or_else(|| format!("{name}: expected an integer from {min} to {max}."))?;
+            settings[name] = json!(n);
+        }
+    }
+    Ok(settings)
 }
 
 pub(super) fn parse_link(link: &str) -> Result<Input, String> {
@@ -160,20 +247,20 @@ pub(super) fn parse_link(link: &str) -> Result<Input, String> {
     let security = match fields.remove("security") {
         Some(security) => security,
         None if protocol == "trojan" => "tls".into(),
-        None => return Err("security: specify tls or reality for VLESS.".into()),
+        None => return Err("security: specify tls, reality or explicit none for VLESS.".into()),
     };
     let network = fields.remove("type");
     let network = network.as_deref().unwrap_or("raw");
     if network == "grpc" {
         let mut issues = Vec::new();
-        if security != "tls" {
-            issues.push("security: Moth supports only TLS with type=grpc.");
+        if !matches!(security.as_str(), "none" | "tls" | "reality") {
+            issues.push("security: gRPC requires explicit plaintext, TLS or REALITY.");
         }
-        if fields.get("serviceName").is_none_or(String::is_empty) {
-            issues.push("serviceName: gRPC requires a nonempty service name.");
-        }
-        if fields.contains_key("mode") {
-            issues.push("mode: gRPC mode overrides are unsupported.");
+        if fields
+            .get("mode")
+            .is_some_and(|v| !matches!(v.as_str(), "gun" | "multi"))
+        {
+            issues.push("mode: expected gun or multi for gRPC.");
         }
         if !issues.is_empty() {
             return Err(issues.join("\n"));
@@ -181,12 +268,30 @@ pub(super) fn parse_link(link: &str) -> Result<Input, String> {
     }
     let mut server = match protocol {
         "vless" => {
-            let id = Uuid::parse_str(url.username())
-                .map_err(|_| "credentials: VLESS requires a valid UUID.")?;
-            if fields.remove("encryption").is_some_and(|v| v != "none") {
-                return Err("encryption: VLESS supports only none.".into());
+            let credential = percent_decode_str(url.username())
+                .decode_utf8()
+                .map_err(|_| "credentials: expected a UTF-8 VLESS ID.")?;
+            let id = match Uuid::parse_str(&credential) {
+                Ok(id) => id.to_string(),
+                Err(_)
+                    if (1..=30).contains(&credential.len())
+                        && !credential.chars().any(char::is_control) =>
+                {
+                    credential.into_owned()
+                }
+                Err(_) => {
+                    return Err(
+                        "credentials: use a UUID or a custom ID of 1 to 30 UTF-8 bytes.".into(),
+                    );
+                }
+            };
+            let encryption = fields.remove("encryption").unwrap_or_else(|| "none".into());
+            if !config::valid_vless_encryption(&encryption) {
+                return Err(
+                    "encryption: expected none or a valid VLESS client encryption string.".into(),
+                );
             }
-            json!({"address":address,"port":port,"id":id,"encryption":"none"})
+            json!({"address":address,"port":port,"id":id,"encryption":encryption})
         }
         "trojan" => {
             let password = percent_decode_str(url.username())
@@ -203,31 +308,69 @@ pub(super) fn parse_link(link: &str) -> Result<Input, String> {
         _ => return Err("scheme: expected vless:// or trojan://.".into()),
     };
     let mut stream = json!({"network":network,"security":security});
+    if security == "none" && ["sni", "fp"].iter().any(|key| fields.contains_key(key)) {
+        return Err("security: sni and fp require TLS or REALITY.".into());
+    }
     let sni = fields.remove("sni").unwrap_or_else(|| address.clone());
     let mut options = json!({"serverName":hostname(&sni).ok_or("sni: expected a valid hostname or IP address.")?});
-    if network == "raw" && fields.remove("headerType").is_some_and(|v| v != "none") {
-        return Err("headerType: raw TCP supports only none.".into());
+    if network == "raw" {
+        raw_header(&mut fields, &mut stream)?;
     }
     if protocol == "vless"
         && let Some(flow) = fields.remove("flow").filter(|flow| !flow.is_empty())
     {
-        if network != "raw" || flow != "xtls-rprx-vision" {
-            return Err("flow: Vision requires raw TCP and xtls-rprx-vision.".into());
+        if network != "raw"
+            || security == "none"
+            || !matches!(
+                flow.as_str(),
+                "xtls-rprx-vision" | "xtls-rprx-vision-udp443"
+            )
+        {
+            return Err(
+                "flow: Vision requires raw TLS or REALITY and a supported Vision flow.".into(),
+            );
         }
         server["flow"] = json!(flow);
     }
     if let Some(fp) = fields.remove("fp") {
-        if !matches!(
-            fp.as_str(),
-            "chrome" | "firefox" | "safari" | "edge" | "ios" | "android"
-        ) {
-            return Err("fp: expected chrome, firefox, safari, edge, ios or android.".into());
+        if !(security == "tls" && fp == "unsafe")
+            && !matches!(
+                fp.as_str(),
+                "chrome"
+                    | "firefox"
+                    | "safari"
+                    | "edge"
+                    | "ios"
+                    | "android"
+                    | "qq"
+                    | "360"
+                    | "random"
+                    | "randomized"
+                    | "randomizednoalpn"
+            )
+        {
+            return Err("fp: expected a supported TLS fingerprint.".into());
         }
         options["fingerprint"] = json!(fp);
     }
     match security.as_str() {
         "tls" => {
-            if let Some(pin) = fields.remove("pcs") {
+            if let Some(name) = fields.remove("vcn").filter(|value| !value.is_empty()) {
+                if name
+                    .split(',')
+                    .any(|v| hostname(v).is_none() || v.eq_ignore_ascii_case("fromMitm"))
+                {
+                    return Err("vcn: use a comma-separated list of certificate names.".into());
+                }
+                options["verifyPeerCertByName"] = json!(name);
+            }
+            if let Some(ech) = fields.remove("ech").filter(|value| !value.is_empty()) {
+                if !config::valid_ech(&ech) {
+                    return Err("ech: expected an inline base64 ECHConfigList.".into());
+                }
+                options["echConfigList"] = json!(ech);
+            }
+            if let Some(pin) = fields.remove("pcs").filter(|value| !value.is_empty()) {
                 if pin.split(',').any(|digest| {
                     digest.len() != 64 || !digest.bytes().all(|b| b.is_ascii_hexdigit())
                 }) {
@@ -237,14 +380,22 @@ pub(super) fn parse_link(link: &str) -> Result<Input, String> {
             }
             if let Some(alpn) = fields.remove("alpn") {
                 let values: Vec<_> = alpn.split(',').collect();
-                if values.iter().any(|v| !matches!(*v, "h2" | "http/1.1")) {
-                    return Err("alpn: expected a comma-separated list of h2 or http/1.1.".into());
+                if values.iter().any(|v| {
+                    v.is_empty()
+                        || v.eq_ignore_ascii_case("fromMitm")
+                        || v.len() > 255
+                        || !v.bytes().all(|b| b.is_ascii_graphic())
+                }) {
+                    return Err(
+                        "alpn: expected a comma-separated list of nonempty protocol IDs.".into(),
+                    );
                 }
                 options["alpn"] = json!(values);
             }
             stream["tlsSettings"] = options;
         }
-        "reality" if matches!(network, "raw" | "xhttp") => {
+        "none" => {}
+        "reality" if matches!(network, "raw" | "xhttp" | "grpc") => {
             let key = fields
                 .remove("pbk")
                 .ok_or("pbk: REALITY requires a public key.")?;
@@ -255,6 +406,12 @@ pub(super) fn parse_link(link: &str) -> Result<Input, String> {
                 return Err("pbk: expected a 32-byte base64url key without padding.".into());
             }
             options["password"] = json!(key);
+            if let Some(pqv) = fields.remove("pqv").filter(|value| !value.is_empty()) {
+                if !config::valid_pqv(&pqv) {
+                    return Err("pqv: expected a base64url ML-DSA-65 verification key.".into());
+                }
+                options["mldsa65Verify"] = json!(pqv);
+            }
             if options.get("fingerprint").is_none() {
                 options["fingerprint"] = json!("chrome");
             }
@@ -266,7 +423,7 @@ pub(super) fn parse_link(link: &str) -> Result<Input, String> {
                 return Err("sid: expected an even number of hexadecimal digits, up to 16.".into());
             }
             options["shortId"] = json!(sid.to_ascii_lowercase());
-            if let Some(path) = fields.remove("spx") {
+            if let Some(path) = fields.remove("spx").filter(|value| !value.is_empty()) {
                 if !path.starts_with('/') {
                     return Err("spx: expected a path starting with /.".into());
                 }
@@ -274,18 +431,23 @@ pub(super) fn parse_link(link: &str) -> Result<Input, String> {
             }
             stream["realitySettings"] = options;
         }
-        "reality" => return Err("security: REALITY requires raw TCP or XHTTP in Moth.".into()),
-        _ => return Err("security: expected tls or reality.".into()),
+        "reality" => {
+            return Err("security: REALITY requires raw TCP, gRPC or XHTTP in Moth.".into());
+        }
+        _ => return Err("security: expected none, tls or reality.".into()),
     }
     match network {
         "ws" | "httpupgrade" | "xhttp" => {
             let mut host = fields.remove("host").unwrap_or_default();
-            let path = fields.remove("path").unwrap_or_else(|| "/".into());
+            let mut path = fields.remove("path").unwrap_or_else(|| "/".into());
             if !path.starts_with('/') {
                 return Err("path: expected a path starting with /.".into());
             }
             if host.chars().any(char::is_whitespace) {
                 return Err("host: omit whitespace from the transport host.".into());
+            }
+            if network == "ws" {
+                websocket_path(&mut fields, &mut path)?;
             }
             let settings = if network == "xhttp" {
                 let mode = fields.remove("mode").unwrap_or_else(|| "auto".into());
@@ -306,19 +468,31 @@ pub(super) fn parse_link(link: &str) -> Result<Input, String> {
                 json!({"host":host,"path":path})
             };
             stream[format!("{network}Settings")] = settings;
+            if network == "xhttp"
+                && let Some(extra) = fields.remove("extra")
+            {
+                stream["xhttpSettings"]["extra"] =
+                    config::parse_extra(&extra, stream["xhttpSettings"]["mode"] != "stream-one")
+                        .ok_or("extra: invalid or unsupported inline XHTTP settings.")?;
+            }
         }
+        "kcp" => stream["kcpSettings"] = kcp_settings(&mut fields)?,
         "grpc" => {
-            let service = fields
-                .remove("serviceName")
-                .filter(|value| !value.is_empty())
-                .ok_or("serviceName: gRPC requires a nonempty service name.")?;
+            let service = fields.remove("serviceName").unwrap_or_default();
             let authority = fields.remove("authority").unwrap_or_default();
             if authority.chars().any(char::is_whitespace) {
                 return Err("authority: omit whitespace from the gRPC authority.".into());
             }
             stream["grpcSettings"] = json!({"serviceName":service,"authority":authority});
+            if let Some(mode) = fields.remove("mode") {
+                stream["grpcSettings"]["multiMode"] = json!(mode == "multi");
+            }
         }
         _ => {}
+    }
+    if let Some(fm) = fields.remove("fm") {
+        stream["finalmask"] = config::parse_final_mask(&fm, network)
+            .ok_or("fm: unsupported mask or invalid inline settings for this transport.")?;
     }
     if let Some((key, _)) = fields.first_key_value() {
         return Err(format!(
@@ -495,5 +669,24 @@ mod tests {
             std::fs::read(path.join("profiles-v1.toml")).unwrap(),
             before
         );
+    }
+
+    #[test]
+    fn empty_optional_tls_and_reality_fields_use_engine_defaults() {
+        for (base, optional) in [
+            (
+                "trojan://fixture@localhost:443?security=tls",
+                "&pcs=&ech=&vcn=",
+            ),
+            (
+                "trojan://fixture@localhost:443?security=reality&pbk=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+                "&spx=&pqv=",
+            ),
+        ] {
+            assert_eq!(
+                parse(base).unwrap().bytes,
+                parse(&format!("{base}{optional}")).unwrap().bytes
+            );
+        }
     }
 }

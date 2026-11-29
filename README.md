@@ -66,7 +66,7 @@ Compare the loopback address and port with your inbound configuration and confir
 
 ## Configuration
 
-Use one explicit unauthenticated loopback TCP inbound (SOCKS5 or HTTP) and one outbound. For VLESS and Trojan, supported transports include raw TCP, WebSocket, HTTPUpgrade, gRPC and XHTTP. The share-link compatibility table below lists the validated combinations. Import a regular JSON file up to 1 MiB. It supports flat server settings and the single-server Xray forms `vnext/users` and `servers`. The supported stream settings include inline TLS or REALITY client parameters. The schema rejects unknown fields, external file references, custom routing, UDP and additional listeners.
+Use one explicit unauthenticated loopback TCP inbound (SOCKS5 or HTTP) and one outbound. For VLESS and Trojan, supported transports include raw TCP, WebSocket, HTTPUpgrade, gRPC, XHTTP and mKCP. The share-link compatibility table below lists the validated combinations. Import a regular JSON file up to 1 MiB. It supports flat server settings and the single-server Xray forms `vnext/users` and `servers`. The supported stream settings include inline TLS or REALITY client parameters. The schema rejects unknown fields, external file references, custom routing, UDP on the local listener and additional listeners.
 
 This synthetic Trojan configuration exercises local readiness. Replace the outbound values with your server configuration for actual use.
 
@@ -89,28 +89,23 @@ For VLESS, use protocol `vless` with server settings such as `{"address":"exampl
 
 ### Share-link compatibility
 
-The 28 protocol, transport, security and mode combinations below, including both Vision variants, were checked with a local Xray peer on macOS 27.0.1 arm64. The fixture preflights the generated config, checks the SOCKS handshake, forwards an HTTP request to an independent loopback origin and verifies listener release. It also checks that Xray rejects the unsupported combinations listed below and that Moth leaves the catalog unchanged after each rejected edit. Run it with `cargo test --locked --test profiles local_xray_peers -- --ignored --nocapture`. The baseline is [Xray 26.11.9](https://github.com/XTLS/Xray-core/tree/676eaf66f8f05d4d558ee7a74b4736623d3feeb9). URI references are the [VLESS proposal in Xray discussion 716](https://github.com/XTLS/Xray-core/discussions/716), as read on 2026-11-29, and the [libXray revision 6e33510](https://github.com/XTLS/libXray/tree/6e33510350d18a9b906495ff81ae9eb572144ddd/share) for Trojan conventions.
+Moth accepts the following combinations on Xray 26.11.9. Trojan defaults to raw TCP and TLS. VLESS requires an explicit security value. To use plaintext, specify `security=none` explicitly. Plaintext exposes Trojan authentication material to observers on the path. [Field mappings, synthetic examples and verification evidence](docs/share-link-matrix.md)
 
-| `type` | VLESS | Trojan | Transport parameters |
-| --- | --- | --- | --- |
-| `tcp` or `raw` (default) | TLS, REALITY | TLS, REALITY | `headerType=none` |
-| `ws` or `websocket` | TLS | TLS | `host`, `path` |
-| `httpupgrade` | TLS | TLS | `host`, `path` |
-| `grpc` | TLS | TLS | `serviceName`, `authority` |
-| `xhttp` or `splithttp` | TLS, REALITY | TLS, REALITY | `host`, `path`, `mode=auto`, `packet-up`, `stream-up` or `stream-one` |
+| Transport | Security for VLESS and Trojan | Share-link options |
+| --- | --- | --- |
+| `raw`, `tcp` (default) | TLS, REALITY, none | Optional HTTP header with host and path lists. VLESS Vision and Vision `-udp443` require TLS or REALITY. |
+| `ws`, `websocket` | TLS, none | Host, path, optional early-data length and the standard WebSocket subprotocol header. |
+| `httpupgrade` | TLS, none | Host and path. |
+| `grpc`, `gun` | TLS, REALITY, none | Optional service name (empty by default), optional authority, gun (default) or multi mode. |
+| `xhttp`, `splithttp` | TLS, REALITY, none | Host, path, auto (default), packet-up, stream-up or stream-one. Inline options include headers, padding, upload limits, multiplexing and split download settings. |
+| `kcp`, `mkcp` | TLS, none | UDP transport to the peer, optional MTU and interval. The local listener serves TCP. |
 
-TLS accepts `sni`, `fp`, comma-separated `alpn` values `h2` and `http/1.1`, and optional comma-separated 64-character hexadecimal certificate SHA-256 pins in `pcs`. TLS verification stays enabled. REALITY accepts `sni`, `fp`, required `pbk`, hexadecimal `sid` and absolute `spx`. Supported fingerprints are `chrome`, `firefox`, `safari`, `edge`, `ios` and `android`. The server address supplies the default SNI, and REALITY defaults to the Chrome fingerprint.
+VLESS accepts UUIDs, custom IDs and client encryption strings. Trojan passwords are percent-decoded once. TLS options include SNI, fingerprints, ALPN, SHA-256 pins, certificate names and inline ECH. REALITY supports public keys, short IDs, spider paths and optional ML-DSA verification. The fixture exercises paired inline FinalMask settings. Unsupported settings and conflicting aliases reject the edit and preserve the last accepted revision.
 
-A supplied transport path starts with `/` and defaults to `/` when omitted. XHTTP mode defaults to `auto`. A gRPC link requires `serviceName`. VLESS accepts `encryption=none` and optional `flow=xtls-rprx-vision` with raw TLS or REALITY. Duplicate parameters, including duplicate encoded keys, are rejected.
-
-| Unsupported inputs | Rejection |
-| --- | --- |
-| WebSocket or HTTPUpgrade with REALITY, removed `http` and `quic` transports | Xray 26.11.9 rejects these combinations. Moth rejects the links when saving. |
-| gRPC with REALITY, gRPC mode overrides, mKCP, plaintext security, or non-raw Vision | Outside the Moth share-link matrix. |
-| TLS verification bypass, TLS ECH or name overrides, REALITY ML-DSA verification, XHTTP `extra`, FinalMask `fm`, external resource settings and other unlisted keys | Moth rejects the URI fields before publication. |
+Update the CLI and daemon together before using mKCP. Session identity in `moth status --json` reports `transport: "kcp"` for mKCP. Older clients with a closed transport enum cannot decode that value.
 
 ## Development and verification
 
-Run `cargo fmt --check`, `cargo build --locked`, `cargo test --locked` and `python3 scripts/check-workspace.py`. The routine tests use synthetic configurations, loopback services and a pseudo-terminal. On macOS, run `cargo test --locked -- --ignored` with Xray, OpenSSL, Python 3.11+, curl and local port 1080 available. The installed-engine tests exercise the share-link matrix and named terminal workflows, including HTTPS delivery through two independent peers, cancellation, retained logs and listener cleanup.
+Run `cargo fmt --check`, `cargo build --locked`, `cargo test --locked` and `python3 scripts/check-workspace.py`. The routine tests use synthetic configurations, loopback services and a pseudo-terminal. On macOS, run `cargo test --locked -- --ignored` with Xray, OpenSSL, Node.js, Python 3.11+, curl and local port 1080 available. The installed-engine tests exercise the share-link matrix and named terminal workflows, including HTTPS delivery through two independent peers, cancellation, retained logs and listener cleanup.
 
 The project pins its development toolchain in mise.toml. The product baseline, architectural decisions and platform research describe the supported scope and the evidence for recovery behavior. [Product baseline](docs/baseline.md) · [Decision records](docs/adr) · [Research plan](docs/research.md)
