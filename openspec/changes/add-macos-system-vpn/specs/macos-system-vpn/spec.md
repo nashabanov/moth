@@ -1,47 +1,62 @@
-# macOS system VPN
+# CLI-managed macOS tunnel
 
 ## Purpose
 
-Let a Mac user connect a saved Moth profile from System Settings and route Internet traffic from applications that have no proxy configuration.
+Let a terminal user route application traffic and system DNS through a saved Moth profile on macOS and restore normal connectivity on disconnect.
 
 ## ADDED Requirements
 
-### Requirement: Enroll a native VPN configuration
-Moth SHALL register one identifiable VPN configuration for the selected supported profile with user approval. Registration SHALL be repeatable and keep credentials out of visible preferences and diagnostics.
+### Requirement: Install and remove the privileged helper explicitly
 
-#### Scenario: Approve or deny enrollment
-- **WHEN** the user approves setup twice for the same profile
-- **THEN** System Settings lists one Moth VPN and existing VPN configurations retain their settings.
-- **WHEN** the user denies initial setup
-- **THEN** setup reports the denial and leaves no active tunnel or newly installed Moth configuration.
+Moth SHALL support terminal-only setup from Homebrew, GitHub Release archives and Cargo source builds. Installing the CLI alone SHALL leave system networking and services untouched. Administrator-approved setup SHALL install a protected, version-compatible helper and authorize the enrolling user. Normal tunnel connections SHALL run without interactive elevation.
 
-### Requirement: Connect from System Settings
-The user SHALL be able to start and stop the enrolled VPN from System Settings with the setup application and CLI closed. Connected status SHALL require a usable forwarding engine and installed tunnel and resolver settings.
+#### Scenario: First setup, repeated setup and denial
 
-#### Scenario: Start the enrolled profile
-- **WHEN** the user activates Moth in System Settings
-- **THEN** the enrolled profile starts and System Settings shows the connection outcome within a bounded startup deadline.
-- **WHEN** that profile is unavailable or cannot carry the required traffic
-- **THEN** startup fails with a sanitized reason and releases partial acquisitions.
+- **WHEN** the user runs `moth tunnel setup` twice and grants the necessary approval
+- **THEN** one compatible service exists, its executable and launch configuration are protected from user writes, and networking retains its baseline.
+- **WHEN** the user declines installation or an upgrade is interrupted
+- **THEN** Moth reports the outcome and preserves or recovers a consistent installation; the existing proxy commands remain usable.
 
-### Requirement: Route Internet traffic through the selected profile
-While connected, Moth SHALL direct Internet-bound application traffic and system DNS through the tunnel across IPv4 and IPv6. It SHALL forward TCP and UDP and drop unsupported payloads without direct fallback. Any necessary underlay traffic SHALL be limited to establishing and maintaining the tunnel and documented platform exceptions.
+#### Scenario: Remove the helper
 
-#### Scenario: Applications use ordinary sockets
-- **WHEN** clients without proxy settings send TCP and UDP over both address families and request an uncached name with the system resolver
-- **THEN** controlled destinations observe the selected outbound's egress and the controlled resolver receives the query through that outbound. A capture on the physical network shows no direct client packets or test DNS query.
+- **WHEN** the user runs `moth tunnel uninstall` with administrative approval
+- **THEN** Moth drains any owned session, unregisters the service and removes its installed files while preserving saved profiles and unrelated network state. An incomplete release is reported and can be retried.
 
-#### Scenario: Forwarding fails while active
-- **WHEN** the engine exits or the underlay changes and forwarding becomes unusable
-- **THEN** Moth invalidates readiness and either recovers within a bounded deadline or reports disconnection. Application probes cannot leave directly while the VPN reports connected.
+### Requirement: Activate a pinned profile from the CLI
 
-### Requirement: Release owned network state
-Disconnect and removal SHALL release the session's owned resources within a cleanup deadline, preserve other owners' settings and expose any incomplete cleanup for retry.
+`moth tunnel up PROFILE` SHALL start a generation for an authorized user with a compatible helper and engine. Readiness SHALL require a usable dual-stack forwarding path and tunnel resolver. `moth up PROFILE` SHALL continue to select proxy mode.
 
-#### Scenario: Stop during startup or after connection
-- **WHEN** the user disconnects during activation or an established session
-- **THEN** a late callback cannot revive the session, the Moth tunnel and scoped DNS settings are released, ordinary connectivity resumes and the enrolled configuration can be started again.
+#### Scenario: Start, detach and stop
 
-#### Scenario: Remove enrollment
-- **WHEN** the user removes the Moth configuration
-- **THEN** any active Moth VPN drains and its entry disappears. Other VPN configurations and newer route or DNS changes remain intact.
+- **WHEN** the user starts a supported saved profile and the CLI exits after reporting readiness
+- **THEN** forwarding continues under daemon and helper ownership until `moth tunnel down` or a lifecycle failure releases it.
+- **WHEN** the helper is missing or incompatible, the profile cannot be used, or a different session owns the resources
+- **THEN** the request fails with a sanitized reason and corrective action, preserving the serving session.
+
+#### Scenario: Reject a request outside the authority boundary
+
+- **WHEN** an unauthorized client requests activation or an authorized client requests mutation outside its tunnel generation
+- **THEN** the helper denies the request without handing out a descriptor or modifying network state. Successful sessions run Moth's daemon and Xray as the ordinary user.
+
+### Requirement: Forward Internet traffic and system DNS through the selected outbound
+
+The tunnel SHALL carry IPv4 and IPv6 TCP and UDP and system DNS, drop unsupported payloads, and isolate the engine's outer connection. While reporting a ready tunnel, Moth SHALL prevent direct application fallback.
+
+#### Scenario: Independent observation of the full tunnel
+
+- **WHEN** clients without proxy settings send labelled TCP and UDP over both address families and issue an uncached system DNS lookup
+- **THEN** controlled peers observe the selected egress and resolver, and a physical-interface capture shows the engine transport and no direct test payload or DNS lookup. A disconnected control establishes the baseline.
+
+### Requirement: Recover and release owned network state
+
+Moth SHALL invalidate readiness on forwarding loss, bound recovery and cleanup, and preserve concurrent changes by other network owners.
+
+#### Scenario: Interrupt startup or change the underlying network
+
+- **WHEN** setup is cancelled after partial acquisition, the engine or helper exits, or the active network changes
+- **THEN** stale callbacks cannot revive the generation. Moth either verifies recovery within its deadline or reports disconnection and outstanding cleanup, with no direct test traffic while reporting ready.
+
+#### Scenario: Retry release after a concurrent network change
+
+- **WHEN** a third party changes a route or resolver during a session and the user disconnects or retries partial cleanup
+- **THEN** Moth releases only its remaining descriptors, processes, routes and DNS settings. Independent lookups and traffic confirm ordinary connectivity and the third party's newer settings.
