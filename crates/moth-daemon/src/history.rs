@@ -38,13 +38,26 @@ pub enum Stage {
     Released,
     Failed(Fault),
     Invalid,
+    UnknownProfile,
+    CatalogUnavailable,
     Cancelled,
     CleanupFailed,
     EngineRefusedConnection,
     EngineBindConflict,
 }
 impl Stage {
-    fn description(self) -> String {
+    fn is_terminal(self) -> bool {
+        matches!(
+            self,
+            Self::Released
+                | Self::Invalid
+                | Self::UnknownProfile
+                | Self::CatalogUnavailable
+                | Self::Cancelled
+                | Self::Finished(_)
+        )
+    }
+    pub fn description(self) -> String {
         match self {
             Self::Validated => "Configuration accepted".into(),
             Self::Preflight => "Checking configuration with Xray".into(),
@@ -56,6 +69,8 @@ impl Stage {
             Self::Stopping => "Stopping and releasing resources".into(),
             Self::Released => "Cleanup complete".into(),
             Self::Failed(fault) => fault.guidance().into(),
+            Self::CatalogUnavailable => "Cannot read the saved profiles. Check the private Moth directory, its permissions and the saved catalog.".into(),
+            Self::UnknownProfile => "Unknown saved profile. Check the name in moth edit.".into(),
             Self::Invalid => "Configuration rejected. Check the profile in moth edit.".into(),
             Self::Cancelled => "Attempt cancelled".into(),
             Self::EngineRefusedConnection => "Xray reported a refused connection".into(),
@@ -159,17 +174,7 @@ impl History {
             if groups.len() >= ATTEMPTS {
                 let index = groups
                     .iter()
-                    .position(|a| {
-                        matches!(
-                            a.events.last().map(|e| e.stage),
-                            Some(
-                                Stage::Released
-                                    | Stage::Invalid
-                                    | Stage::Cancelled
-                                    | Stage::Finished(_)
-                            )
-                        )
-                    })
+                    .position(|a| a.events.last().is_some_and(|e| e.stage.is_terminal()))
                     .unwrap_or(0);
                 groups.remove(index);
             }
@@ -288,10 +293,7 @@ impl History {
                     event.stage.description()
                 ));
             }
-            if !matches!(
-                group.events.last().map(|e| e.stage),
-                Some(Stage::Released | Stage::Invalid | Stage::Finished(_) | Stage::Cancelled)
-            ) {
+            if !group.events.last().is_some_and(|e| e.stage.is_terminal()) {
                 text.push_str("No final outcome recorded.\n");
             }
         }

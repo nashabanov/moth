@@ -9,6 +9,6 @@ crossterm.workspace = true
 moth-core.workspace = true
 moth-profiles.workspace = true
 moth-transport.workspace = true
-ratatui.workspace = true
+ratatui = { workspace = true, features = ["unstable-rendered-line-info"] }
 tokio = { workspace = true, features = ["macros", "rt", "signal", "time", "sync"] }
 uuid.workspace = true

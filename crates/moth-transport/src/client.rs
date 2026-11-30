@@ -58,7 +58,7 @@ async fn connect_inner(
 }
 
 /// Contact the verified endpoint. Only connection and verification requests can start the daemon.
-/// Once submitted, a mutation with a lost reply returns OutcomeUnknown.
+/// Report a lost mutation reply without replaying the operation.
 pub async fn execute(request: Request, launch: fn() -> Result<()>) -> Result<Status> {
     let endpoint = Endpoint::discover()?;
     let mut stream = connect(
@@ -87,7 +87,8 @@ async fn exchange(stream: &mut UnixStream, request: &Request) -> Result<Status> 
         1
     };
     let lost = match request {
-        Request::Status | Request::Observe => Error::Unavailable,
+        Request::Hello | Request::Status | Request::Observe => Error::Unavailable,
+        Request::Activate(_) | Request::Up(_) => Error::StartOutcomeUnknown,
         _ => Error::OutcomeUnknown,
     };
     if !matches!(

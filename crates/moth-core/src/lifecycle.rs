@@ -111,21 +111,33 @@ pub enum Fault {
 impl Fault {
     pub fn guidance(self) -> &'static str {
         match self {
-            Self::Cancelled => "Start was cancelled by a stop request.",
-            Self::Conflict => "Wait for cleanup or stop the current session before changing input.",
+            Self::Cancelled => {
+                "The session request was cancelled. Check moth status before retrying."
+            }
+            Self::Conflict => {
+                "The request conflicts with the current session. Wait for cleanup or stop the current session before changing input."
+            }
             Self::CheckInProgress => {
                 "A destination check is already in progress. Use moth status and retry after it completes."
             }
             Self::InvalidConfig => {
-                "Check the file and the supported Xray JSON fields in the README."
+                "Could not prepare the profile configuration. Check the file and the supported Xray JSON fields in the README."
             }
-            Self::MissingBinary => "Put the supported Xray executable on PATH.",
+            Self::MissingBinary => {
+                "Could not find the Xray executable. Put the supported Xray executable on PATH."
+            }
             Self::DiscoveryTimeout => {
-                "Check that the config directory and executable are locally accessible."
+                "Engine discovery timed out. Check that the config directory and executable are locally accessible."
             }
-            Self::UnsupportedVersion => "Check that xray version reports Xray 26.11.9.",
-            Self::Validation => "Check the config locally with xray run -test -config PATH.",
-            Self::Spawn => "Check the executable permissions and the config directory.",
+            Self::UnsupportedVersion => {
+                "Could not verify the Xray version. Check that xray version reports Xray 26.11.9."
+            }
+            Self::Validation => {
+                "The Xray configuration check did not pass. Check the config locally with xray run -test -config PATH."
+            }
+            Self::Spawn => {
+                "Could not start Xray. Check the executable permissions and the config directory."
+            }
             Self::EndpointConflict => {
                 "Could not verify ownership of the configured loopback proxy listener. Inspect its owner and check that system lsof is available before retrying."
             }
@@ -133,12 +145,20 @@ impl Fault {
                 "The configured loopback proxy port had a listener before launch. Inspect the configured loopback proxy listener and verify its owner before retrying."
             }
             Self::ReadinessRejected => {
-                "Check that the loopback listener speaks the configured HTTP or unauthenticated SOCKS5 protocol."
+                "The local proxy handshake failed. Check that the loopback listener speaks the configured HTTP or unauthenticated SOCKS5 protocol."
             }
-            Self::ReadinessTimeout => "Check the configured loopback listener and retry.",
-            Self::Exited => "Check the local engine and port availability before retrying.",
-            Self::Cleanup => "Retry shutdown to release the outstanding resources.",
-            Self::ControllerClosed => "Check signal handling and restart the foreground host.",
+            Self::ReadinessTimeout => {
+                "Could not confirm proxy readiness in time. Check the configured loopback listener and retry."
+            }
+            Self::Exited => {
+                "Xray stopped unexpectedly. Check the local engine and port availability before retrying."
+            }
+            Self::Cleanup => {
+                "Cleanup is incomplete. Retry shutdown to release the outstanding resources."
+            }
+            Self::ControllerClosed => {
+                "The session controller closed. Check signal handling and restart the foreground host."
+            }
         }
     }
 }

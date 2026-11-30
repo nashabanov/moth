@@ -249,6 +249,21 @@ fn failure(mode: &str, stage: &str) {
         decoy_release.send(()).unwrap();
         decoy.join().unwrap();
     }
+    if mode == "missing" {
+        let expected =
+            "Could not find the Xray executable. Put the supported Xray executable on PATH.";
+        let log = f.command().args(["logs", "fixture"]).output().unwrap();
+        assert!(log.status.success());
+        let history = String::from_utf8(log.stdout).unwrap();
+        for message in [&text, &history] {
+            assert!(message.contains(expected), "{message}");
+            assert!(
+                !message.contains("fixture-secret") && !message.contains(path.to_str().unwrap())
+            );
+        }
+        assert_eq!(output.status.code(), Some(1));
+        assert_eq!(f.status()["failure"], "missing_binary");
+    }
     if mode == "invalid" {
         let log = f.command().args(["logs", "fixture"]).output().unwrap();
         let log = String::from_utf8(log.stdout).unwrap();

@@ -39,7 +39,7 @@ impl<W: Write> Prompt<W> {
             while ratatui::text::Line::from(&line[..end]).width() >= usize::from(width.max(1)) {
                 end = line[..end].char_indices().next_back().unwrap().0;
             }
-            self.output.write_all(line[..end].as_bytes())?;
+            self.output.write_all(&line.as_bytes()[..end])?;
         }
         self.output.flush()
     }

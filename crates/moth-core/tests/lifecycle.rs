@@ -217,3 +217,51 @@ fn named_activation_publishes_only_the_ready_listener() {
     model.down();
     assert!(model.status().endpoint.is_none());
 }
+
+#[test]
+fn fault_guidance_names_the_failed_stage_and_a_next_check() {
+    for (fault, observation, next) in [
+        (Fault::Cancelled, "cancelled", "Check moth status"),
+        (Fault::Conflict, "conflicts", "Wait for cleanup"),
+        (
+            Fault::InvalidConfig,
+            "prepare the profile configuration",
+            "Check the file",
+        ),
+        (
+            Fault::DiscoveryTimeout,
+            "discovery timed out",
+            "locally accessible",
+        ),
+        (
+            Fault::UnsupportedVersion,
+            "verify the Xray version",
+            "xray version",
+        ),
+        (Fault::Validation, "configuration check", "xray run -test"),
+        (Fault::Spawn, "Could not start Xray", "permissions"),
+        (
+            Fault::ReadinessRejected,
+            "proxy handshake failed",
+            "listener speaks",
+        ),
+        (
+            Fault::ReadinessTimeout,
+            "confirm proxy readiness",
+            "loopback listener",
+        ),
+        (Fault::Exited, "Xray stopped", "local engine and port"),
+        (Fault::Cleanup, "Cleanup is incomplete", "Retry shutdown"),
+        (
+            Fault::ControllerClosed,
+            "session controller closed",
+            "restart",
+        ),
+    ] {
+        let guidance = fault.guidance();
+        assert!(
+            guidance.contains(observation) && guidance.contains(next),
+            "{fault:?}: {guidance}"
+        );
+    }
+}

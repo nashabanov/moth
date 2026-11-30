@@ -305,3 +305,82 @@ fn named_commands_negotiate_before_disclosing_input_to_an_old_daemon() {
         );
     }
 }
+
+#[test]
+fn misplaced_known_option_identifies_its_command_without_echoing_input() {
+    for args in [
+        vec!["ping", "private-fixture", "--json"],
+        vec!["up", "--json", "private-fixture"],
+        vec!["logs", "--version"],
+    ] {
+        let out = Command::new(env!("CARGO_BIN_EXE_moth"))
+            .args(&args)
+            .output()
+            .unwrap();
+        let message = String::from_utf8(out.stderr).unwrap();
+        let invocation = if args.contains(&"--json") {
+            "moth status --json"
+        } else {
+            "moth --version"
+        };
+        assert_eq!(out.status.code(), Some(2));
+        assert!(
+            message.contains(&format!("moth {}", args[0])) && message.contains(invocation),
+            "{message}"
+        );
+        assert!(out.stdout.is_empty() && !message.contains("private-fixture"));
+    }
+}
+
+#[tokio::test]
+async fn lost_start_reply_identifies_the_submitted_operation() {
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    use tokio::{
+        net::UnixListener,
+        time::{Duration, timeout},
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let store = moth_profiles::catalog::Store::open(dir.path().join("profiles")).unwrap();
+    store
+        .save(
+            &store.named().unwrap(),
+            "[profiles.office]\nurl='trojan://fixture-secret@private.invalid:443'",
+        )
+        .unwrap();
+    let runtime = dir.path().join("run");
+    fs::DirBuilder::new().mode(0o700).create(&runtime).unwrap();
+    let socket = runtime.join("control.sock");
+    let listener = UnixListener::bind(&socket).unwrap();
+    fs::set_permissions(socket, fs::Permissions::from_mode(0o600)).unwrap();
+    let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_moth"));
+    child
+        .env("MOTH_RUNTIME_DIR", runtime)
+        .env("MOTH_CATALOG_DIR", store.path())
+        .args(["up", "office"])
+        .kill_on_drop(true);
+    let peer = async {
+        let (stream, _) = listener.accept().await.unwrap();
+        let (seen, admitted) = tokio::sync::oneshot::channel();
+        let serve = moth_transport::server::serve_request(stream, async move |request| {
+            assert!(matches!(request, moth_transport::ipc::Request::Activate(_)));
+            seen.send(()).unwrap();
+            std::future::pending().await
+        });
+        tokio::select! {
+            _ = serve => panic!("Peer closed before start"),
+            res = admitted => res.unwrap(),
+        }
+    };
+    let (out, ()) = timeout(Duration::from_secs(5), async {
+        tokio::join!(child.output(), peer)
+    })
+    .await
+    .unwrap();
+    let out = out.unwrap();
+    let message = String::from_utf8(out.stderr).unwrap();
+    for part in ["start request", "unknown", "moth status before retrying"] {
+        assert!(message.contains(part), "{message}");
+    }
+    assert!(out.stdout.is_empty() && !message.contains("fixture-secret"));
+    assert_eq!(out.status.code(), Some(1));
+}

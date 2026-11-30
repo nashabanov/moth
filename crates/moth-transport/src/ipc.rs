@@ -26,6 +26,9 @@ pub enum Error {
     InvalidFrame,
     Timeout,
     OutcomeUnknown,
+    /// Local observation about an unanswered start. Never sent over the wire.
+    #[serde(skip)]
+    StartOutcomeUnknown,
     Busy,
     InvalidOrigin,
     Lifecycle(Fault),
@@ -38,7 +41,8 @@ impl fmt::Display for Error {
                 "Cannot verify the daemon endpoint. Inspect its type, owner and permissions."
             }
             Self::EndpointOccupied => "Daemon control socket is unreachable. Proxy state is unknown. Inspect the runtime endpoint before retrying.",
-            Self::InvalidFrame => "Invalid or incompatible daemon protocol.",
+            Self::InvalidFrame => "Invalid or incompatible daemon protocol. Check the daemon version and stop the old daemon before retrying.",
+            Self::StartOutcomeUnknown => "No reply to the start request. Its outcome is unknown. Check moth status before retrying.",
             Self::Timeout => "Daemon request timed out.",
             Self::OutcomeUnknown => {
                 "Reply unavailable after submission. Check moth status before retrying."

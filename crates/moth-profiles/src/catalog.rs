@@ -24,7 +24,10 @@ pub use named::{EditDraft, NamedProfiles, TEMPLATE};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Error {
     Stage(&'static str),
-    InvalidLine(usize),
+    Document {
+        line: Option<usize>,
+        help: &'static str,
+    },
     ShareLink {
         line: Option<usize>,
         reason: String,
@@ -33,6 +36,10 @@ pub enum Error {
         line: usize,
         field: &'static str,
         help: &'static str,
+    },
+    ReferencedJson {
+        line: usize,
+        reason: config::ConfigError,
     },
     ConcurrentEdit,
 }
@@ -46,16 +53,22 @@ impl std::fmt::Display for Error {
         match self {
             Self::ShareLink { line, reason } => {
                 if let Some(line) = line {
-                    write!(f, "Invalid url at line {line}. ")?;
+                    write!(f, "Invalid url at line {line} in profiles.toml. ")?;
                 }
                 f.write_str(reason)
             }
-            Self::InvalidLine(line) => write!(
-                f,
-                "Invalid profiles TOML at line {line}. Check table names and fields."
-            ),
+            Self::Document { line, help } => {
+                f.write_str("Invalid profiles.toml")?;
+                if let Some(line) = line {
+                    write!(f, " at line {line}")?;
+                }
+                write!(f, ". {help}")
+            }
             Self::InvalidField { line, field, help } => {
-                write!(f, "Invalid {field} at line {line}. {help}")
+                write!(f, "Invalid {field} at line {line} in profiles.toml. {help}")
+            }
+            Self::ReferencedJson { line, reason } => {
+                write!(f, "Invalid file at line {line} in profiles.toml. {reason}")
             }
             Self::Stage(message) => f.write_str(message),
             Self::ConcurrentEdit => {

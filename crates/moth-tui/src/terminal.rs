@@ -273,27 +273,19 @@ impl View {
                 _ => self.notice.clone(),
             }
         };
-        let width = usize::from(area.width);
-        let rows = |text: &str| {
-            text.lines()
-                .map(|line| {
-                    ratatui::text::Line::from(line)
-                        .width()
-                        .div_ceil(width)
-                        .max(1)
-                })
-                .sum::<usize>()
-                .saturating_add(1)
-                .min(3) as u16
-        };
+        let header = Paragraph::new(header).wrap(Wrap { trim: true });
+        let context = Paragraph::new(context).wrap(Wrap { trim: true });
+        let hints = Paragraph::new(hints).wrap(Wrap { trim: true });
+        let rows =
+            |p: &Paragraph<'_>| p.line_count(area.width).clamp(1, usize::from(area.height)) as u16;
         let layout = Layout::vertical([
             Constraint::Length(rows(&header)),
             Constraint::Min(1),
             Constraint::Length(rows(&context)),
-            Constraint::Length(rows(hints)),
+            Constraint::Length(rows(&hints).min(3)),
         ])
         .split(area);
-        frame.render_widget(Paragraph::new(header).wrap(Wrap { trim: true }), layout[0]);
+        frame.render_widget(header, layout[0]);
         if let Some(logs) = &self.logs {
             frame.render_widget(
                 Paragraph::new(logs.as_str())
@@ -355,8 +347,8 @@ impl View {
                 &mut state,
             );
         }
-        frame.render_widget(Paragraph::new(context).wrap(Wrap { trim: true }), layout[2]);
-        frame.render_widget(Paragraph::new(hints).wrap(Wrap { trim: true }), layout[3]);
+        frame.render_widget(context, layout[2]);
+        frame.render_widget(hints, layout[3]);
     }
     fn all_empty(&self) -> bool {
         self.list.all.is_empty()
@@ -693,6 +685,35 @@ async fn run_inner(mode: Mode, services: Services) -> io::Result<Exit> {
 mod tests {
     use super::*;
     use ratatui::backend::TestBackend;
+    #[test]
+    fn compact_dashboard_preserves_the_complete_failure_guidance() {
+        for fault in [
+            moth_core::lifecycle::Fault::MissingBinary,
+            moth_core::lifecycle::Fault::ProxyPortOccupied,
+        ] {
+            let status = moth_core::lifecycle::Snapshot {
+                phase: Phase::Failed,
+                failure: Some(fault),
+                ..Default::default()
+            };
+            let view = View {
+                status: Some(status.into()),
+                ..Default::default()
+            };
+            let mut terminal = Terminal::new(TestBackend::new(40, 12)).unwrap();
+            terminal.draw(|f| view.draw(f, &Mode::Dashboard)).unwrap();
+            let rows = terminal
+                .backend()
+                .buffer()
+                .content
+                .chunks(40)
+                .map(|row| row.iter().map(|cell| cell.symbol()).collect::<String>())
+                .collect::<Vec<_>>()
+                .join(" ");
+            let words = rows.split_whitespace().collect::<Vec<_>>().join(" ");
+            assert!(words.contains(fault.guidance()), "{words}");
+        }
+    }
     #[test]
     fn compact_session_keeps_a_long_edited_name_and_endpoint_distinct() {
         let pin = ProfileRef {

@@ -9,7 +9,7 @@ use moth_daemon::history::{History, Kind, Stage};
 use moth_profiles::catalog::Store;
 use moth_transport::{
     client,
-    ipc::{Error, Request, Status},
+    ipc::{Request, Status},
 };
 use moth_tui::terminal::{self, Exit, Mode, Services};
 use std::{
@@ -75,19 +75,18 @@ fn services() -> Services {
 async fn execute(request: Request) -> Result<Status, String> {
     client::execute(request, launcher::bootstrap)
         .await
-        .map_err(|e| match e {
-            Error::InvalidFrame => {
-                "Incompatible daemon. Run moth down, stop the old daemon and retry.".into()
-            }
-            _ => e.to_string(),
-        })
+        .map_err(|e| e.to_string())
 }
 async fn choose(profile: Option<String>, mode: Mode) -> Result<Option<Input>, String> {
     if let Some(name) = profile {
         let store = Store::discover().map_err(|e| e.to_string())?;
-        return match store.named().and_then(|s| s.resolve(&name)) {
+        return match store
+            .named()
+            .map_err(|_| Stage::CatalogUnavailable)
+            .and_then(|profiles| profiles.resolve(&name).map_err(|_| Stage::UnknownProfile))
+        {
             Ok(input) => Ok(Some(input)),
-            Err(error) => {
+            Err(stage) => {
                 let kind = if matches!(mode, Mode::Verify) {
                     Kind::Verify
                 } else {
@@ -98,9 +97,9 @@ async fn choose(profile: Option<String>, mode: Mode) -> Result<Option<Input>, St
                     "Unresolved profile",
                     None,
                     kind,
-                    Stage::Invalid,
+                    stage,
                 );
-                Err(error.to_string())
+                Err(stage.description())
             }
         };
     }
@@ -238,6 +237,38 @@ async fn run(command: Option<Command>) -> Result<u8, String> {
     }
     Ok(0)
 }
+fn usage_error(error: &clap::Error) -> String {
+    use clap::error::{ContextKind, ContextValue, ErrorKind};
+    let command = std::env::args_os().nth(1);
+    let command = command.as_deref().and_then(|arg| arg.to_str());
+    let command = command
+        .filter(|cmd| matches!(*cmd, "edit" | "up" | "down" | "ping" | "logs" | "status"))
+        .unwrap_or("moth");
+    let location = if command == "moth" {
+        "moth".to_owned()
+    } else {
+        format!("moth {command}")
+    };
+    if error.kind() == ErrorKind::UnknownArgument
+        && let Some(ContextValue::String(option)) = error.get(ContextKind::InvalidArg)
+    {
+        match option.as_str() {
+            "--json" if command != "status" => {
+                return format!(
+                    "{location} does not accept --json. Use moth status --json for JSON session status."
+                );
+            }
+            "--version" | "-V" if command != "moth" => {
+                return format!(
+                    "{location} does not accept {option}. Use moth --version to show the version."
+                );
+            }
+            _ => {}
+        }
+    }
+    format!("Invalid arguments for {location}. Run {location} --help for usage.")
+}
+
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> ExitCode {
     let cli = match Cli::try_parse() {
@@ -246,8 +277,8 @@ async fn main() -> ExitCode {
             let _ = help.print();
             return ExitCode::SUCCESS;
         }
-        Err(_) => {
-            eprintln!("Invalid arguments. Run moth --help for usage.");
+        Err(error) => {
+            eprintln!("{}", usage_error(&error));
             return ExitCode::from(2);
         }
     };

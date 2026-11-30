@@ -9,13 +9,30 @@ const FILE_ERROR: Error =
 #[derive(Serialize, Deserialize, Default)]
 #[serde(default, deny_unknown_fields)]
 struct Document {
-    profiles: BTreeMap<String, Entry>,
+    profiles: BTreeMap<String, toml::Spanned<Entry>>,
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Entry {
+    #[serde(default, deserialize_with = "url_field")]
     url: Option<toml::Spanned<String>>,
+    #[serde(default, deserialize_with = "file_field")]
     file: Option<toml::Spanned<PathBuf>>,
+}
+
+const URL_TYPE: &str = "Set the url field to a quoted share-link string.";
+const FILE_TYPE: &str = "Set the file field to a quoted path string.";
+
+fn url_field<'de, D: serde::Deserializer<'de>>(
+    de: D,
+) -> std::result::Result<Option<toml::Spanned<String>>, D::Error> {
+    Option::deserialize(de).map_err(|_| serde::de::Error::custom(URL_TYPE))
+}
+
+fn file_field<'de, D: serde::Deserializer<'de>>(
+    de: D,
+) -> std::result::Result<Option<toml::Spanned<PathBuf>>, D::Error> {
+    Option::deserialize(de).map_err(|_| serde::de::Error::custom(FILE_TYPE))
 }
 
 #[derive(Serialize, Deserialize)]
@@ -75,11 +92,40 @@ impl NamedProfiles {
     }
 }
 
+fn line_at(text: &str, offset: usize) -> usize {
+    1 + text.as_bytes()[..offset]
+        .iter()
+        .filter(|&&c| c == b'\n')
+        .count()
+}
+
+fn document_error(text: &str, error: toml::de::Error) -> Error {
+    // Parser messages may quote private keys and values. Only select static guidance.
+    let help = match error.message() {
+        "unclosed table, expected `]`" => "Close the table header with ].",
+        "duplicate key" => "Define each table and field only once.",
+        msg if msg.starts_with("unknown field ") => {
+            "Remove the unknown field. Use [profiles.name] tables containing url or file."
+        }
+        URL_TYPE => URL_TYPE,
+        FILE_TYPE => FILE_TYPE,
+        msg if msg.starts_with("invalid type:") => {
+            "Use a [profiles.name] table with a string url or file field."
+        }
+        _ => "Check the TOML syntax around the table header, field name and quoted value.",
+    };
+    Error::Document {
+        line: error.span().map(|span| line_at(text, span.start)),
+        help,
+    }
+}
+
+const NAME_HELP: &str =
+    "Choose a printable profile name of 1 to 80 bytes. Omit links and surrounding whitespace.";
+
 fn validate_name(name: &str) -> Result<()> {
     if !moth_core::lifecycle::valid_profile_name(name) {
-        return Err(Error::stage(
-            "Use letters, numbers, spaces or punctuation for profile names. Omit links and surrounding spaces.",
-        ));
+        return Err(Error::stage(NAME_HELP));
     }
     Ok(())
 }
@@ -89,11 +135,11 @@ fn read_private(path: &Path, limit: usize) -> io::Result<String> {
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(path)?;
-    verify(&file).map_err(io::Error::other)?;
+    verify(&file).map_err(|_| io::Error::from(io::ErrorKind::PermissionDenied))?;
     let mut text = String::new();
     file.take(limit as u64 + 1).read_to_string(&mut text)?;
     if text.len() > limit {
-        return Err(io::Error::other("Size limit exceeded."));
+        return Err(io::Error::from(io::ErrorKind::FileTooLarge));
     }
     Ok(text)
 }
@@ -133,15 +179,8 @@ impl Store {
         if text.len() > LIMIT {
             return Err(Error::stage("The profiles document exceeds 16 MiB."));
         }
-        let document: Document = toml::from_str(text).map_err(|e| {
-            let start = e.span().map_or(0, |span| span.start.min(text.len()));
-            Error::InvalidLine(
-                1 + text.as_bytes()[..start]
-                    .iter()
-                    .filter(|&&c| c == b'\n')
-                    .count(),
-            )
-        })?;
+        let document: Document = toml::from_str(text).map_err(|e| document_error(text, e))?;
+        let line = |start| line_at(text, start);
         let mut next = NamedProfiles {
             document: text.into(),
             publication: Some(Uuid::new_v4()),
@@ -154,12 +193,15 @@ impl Store {
             .map(|(id, p)| (p.name.as_str(), (id, p)))
             .collect();
         for (name, entry) in document.profiles {
-            validate_name(&name)?;
-            let line = |start: usize| {
-                1 + text.as_bytes()[..start]
-                    .iter()
-                    .filter(|&&c| c == b'\n')
-                    .count()
+            let table_start = entry.span().start;
+            let entry = entry.into_inner();
+            validate_name(&name).map_err(|_| Error::Document {
+                line: Some(line(table_start)),
+                help: NAME_HELP,
+            })?;
+            let source_error = |start| Error::Document {
+                line: Some(line(start)),
+                help: "Supply exactly one source field, url or file.",
             };
             let input = match (entry.url, entry.file) {
                 (Some(url), None) => {
@@ -172,17 +214,36 @@ impl Store {
                 }
                 (None, Some(file)) => {
                     let start = file.span().start;
-                    let error = || Error::InvalidField {
+                    let error = |help| Error::InvalidField {
                         field: "file",
                         line: line(start),
-                        help: "Use a private, supported regular JSON file.",
+                        help,
                     };
-                    let file = file.into_inner();
-                    let path = private_path(self.0.join(&file)).map_err(|_| error())?;
-                    let bytes = read_private(&path, moth_core::INPUT_LIMIT).map_err(|_| error())?;
+                    const MISSING: &str =
+                        "The referenced file is missing. Restore it or update the file field.";
+                    const PRIVATE_FILE: &str = "Check ownership and permissions of the file and parent directories. Reference a private regular file you own with mode 0600, one hard link and no final symlink.";
+                    let path = private_path(self.0.join(file.into_inner())).map_err(|reason| {
+                        error(match reason {
+                            moth_user_paths::UnsafePath::Missing => MISSING,
+                            moth_user_paths::UnsafePath::Unverified => PRIVATE_FILE,
+                        })
+                    })?;
+                    let bytes = read_private(&path, moth_core::INPUT_LIMIT).map_err(|reason| {
+                        error(match reason.kind() {
+                            io::ErrorKind::NotFound => MISSING,
+                            io::ErrorKind::InvalidData => "Save the referenced JSON as UTF-8.",
+                            io::ErrorKind::FileTooLarge => {
+                                "Reduce the referenced JSON to at most 1 MiB."
+                            }
+                            _ => PRIVATE_FILE,
+                        })
+                    })?;
                     let mut input =
                         Input::new(bytes.into_bytes(), path.parent().ok_or(FILE_ERROR)?.into());
-                    config::endpoint(&input.bytes).map_err(|_| error())?;
+                    config::validate(&input.bytes).map_err(|reason| Error::ReferencedJson {
+                        line: line(start),
+                        reason,
+                    })?;
                     if let Some((reference, context)) = path
                         .strip_prefix(&self.0)
                         .ok()
@@ -201,11 +262,10 @@ impl Store {
                     input.source = Some(InputSource::Json);
                     input
                 }
-                _ => {
-                    return Err(Error::stage(
-                        "Supply exactly one url or file field in each profile.",
-                    ));
+                (Some(url), Some(file)) => {
+                    return Err(source_error(url.span().start.max(file.span().start)));
                 }
+                (None, None) => return Err(source_error(table_start)),
             };
             total = total.saturating_add(input.bytes.len());
             if total > LIMIT {
@@ -371,10 +431,13 @@ impl Store {
             draft.base.profiles.insert(id, old);
             document.profiles.insert(
                 name,
-                Entry {
-                    url: None,
-                    file: Some(toml::Spanned::new(0..0, reference.into())),
-                },
+                toml::Spanned::new(
+                    0..0,
+                    Entry {
+                        url: None,
+                        file: Some(toml::Spanned::new(0..0, reference.into())),
+                    },
+                ),
             );
         }
         draft.base.document = format!(

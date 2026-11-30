@@ -309,12 +309,83 @@ fn invalid_grpc_link_reports_each_incompatible_parameter_together() {
     let base = store
         .save(&store.named().unwrap(), &document("existing"))
         .unwrap();
-    let doc = "# review\n[profiles.office]\nurl='trojan://secret@private.invalid:443?type=grpc&mode=guna&serviceName=&security=invalid'";
-    let error = store.save(&base, doc).err().unwrap().to_string();
-    for expected in ["line 3", "security", "gRPC", "TLS", "mode"] {
-        assert!(error.contains(expected), "{error}");
+    for scheme in ["trojan", "vless"] {
+        let doc = format!(
+            "# review\n[profiles.office]\nurl='{scheme}://secret@private.invalid:443?type=grpc&mode=guna&authority=a%20b&serviceName=&security=invalid'"
+        );
+        let error = store.save(&base, &doc).err().unwrap().to_string();
+        for expected in [
+            "line 3",
+            "security",
+            "gRPC",
+            "TLS",
+            "gun or multi",
+            "authority: omit whitespace",
+        ] {
+            assert!(error.contains(expected), "{error}");
+        }
+        assert!(!error.contains("serviceName"));
+        assert!(!error.contains("secret") && !error.contains("private.invalid"));
+
+        let error = store
+            .save(&base, &doc.replace("type=grpc", "type=%GG"))
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(error.contains("type: use valid percent"), "{error}");
+        assert!(
+            !error.contains("mode:") && !error.contains("authority:"),
+            "{error}"
+        );
     }
-    assert!(!error.contains("serviceName"));
-    assert!(!error.contains("secret") && !error.contains("private.invalid"));
     assert_eq!(store.named().unwrap().rows(), base.rows());
+}
+
+#[test]
+fn rejected_document_locates_safe_syntax_and_schema_corrections() {
+    let root = tempfile::tempdir().unwrap();
+    let store = Store::open(root.path().join("profiles")).unwrap();
+    let saved = store
+        .save(&store.named().unwrap(), &document("home"))
+        .unwrap();
+    let snapshot = store.path().join("profiles-v1.toml");
+    let original = fs::read(&snapshot).unwrap();
+    for (draft, expected) in [
+        (
+            "# comment\n[profiles.office\n",
+            &["line 2", "header", "]"][..],
+        ),
+        (
+            "# comment\n[profiles.office]\nurl='secret'\nfile='secret'",
+            &["line 4", "exactly one", "url", "file"],
+        ),
+        (
+            "# comment\n[profiles.office]\nsecret_key='secret_value'",
+            &["line 3", "unknown", "url", "file"],
+        ),
+        (
+            "# comment\n[profiles.office]\nurl=42",
+            &["line 3", "url field", "string"],
+        ),
+        (
+            "# comment\n[profiles.office]\nfile=42",
+            &["line 3", "file field", "string"],
+        ),
+        (
+            "# comment\n[profiles.office]",
+            &["line 2", "exactly one", "url", "file"],
+        ),
+        (
+            "[profiles.'']\nurl='secret'",
+            &["line 1", "name", "1 to 80 bytes"],
+        ),
+    ] {
+        let error = store.save(&saved, draft).err().unwrap().to_string();
+        assert!(error.contains("profiles.toml"), "{error}");
+        for word in expected {
+            assert!(error.contains(word), "{error}");
+        }
+        assert!(!error.contains("secret"));
+        assert_eq!(fs::read(&snapshot).unwrap(), original);
+    }
 }

@@ -41,12 +41,33 @@ struct Log {
     reason = "Accepted JSON fields are validated by deserialization and passed verbatim to Xray."
 )]
 struct Inbound {
+    #[serde(deserialize_with = "inbound_listen")]
     listen: IpAddr,
+    #[serde(deserialize_with = "inbound_port")]
     port: u16,
     protocol: String,
     settings: Option<Socks>,
     tag: Option<String>,
 }
+const INBOUND_LISTEN: &str = "Set inbounds[0].listen to a loopback IP address.";
+const INBOUND_PORT: &str = "Set inbounds[0].port to a number from 1 to 65535.";
+
+fn inbound_listen<'de, D: serde::Deserializer<'de>>(de: D) -> Result<IpAddr, D::Error> {
+    serde_json::Value::deserialize(de)?
+        .as_str()
+        .and_then(|s| s.parse::<IpAddr>().ok())
+        .filter(IpAddr::is_loopback)
+        .ok_or_else(|| serde::de::Error::custom(INBOUND_LISTEN))
+}
+
+fn inbound_port<'de, D: serde::Deserializer<'de>>(de: D) -> Result<u16, D::Error> {
+    serde_json::Value::deserialize(de)?
+        .as_u64()
+        .and_then(|n| u16::try_from(n).ok())
+        .filter(|&n| n != 0)
+        .ok_or_else(|| serde::de::Error::custom(INBOUND_PORT))
+}
+
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Socks {
@@ -412,25 +433,111 @@ pub fn temporary_input(mut input: Input) -> Result<Input, Fault> {
     input.bytes = bytes.into();
     Ok(input)
 }
+/// Safe context for the referenced JSON; parser messages can contain user input.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ConfigError {
+    line: Option<std::num::NonZeroUsize>,
+    column: Option<std::num::NonZeroUsize>,
+    help: &'static str,
+}
+
+impl ConfigError {
+    fn rule(help: &'static str) -> Self {
+        Self {
+            line: None,
+            column: None,
+            help,
+        }
+    }
+
+    fn decode(error: serde_json::Error) -> Self {
+        // The parser exposes broad categories and positions. Match only known
+        // reasons and never pass its message (which may contain input) to users.
+        let message = error.to_string();
+        let reason = message
+            .rsplit_once(" at line ")
+            .map_or(message.as_str(), |(reason, _)| reason);
+        let help = match reason {
+            INBOUND_LISTEN => INBOUND_LISTEN,
+            INBOUND_PORT => INBOUND_PORT,
+            "expected `:`" => "Insert a colon between the JSON field name and its value.",
+            "expected `,` or `]`" => {
+                "Separate array elements with a comma or close the array with ]."
+            }
+            "expected `,` or `}`" => {
+                "Separate object members with a comma or close the object with }."
+            }
+            "key must be a string" => "Enclose the JSON field name in double quotes.",
+            "trailing comma" => "Remove the trailing comma before the closing bracket or brace.",
+            _ if error.is_eof() => {
+                "JSON syntax is incomplete. Complete the value or close the open object or array."
+            }
+            _ if error.is_syntax() => {
+                "Invalid JSON syntax. Check the value, separators and delimiters at this position."
+            }
+            _ => {
+                "Unsupported Xray JSON structure. Check the field names and types against the supported configuration."
+            }
+        };
+        Self {
+            line: std::num::NonZeroUsize::new(error.line()),
+            column: std::num::NonZeroUsize::new(error.column()),
+            help,
+        }
+    }
+}
+
+impl std::fmt::Display for ConfigError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if let Some(line) = self.line {
+            write!(f, "Referenced JSON line {line}")?;
+            if let Some(column) = self.column {
+                write!(f, ", column {column}")?;
+            }
+            f.write_str(". ")?;
+        }
+        f.write_str(self.help)
+    }
+}
+
+pub fn validate(bytes: &[u8]) -> Result<(), ConfigError> {
+    parse_endpoint(bytes).map(|_| ())
+}
+
 pub(crate) fn proxy_endpoint(bytes: &[u8]) -> Result<ProxyEndpoint, Fault> {
+    parse_endpoint(bytes).map_err(|_| Fault::InvalidConfig)
+}
+
+fn parse_endpoint(bytes: &[u8]) -> Result<ProxyEndpoint, ConfigError> {
     let Config {
         inbounds: [inbound],
         outbounds: [outbound],
         ..
-    } = serde_json::from_slice(bytes).map_err(|_| Fault::InvalidConfig)?;
+    } = serde_json::from_slice(bytes).map_err(ConfigError::decode)?;
     let socks = inbound.settings.unwrap_or_default();
-    if !inbound.listen.is_loopback() || inbound.port == 0 {
-        return Err(Fault::InvalidConfig);
-    }
     let protocol = match inbound.protocol.as_str() {
-        "socks"
-            if !socks.udp.unwrap_or(false)
-                && socks.auth.as_deref().is_none_or(|v| v == "noauth") =>
-        {
-            Protocol::Socks5
+        "socks" if socks.udp.unwrap_or(false) => {
+            return Err(ConfigError::rule(
+                "Set inbounds[0].settings.udp to false or omit it for SOCKS.",
+            ));
         }
-        "http" if socks.udp.is_none() && socks.auth.is_none() => Protocol::Http,
-        _ => return Err(Fault::InvalidConfig),
+        "socks" if socks.auth.as_deref().is_some_and(|v| v != "noauth") => {
+            return Err(ConfigError::rule(
+                "Set inbounds[0].settings.auth to noauth or omit it for SOCKS.",
+            ));
+        }
+        "socks" => Protocol::Socks5,
+        "http" if socks.udp.is_some() || socks.auth.is_some() => {
+            return Err(ConfigError::rule(
+                "Omit auth and udp from inbounds[0].settings for HTTP.",
+            ));
+        }
+        "http" => Protocol::Http,
+        _ => {
+            return Err(ConfigError::rule(
+                "Set inbounds[0].protocol to socks or http.",
+            ));
+        }
     };
     let (address, port, flow) = match (outbound.protocol.as_str(), outbound.settings) {
         (
@@ -465,14 +572,20 @@ pub(crate) fn proxy_endpoint(bytes: &[u8]) -> Result<ProxyEndpoint, Fault> {
         {
             (s.address, s.port, s.flow)
         }
-        _ => return Err(Fault::InvalidConfig),
+        _ => {
+            return Err(ConfigError::rule(
+                "Check outbounds[0].protocol and settings against the supported VLESS and Trojan settings.",
+            ));
+        }
     };
     if outbound
         .stream_settings
         .as_ref()
         .is_some_and(|stream| !stream.supported(flow.as_deref()))
     {
-        return Err(Fault::InvalidConfig);
+        return Err(ConfigError::rule(
+            "Check outbounds[0].streamSettings against the supported transport, security and flow combinations.",
+        ));
     }
     if port == 0
         || address.is_empty()
@@ -480,7 +593,9 @@ pub(crate) fn proxy_endpoint(bytes: &[u8]) -> Result<ProxyEndpoint, Fault> {
             .bytes()
             .all(|c| c.is_ascii_alphanumeric() || b".:-".contains(&c))
     {
-        return Err(Fault::InvalidConfig);
+        return Err(ConfigError::rule(
+            "Use a server address and a port from 1 to 65535 in outbounds[0].settings.",
+        ));
     }
     let stream = outbound.stream_settings.as_ref();
     let outbound = VerifiedOutbound {
