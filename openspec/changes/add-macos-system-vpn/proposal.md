@@ -21,4 +21,6 @@ Moth's loopback proxy serves applications that opt into proxy settings. A termin
 
 ## Impact
 
-Adds a macOS helper, a protected installation and local control channel, and tunnel-specific descriptor handoff to the existing external Xray engine. Moth owns route and resolver recovery. The current research establishes configuration parsing only. Packet delivery, required privileges and reliable restoration remain unverified.
+A qualified macOS system tunnel is required for 0.1.0. Prepare unprivileged executable contracts first, then qualify one route on a recoverable Mac before enabling full-tunnel routing.
+
+Adds a macOS helper, a protected installation and local control channel, and tunnel-specific descriptor handoff to the existing external Xray engine. Moth owns route and resolver recovery. Existing measurements establish configuration parsing. Source review confirms the inherited descriptor entry point. Packet delivery, required privileges and reliable restoration remain unverified.

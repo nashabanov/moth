@@ -38,6 +38,18 @@ Moth SHALL support terminal-only setup from Homebrew, GitHub Release archives an
 - **WHEN** an unauthorized client requests activation or an authorized client requests mutation outside its tunnel generation
 - **THEN** the helper denies the request without handing out a descriptor or modifying network state. Successful sessions run Moth's daemon and Xray as the ordinary user.
 
+#### Scenario: Isolate the packet process descriptor
+
+- **WHEN** the admitted daemon starts engine checks, an unrelated child and the tunnel packet process
+- **THEN** only the packet process inherits the tunnel descriptor and its environment names the mapped child descriptor. A failed launch releases temporary daemon copies and reports outstanding helper ownership until cleanup completes.
+
+#### Scenario: Commit only for the live session
+
+- **WHEN** a cancelled session or a different connection of the same enrolled user requests descriptor handoff or route commit for the active session
+- **THEN** the helper rejects the request and preserves the active session's network state.
+- **WHEN** the owning session commits after verifying the outer path but a post-commit forwarding or resolver probe fails
+- **THEN** readiness stays false and bounded recovery or cleanup begins.
+
 ### Requirement: Forward Internet traffic and system DNS through the selected outbound
 
 The tunnel SHALL carry IPv4 and IPv6 TCP and UDP and system DNS, drop unsupported payloads, and isolate the engine's outer connection. While reporting a ready tunnel, Moth SHALL prevent direct application fallback.

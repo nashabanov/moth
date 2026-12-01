@@ -1,5 +1,13 @@
 # Implementation and acceptance tasks
 
+## 0. Prepare and exercise unprivileged contracts
+
+- [x] 0.1 Review the Xray 26.11.9 Darwin entry points and record the selected privilege boundary, descriptor ownership and route commit sequence in the design.
+- [x] 0.2 Author the Darwin pipe handoff and child-exec fixture and parser-only contracts for the four tunnel commands. These sources are prepared for their first run.
+- [ ] 0.3 Run the isolated parser contracts and record the expected missing-command failure. Run the synthetic Darwin fixture as an ordinary user and record descriptor delivery, sibling isolation and denial results. Resolve fixture failures before attributing results to the product.
+- [ ] 0.4 Before implementing each effect, demonstrate its failing contract against the real adapter with synthetic resources. Exercise child-only descriptor inheritance through the production launcher, concurrent unrelated spawn, version/config probes, failed exec, cancellation and repeated drain. Observe child exit and parent FD counts after every attempt.
+- [ ] 0.5 Drive the pure controller with competing same-UID sessions, duplicate handoff, restart with reused generation number, late commit after cancellation, failed post-commit DNS verification and interrupted cleanup. Verify that only the admitted owner can commit, readiness stays false on failure and outstanding releases survive retries.
+
 ## 1. Qualify a single route first (unverified)
 
 - [ ] 1.1 Prepare a disposable dual-stack Mac, independent console, restorable baseline and controlled echo peer. Record OS/build, architecture, Xray identity, fixture commands, capture points and deadlines. Measure minimum authority for each acquisition and release.
@@ -18,6 +26,8 @@
 - [ ] 3.2 Exercise CLI detach, down during startup, Xray termination, helper crash, Wi-Fi/gateway changes and concurrent route/DNS edits. Verify bounded recovery or disconnect, repeatable cleanup, preserved third-party settings and normal connectivity afterward.
 
 ## 4. Deliver the qualified CLI
+
+The 0.1.0 release requires the qualified system tunnel. Track each OS, architecture and engine combination separately.
 
 - [ ] 4.1 Package Homebrew first, with a compatible external Xray and explicit helper setup. Provide architecture-labelled GitHub Release archives, checksums and locked Cargo source installation of both executables. Document Xray prerequisites, administrator approval and qualified OS/engine combinations.
 - [ ] 4.2 Exercise fresh install, setup, ordinary-user connect/disconnect, upgrade, interrupted upgrade and uninstall for each channel on a recoverable Mac. Verify removal of the protected service before package removal and continued proxy-mode operation without helper setup.

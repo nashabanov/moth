@@ -1,5 +1,7 @@
 mod editor;
 mod launcher;
+#[cfg(all(test, target_os = "macos"))]
+mod tunnel_cli_tests;
 use clap::{Parser, Subcommand};
 use moth_core::{
     lifecycle::{Input, ProfileRef},
