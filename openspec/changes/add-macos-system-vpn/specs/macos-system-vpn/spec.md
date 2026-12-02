@@ -72,3 +72,14 @@ Moth SHALL invalidate readiness on forwarding loss, bound recovery and cleanup, 
 
 - **WHEN** a third party changes a route or resolver during a session and the user disconnects or retries partial cleanup
 - **THEN** Moth releases only its remaining descriptors, processes, routes and DNS settings. Independent lookups and traffic confirm ordinary connectivity and the third party's newer settings.
+
+### Requirement: Qualify the isolated test network before full routing
+
+The single-route qualification record SHALL identify the macOS build, architecture, engine binary, tested operations and privileges. The rig SHALL provide an ordinary dual-stack path to a controlled peer and an independently accessible console.
+
+#### Scenario: Recover the isolated peer link from the console
+
+- **GIVEN** a disposable Mac with a restorable configuration, an out-of-band console and a controlled peer reachable over both address families
+- **WHEN** the operator interrupts the test link after the peer and ordinary-user client have correlated fresh IPv4 and IPv6 receipts
+- **THEN** both probes fail, the operator can inspect the Mac and acknowledge a fresh challenge from the independent console while both paths are down, and the operator can restore the link from that console.
+- **THEN** fresh receipts for both families and matching interface, route and resolver inventories confirm restoration. Retain the client log, peer log, console transcript and deadlines with the measurement. Until all three observations are available the rig remains unqualified.

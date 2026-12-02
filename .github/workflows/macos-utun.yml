@@ -1,6 +1,11 @@
 name: macOS helper acceptance
 on:
   workflow_dispatch:
+    inputs:
+      dual_stack:
+        description: Run the controlled dual-stack link and management drill
+        type: boolean
+        default: false
   push:
     branches: [main]
     paths:
@@ -31,10 +36,22 @@ jobs:
           echo '233f0c66681cd0726f81a6b2b6ed6a5710869e312047b522e46ed53035bebd26  xray.zip' | shasum -a 256 --check
           unzip -q xray.zip xray
           chmod +x xray
+          shasum -a 256 xray
           ./xray version
       - name: Build the helper
         run: cargo build --locked -p moth-tunnel-helper
+      - name: Measure hosted rig and helper authority
+        working-directory: crates/moth-tunnel-helper/tests/macos
+        run: |
+          python3 rig.py hosted
+          python3 authority.py "$GITHUB_WORKSPACE/target/debug/moth-tunnel-helper"
       - name: Verify host route, echo and cleanup
         working-directory: crates/moth-tunnel-helper/tests/macos
         run: |
           python3 ci_single_route.py "$GITHUB_WORKSPACE/target/debug/moth-tunnel-helper" "$RUNNER_TEMP/xray"
+  dual-stack:
+    if: github.event_name == 'workflow_dispatch' && inputs.dual_stack
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/macos-rig.yml

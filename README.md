@@ -122,4 +122,6 @@ The regular CI runs these unprivileged contracts on pushes and pull requests. Th
 The **macOS helper acceptance** workflow runs the nine real-utun interruption and cleanup cases on a disposable macOS runner. Changes to the helper crate, workspace manifest, lockfile or acceptance workflow trigger it on `main`. To qualify another revision, dispatch the workflow on its branch with `gh workflow run macos-utun.yml --ref BRANCH`. Check the **Verify host route, echo and cleanup** step for process, route and labelled UDP delivery results. The workflow installs checksum-pinned Xray and uses the runner's administrator access.
 
 
+For the controlled dual-stack peer, console restoration drill and operation-by-operation privilege measurements, see the [macOS rig qualification procedure](crates/moth-tunnel-helper/tests/macos/RIG.md).
+
 The project pins its development toolchain in mise.toml. The product baseline, architectural decisions and platform research describe the supported scope and the evidence for recovery behavior. [Product baseline](docs/baseline.md) · [Decision records](docs/adr) · [Research plan](docs/research.md)

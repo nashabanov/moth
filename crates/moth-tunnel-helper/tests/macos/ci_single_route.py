@@ -27,9 +27,14 @@ def run(*args):
     return subprocess.check_output(args, text=True, timeout=8)
 
 
-def route(destination):
+def route(destination, *family, missing_ok=False):
+    result = subprocess.run(["/sbin/route", "-n", "get", *family, destination],
+                            capture_output=True, text=True, timeout=8, env={"LC_ALL": "C"})
+    if missing_ok and result.stderr.strip() == "route: writing to routing socket: not in table":
+        return None
+    result.check_returncode()
     fields = {}
-    for line in run("/sbin/route", "-n", "get", destination).splitlines():
+    for line in result.stdout.splitlines():
         key, sep, value = line.strip().partition(":")
         if sep and key in ("interface", "gateway", "destination", "mask", "flags"):
             fields[key] = value.strip()
@@ -70,19 +75,20 @@ def is_baseline_receipt(packet, transaction, question):
 
 
 def baseline_delivery(peer, interface, stage):
-    assert route(peer)["interface"] == interface
+    ipv6 = ipaddress.ip_address(peer).version == 6
+    assert route(peer, "-inet6" if ipv6 else "-inet")["interface"] == interface
     nonce = secrets.token_hex(16).encode("ascii")
     transaction = secrets.randbits(16)
     # A unique A/IN question under the reserved .invalid domain. Even a
     # negative response carries the label received by the off-host peer.
     question = bytes([len(nonce)]) + nonce + b"\x07invalid\0\0\x01\0\x01"
     query = struct.pack("!6H", transaction, 0x0100, 1, 0, 0, 0) + question
-    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as client:
+    with socket.socket(socket.AF_INET6 if ipv6 else socket.AF_INET, socket.SOCK_DGRAM) as client:
         client.settimeout(3)
         client.connect((peer, 53))
         client.send(query)
         assert is_baseline_receipt(client.recv(4096), transaction, question), (
-            f"{stage}: ordinary IPv4 peer receipt mismatch"
+            f"{stage}: ordinary DNS peer receipt mismatch"
         )
     print(f"{stage}: ordinary UDP receipt {nonce.decode()} on {interface}", flush=True)
 

@@ -1,0 +1,112 @@
+name: Isolated macOS dual-stack rig
+on: workflow_call
+permissions:
+  contents: read
+  actions: read
+defaults:
+  run:
+    working-directory: crates/moth-tunnel-helper/tests/macos
+env:
+  GH_TOKEN: ${{ github.token }}
+  PYTHONDONTWRITEBYTECODE: '1'
+
+jobs:
+  controller:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Build a diskless Linux echo peer
+        run: |
+          mkdir -p "$RUNNER_TEMP/guest"
+          docker run --rm -v "$PWD:/fixture:ro" -v "$RUNNER_TEMP/guest:/out" alpine:3.22 sh /fixture/build-ci-peer.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: guest-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/guest/
+          retention-days: 1
+          compression-level: 0
+      - name: Issue a fresh inspection command after observed loss
+        run: |
+          python3 ci_link.py download outage
+          python3 ci_link.py issue-inspect
+      - uses: actions/upload-artifact@v4
+        with:
+          name: inspect-${{ github.run_attempt }}
+          path: crates/moth-tunnel-helper/tests/macos/inspect.json
+          retention-days: 1
+      - name: Check the Mac's answer and authorize link restoration
+        run: |
+          python3 ci_link.py download inspection
+          python3 ci_link.py issue-restore
+      - uses: actions/upload-artifact@v4
+        with:
+          name: restore-${{ github.run_attempt }}
+          path: crates/moth-tunnel-helper/tests/macos/restore.json
+          retention-days: 1
+
+  mac:
+    runs-on: macos-26
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Boot the Linux peer on a dedicated host-only Ethernet segment
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: '1'
+        run: |
+          sw_vers
+          uname -m
+          command -v qemu-system-x86_64 || brew install qemu
+          python3 ci_link.py download guest
+          python3 ci_link.py initial
+          set -x
+          cc -Wall -Wextra -Werror ci_ethernet.c -lpcap -o "$RUNNER_TEMP/ci-ethernet"
+          sudo -n ifconfig feth create > host.if
+          sudo -n ifconfig feth create > wire.if
+          sudo -n ifconfig "$(cat host.if)" peer "$(cat wire.if)"
+          sudo -n ifconfig "$(cat wire.if)" up
+          sudo -n ifconfig "$(cat host.if)" inet 192.168.247.1/24 up
+          sudo -n sh -c 'echo $$ > plug.pid; exec "$1" "$2"' sh "$RUNNER_TEMP/ci-ethernet" "$(cat wire.if)" > ethernet.log 2>&1 &
+          sleep 1
+          sudo -n kill -0 "$(cat plug.pid)"
+          qemu-system-x86_64 -accel tcg -cpu max -m 1024 \
+            -kernel kernel -initrd peer.gz -append 'earlyprintk=serial,ttyS0,115200 console=ttyS0 rdinit=/init' \
+            -netdev socket,id=lan,udp=127.0.0.1:40772,localaddr=127.0.0.1:40773 \
+            -object filter-dump,id=trace,netdev=lan,file=peer.pcap \
+            -device virtio-net-pci,netdev=lan,id=peer,mac=52:54:00:12:34:56 -nodefaults -display none \
+            -serial file:peer.log -qmp unix:qmp.sock,server=on,wait=off -daemonize -pidfile peer.pid
+      - name: Verify both families and disconnect the peer link
+        run: python3 ci_link.py interrupt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: outage-${{ github.run_attempt }}
+          path: crates/moth-tunnel-helper/tests/macos/outage.json
+          retention-days: 1
+      - name: Inspect both failed paths on controller request
+        run: |
+          python3 ci_link.py download inspect
+          python3 ci_link.py inspect
+      - uses: actions/upload-artifact@v4
+        with:
+          name: inspection-${{ github.run_attempt }}
+          path: crates/moth-tunnel-helper/tests/macos/inspection.json
+          retention-days: 1
+      - name: Restore only on receipt of the controller's command
+        run: |
+          python3 ci_link.py download restore
+          python3 ci_link.py restore
+      - name: Release the peer and compare the final inventory
+        if: always()
+        run: |
+          if test -f peer.pcap; then sudo -n tcpdump -nneq -r peer.pcap 'arp or udp port 40771 or icmp6' 2>/dev/null | tail -25; fi
+          if test -f peer.log; then sudo -n tail -40 peer.log; fi
+          if test -s peer.pid; then sudo -n kill -TERM "$(cat peer.pid)"; fi
+          if sudo -n test -s plug.pid; then sudo -n kill -TERM "$(sudo -n cat plug.pid)"; fi
+          for owned in wire.if host.if; do
+            if test -s "$owned"; then sudo -n ifconfig "$(cat "$owned")" destroy; fi
+          done
+          if test -f initial.json; then python3 ci_link.py clean; fi
