@@ -92,7 +92,7 @@ def exchange(peer, client, port, engine):
     deadline = time.monotonic() + 6
     while time.monotonic() < deadline:
         assert engine.poll() is None, "Xray exited before echo"
-        client.sendto(nonce, (DEST, port))
+        client.send(nonce)
         try:
             received, address = peer.recvfrom(1024)
         except TimeoutError:
@@ -169,18 +169,17 @@ def trial(helper, xray, sig):
             int(run("/bin/ps", "-o", "uid=", "-p", str(engine.pid)).strip())
             == os.getuid()
         )
-        client = cleanup.enter_context(socket.socket(socket.AF_INET, socket.SOCK_DGRAM))
-        client.settimeout(2)
-        client.setsockopt(socket.IPPROTO_IP, socket.IP_TTL, 1)
-        client.sendto(secrets.token_bytes(16), (DEST, port))
-        try:
-            peer.recvfrom(1024)
-        except TimeoutError:
-            pass
-        else:
-            raise AssertionError(
-                "echo peer received traffic before installing the route"
-            )
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as control:
+            control.setsockopt(socket.IPPROTO_IP, socket.IP_TTL, 1)
+            control.sendto(secrets.token_bytes(16), (DEST, port))
+            try:
+                peer.recvfrom(1024)
+            except TimeoutError:
+                pass
+            else:
+                raise AssertionError(
+                    "echo peer received traffic before installing the route"
+                )
         run("sudo", "-n", "/sbin/route", "-n", "add", "-host", DEST, "-interface", name)
         cleanup.callback(
             run,
@@ -195,7 +194,16 @@ def trial(helper, xray, sig):
             name,
         )
         assert route(DEST)["interface"] == name
-        exchange(peer, client, port, engine)
+        # Select the source address after the fixture route exists. Darwin
+        # can retain the first source choice on a UDP socket across sends.
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as client:
+            client.settimeout(2)
+            client.connect((DEST, port))
+            assert client.getsockname()[0] == LOCAL, "unexpected routed source"
+            try:
+                exchange(peer, client, port, engine)
+            finally:
+                print(run("/usr/sbin/netstat", "-n", "-I", name, "-b"), flush=True)
         stop(engine, sig)
         assert sig != signal.SIGKILL or engine.returncode == -signal.SIGKILL
     deadline = time.monotonic() + 5
