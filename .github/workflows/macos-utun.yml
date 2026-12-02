@@ -1,0 +1,35 @@
+name: macOS utun trial
+on: workflow_dispatch
+permissions:
+  contents: read
+
+jobs:
+  single-route:
+    runs-on: macos-26
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Identify runner and install pinned Xray
+        working-directory: ${{ runner.temp }}
+        run: |
+          sw_vers
+          uname -m
+          id -u
+          sudo -n true
+          curl --fail --location --silent --show-error --retry 3 \
+            https://github.com/XTLS/Xray-core/releases/download/v26.11.9/Xray-macos-arm64-v8a.zip -o xray.zip
+          echo '233f0c66681cd0726f81a6b2b6ed6a5710869e312047b522e46ed53035bebd26  xray.zip' | shasum -a 256 --check
+          unzip -q xray.zip xray
+          chmod +x xray
+          ./xray version
+      - name: Test authenticated descriptor handoff
+        working-directory: openspec/changes/add-macos-system-vpn/prototype
+        run: |
+          cc -std=c11 -D_DARWIN_C_SOURCE -Wall -Wextra -Werror handoff.c handoff_test.c -o "$RUNNER_TEMP/handoff-test"
+          "$RUNNER_TEMP/handoff-test"
+          cc -std=c11 -D_DARWIN_C_SOURCE -Wall -Wextra -Werror handoff.c open_utun.c -o "$RUNNER_TEMP/open-utun"
+      - name: Verify host route, echo and cleanup
+        working-directory: openspec/changes/add-macos-system-vpn/prototype
+        run: python3 ci_single_route.py "$RUNNER_TEMP/open-utun" "$RUNNER_TEMP/xray"
