@@ -29,10 +29,22 @@ def route(destination):
     fields = {}
     for line in run("/sbin/route", "-n", "get", destination).splitlines():
         key, sep, value = line.strip().partition(":")
-        if sep and key in ("interface", "gateway", "destination", "mask"):
+        if sep and key in ("interface", "gateway", "destination", "mask", "flags"):
             fields[key] = value.strip()
     assert "interface" in fields
     return fields
+
+
+def has_explicit_host_route(fields):
+    # A normal UDP send may materialize a WASCLONED entry for the default
+    # gateway. It is distinct from the explicit host route owned by the trial.
+    return fields.get("destination") == DEST and "WASCLONED" not in fields.get(
+        "flags", ""
+    )
+
+
+def path_identity(fields):
+    return fields.get("interface"), fields.get("gateway")
 
 
 def ordinary_user_probe():
@@ -111,7 +123,7 @@ def exchange(peer, client, port, engine):
 
 def trial(helper, xray, sig):
     baseline = route(DEST)
-    assert baseline.get("destination") != DEST, "fixture route already exists"
+    assert not has_explicit_host_route(baseline), "fixture route already exists"
     default = route("default")
     dns = run("/usr/sbin/scutil", "--dns")
     before = dict(socket.if_nameindex()).values()
@@ -229,9 +241,16 @@ def trial(helper, xray, sig):
     while name in dict(socket.if_nameindex()).values() and time.monotonic() < deadline:
         time.sleep(0.1)
     assert name not in dict(socket.if_nameindex()).values(), "utun still present"
-    assert route(DEST) == baseline and route("default") == default, (
-        "route restoration failed"
+    restored = route(DEST)
+    assert not has_explicit_host_route(restored), "explicit host route still installed"
+    assert path_identity(restored) == path_identity(baseline), (
+        "destination path changed"
     )
+    final_default = route("default")
+    for key in ("gateway", "interface", "destination", "mask"):
+        assert final_default.get(key) == default.get(key), (
+            f"default route {key} changed"
+        )
     assert run("/usr/sbin/scutil", "--dns") == dns, "resolver inventory changed"
     print(
         f"{sig.name}: ordinary-user Xray, negative control, routed UDP echo, reap and restoration passed",
