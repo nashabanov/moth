@@ -5,7 +5,7 @@
 #include <sys/uio.h>
 #include <unistd.h>
 
-int moth_send_fixture_fd(int peer, uid_t enrolled, int fixture_fd)
+static int authorize_request(int peer, uid_t enrolled)
 {
     uid_t uid;
     gid_t gid;
@@ -39,6 +39,11 @@ int moth_send_fixture_fd(int peer, uid_t enrolled, int fixture_fd)
         return -1;
     }
 
+    return 0;
+}
+
+static int send_fd(int peer, int fixture_fd)
+{
     char reply = '+';
     struct iovec data = { &reply, sizeof(reply) };
     union { struct cmsghdr align; char bytes[CMSG_SPACE(sizeof(int))]; } control = {0};
@@ -53,4 +58,20 @@ int moth_send_fixture_fd(int peer, uid_t enrolled, int fixture_fd)
     header->cmsg_len = CMSG_LEN(sizeof(int));
     memcpy(CMSG_DATA(header), &fixture_fd, sizeof(fixture_fd));
     return sendmsg(peer, &msg, MSG_DONTWAIT) == 1 ? 0 : -1;
+}
+
+int moth_acquire_fixture_fd(int peer, uid_t enrolled, int (*acquire)(void *), void *context)
+{
+    if (authorize_request(peer, enrolled) < 0)
+        return -1;
+    int fd = acquire(context);
+    if (fd < 0)
+        return -1;
+    if (send_fd(peer, fd) < 0) {
+        int error = errno;
+        close(fd);
+        errno = error;
+        return -1;
+    }
+    return fd;
 }

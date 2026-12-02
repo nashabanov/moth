@@ -1,5 +1,13 @@
-name: macOS utun trial
-on: workflow_dispatch
+name: macOS helper acceptance
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'crates/moth-tunnel-helper/**'
+      - '.github/workflows/macos-utun.yml'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
 permissions:
   contents: read
 
@@ -24,12 +32,9 @@ jobs:
           unzip -q xray.zip xray
           chmod +x xray
           ./xray version
-      - name: Test authenticated descriptor handoff
-        working-directory: openspec/changes/add-macos-system-vpn/prototype
-        run: |
-          cc -std=c11 -D_DARWIN_C_SOURCE -Wall -Wextra -Werror handoff.c handoff_test.c -o "$RUNNER_TEMP/handoff-test"
-          "$RUNNER_TEMP/handoff-test"
-          cc -std=c11 -D_DARWIN_C_SOURCE -Wall -Wextra -Werror handoff.c open_utun.c -o "$RUNNER_TEMP/open-utun"
+      - name: Build the helper
+        run: cargo build --locked -p moth-tunnel-helper
       - name: Verify host route, echo and cleanup
-        working-directory: openspec/changes/add-macos-system-vpn/prototype
-        run: python3 ci_single_route.py "$RUNNER_TEMP/open-utun" "$RUNNER_TEMP/xray"
+        working-directory: crates/moth-tunnel-helper/tests/macos
+        run: |
+          python3 ci_single_route.py "$GITHUB_WORKSPACE/target/debug/moth-tunnel-helper" "$RUNNER_TEMP/xray"

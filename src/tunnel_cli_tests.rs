@@ -9,7 +9,10 @@ fn tunnel_commands_parse_without_dispatching_privileged_operations() {
         &["moth", "tunnel", "down"],
         &["moth", "tunnel", "uninstall"],
     ] {
-        assert!(Cli::try_parse_from(args.iter().copied()).is_ok(), "{args:?}");
+        assert!(
+            Cli::try_parse_from(args.iter().copied()).is_ok(),
+            "{args:?}"
+        );
     }
 }
 

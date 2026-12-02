@@ -871,6 +871,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "moth-tunnel-helper"
+version = "0.1.0"
+dependencies = [
+ "cc",
+ "tempfile",
+]
+
+[[package]]
 name = "moth-user-paths"
 version = "0.1.0"
 dependencies = [

@@ -108,3 +108,20 @@ fn unreadable_catalog_attempt_records_the_failed_lookup_stage() {
         );
     }
 }
+
+#[test]
+#[cfg(target_os = "macos")]
+fn tunnel_up_rejects_unknown_pins_before_contacting_the_helper() {
+    let dir = tempfile::tempdir().unwrap();
+    let result = Command::new(env!("CARGO_BIN_EXE_moth"))
+        .env("MOTH_CATALOG_DIR", dir.path().join("profiles"))
+        .env("MOTH_RUNTIME_DIR", dir.path().join("run"))
+        .args(["tunnel", "up", "accidentally-pasted-secret"])
+        .output()
+        .unwrap();
+    assert_eq!(result.status.code(), Some(1));
+    let message = String::from_utf8(result.stderr).unwrap();
+    assert!(message.contains("Unknown saved profile"), "{message}");
+    assert!(!message.contains("accidentally-pasted-secret"));
+    assert!(!dir.path().join("run").exists());
+}

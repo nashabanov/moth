@@ -108,4 +108,18 @@ Update the CLI and daemon together before using mKCP. Session identity in `moth 
 
 Run `cargo fmt --check`, `cargo build --locked`, `cargo test --locked` and `python3 scripts/check-workspace.py`. The routine tests use synthetic configurations, loopback services and a pseudo-terminal. On macOS, run `cargo test --locked -- --ignored` with Xray, OpenSSL, Node.js, Python 3.11+, curl and local port 1080 available. The installed-engine tests exercise the share-link matrix and named terminal workflows, including HTTPS delivery through two independent peers, cancellation, retained logs and listener cleanup.
 
+### macOS tunnel helper tests
+
+Run the helper contracts from the repository root on macOS:
+
+```sh
+cargo test --locked -p moth-tunnel-helper
+python3 -B -m unittest discover -s crates/moth-tunnel-helper/tests/macos
+```
+
+The regular CI runs these unprivileged contracts on pushes and pull requests. They cover authenticated descriptor handoff, child descriptor isolation, journal recovery and UDP receipt validation.
+
+The **macOS helper acceptance** workflow runs the nine real-utun interruption and cleanup cases on a disposable macOS runner. Changes to the helper crate, workspace manifest, lockfile or acceptance workflow trigger it on `main`. To qualify another revision, dispatch the workflow on its branch with `gh workflow run macos-utun.yml --ref BRANCH`. Check the **Verify host route, echo and cleanup** step for process, route and labelled UDP delivery results. The workflow installs checksum-pinned Xray and uses the runner's administrator access.
+
+
 The project pins its development toolchain in mise.toml. The product baseline, architectural decisions and platform research describe the supported scope and the evidence for recovery behavior. [Product baseline](docs/baseline.md) · [Decision records](docs/adr) · [Research plan](docs/research.md)

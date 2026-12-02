@@ -39,6 +39,9 @@ jobs:
           cargo test --workspace --locked
           cargo test --workspace --locked -- --list
 
+      - name: Test helper receipt validation
+        run: python3 -B -m unittest discover -s crates/moth-tunnel-helper/tests/macos
+
       - name: Install Xray 26.11.9
         working-directory: ${{ runner.temp }}
         run: |

@@ -28,6 +28,9 @@ inbound = config["inbounds"][0]
 with socket.socket() as listener:
     listener.bind((inbound["listen"], inbound["port"]))
     listener.listen()
+    if inbound["protocol"] == "http":
+        # A TCP handshake may complete while the engine is still starting its accept loop.
+        time.sleep(0.5)
     probe, _ = listener.accept()
     with probe:
         with probe.makefile("rb") as request:
@@ -140,22 +143,26 @@ async fn gated_preflight_cancel_releases_the_unlaunched_snapshot() {
 async fn gated_owned_readiness_waits_for_the_expected_protocol_response() {
     for (inbound, protocol) in [("socks", Protocol::Socks5), ("http", Protocol::Http)] {
         let fixture = Fixture::new();
-        let reservation = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        // Reserve the port without creating a listener the occupancy probe could reach.
+        let reservation = tokio::net::TcpSocket::new_v4().unwrap();
+        reservation.bind("127.0.0.1:0".parse().unwrap()).unwrap();
         let (controller, input, preflighted, allow) =
             fixture.runner(reservation.local_addr().unwrap().port(), inbound);
         let bytes = input.bytes.clone();
-        let up = controller.start(input);
+        let mut up = controller.start(input);
         timeout(WAIT, preflighted).await.unwrap().unwrap();
         let snapshot = fixture.validated_snapshot(&bytes);
         drop(reservation);
         allow.send(()).unwrap();
-        timeout(WAIT, async {
-            while !fixture.0.join("challenged").exists() {
-                sleep(Duration::from_millis(10)).await;
-            }
-        })
-        .await
-        .unwrap();
+        tokio::select! {
+            result = &mut up => panic!("{inbound} startup finished before the challenge: {result:?}"),
+            result = timeout(WAIT, async {
+                while !fixture.0.join("challenged").exists() {
+                    sleep(Duration::from_millis(10)).await;
+                }
+            }) => assert!(result.is_ok(), "{inbound} challenge timed out, launched={}",
+                          fixture.0.join("launched").exists()),
+        }
         assert_eq!(controller.status().phase, Phase::Connecting);
         std::fs::write(fixture.0.join("reply"), []).unwrap();
         let ready = timeout(WAIT, up).await.unwrap().unwrap().unwrap();
@@ -250,10 +257,6 @@ async fn ownership_requires_both_listener_and_accepted_socket_records() {
     let _up = controller.start(Input::new(vec![], "/".into()));
     assert_eq!(
         timeout(WAIT, observed).await.unwrap().unwrap(),
-        [
-            Err(Fault::EndpointConflict),
-            Err(Fault::EndpointConflict),
-            Ok(())
-        ]
+        [Ok(false), Err(Fault::EndpointConflict), Ok(true)]
     );
 }

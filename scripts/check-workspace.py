@@ -14,6 +14,8 @@ ALLOWED = {
     "moth-tui": {"moth-core", "moth-profiles", "moth-transport"},
 }
 ALLOWED["moth"] = set(ALLOWED)
+# The privileged helper is a separate executable reached through IPC.
+ALLOWED["moth-tunnel-helper"] = set()
 CORE_DEPENDENCIES = {"serde", "tokio", "url", "uuid"}
 
 

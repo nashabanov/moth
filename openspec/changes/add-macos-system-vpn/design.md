@@ -18,6 +18,8 @@ Homebrew ships a formula and resolves a qualified external Xray version. GitHub 
 
 ### Authority and session ownership
 
+The workspace builds the privileged executable in the independent moth-tunnel-helper package. Its macOS backend owns Darwin operations. A future OS can supply its own backend and peer authentication under the same executable boundary. The daemon communicates over IPC and carries no dependency on the helper package.
+
 The helper authenticates the local peer using OS credentials and authorizes the enrolled user. Its narrow protocol admits one generation, derives allowed operations from its owned interface and session, and rejects arbitrary commands, executable paths, file writes and unrelated route mutations. It owns interface creation, address and MTU configuration, scoped DNS, routes and their cleanup. It hands a descriptor only to the authenticated session owner. Profile secrets and engine configuration stay on the user side.
 
 The ordinary-user daemon resolves the pinned revision, performs VPN-specific preflight, and launches and reaps ordinary-user Xray with the inherited descriptor. Close all unused descriptor copies. Retain strict proxy input validation. Reject conflicting proxy or tunnel sessions without altering the serving generation. Use pure typed lifecycle transitions and explicit OS, clock and IPC boundaries consistent with ADR 0005.

@@ -92,21 +92,25 @@ async fn run_with_executable(
     }
 }
 
+fn engine_command(directory: &Path, path: &Path) -> Command {
+    let mut c = Command::new(path);
+    c.current_dir(directory)
+        .env_clear()
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+    c
+}
+
 impl Session {
+    fn command(&self, path: &Path) -> Command {
+        engine_command(&self.directory, path)
+    }
+
     fn report(&self, event: Event) {
         self.effects.report(event);
     }
-    fn command(&self, path: &Path) -> Command {
-        let mut c = Command::new(path);
-        c.current_dir(&self.directory)
-            .env_clear()
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .kill_on_drop(true);
-        c
-    }
-
     fn snapshot(&mut self, bytes: &[u8]) -> Result<PathBuf, Fault> {
         let mut options = OpenOptions::new();
         options.write(true).create_new(true).mode(0o600);
@@ -234,7 +238,7 @@ impl Session {
             .arg(snapshot)
             .stderr(Stdio::piped());
         self.report(Event::Acquired(Resource::Spawn));
-        match cmd.spawn() {
+        match spawn_packet_process(cmd, None) {
             Ok(mut child) => {
                 self.stderr = child
                     .stderr
@@ -352,10 +356,24 @@ impl Session {
             .as_ref()
             .and_then(Child::id)
             .ok_or(Fault::Exited)?;
-        let mut inspect = self.command(Path::new("/usr/sbin/lsof"));
-        inspect.args(["-nP", "-a", "-p", &pid.to_string(), "-iTCP", "-FnT"]);
-        self.inspect_ownership(inspect, endpoint, local, deadline)
-            .await?;
+        loop {
+            let mut inspect = self.command(Path::new("/usr/sbin/lsof"));
+            inspect.args(["-nP", "-a", "-p", &pid.to_string(), "-iTCP", "-FnT"]);
+            if self
+                .inspect_ownership(inspect, endpoint, local, deadline)
+                .await?
+            {
+                break;
+            }
+            // connect() can finish before the listener has accepted this socket.
+            // Keep the same connection and deadline while waiting for both records.
+            let retry = Instant::now() + Duration::from_millis(40);
+            if retry >= deadline {
+                return Err(Fault::EndpointConflict);
+            }
+            tokio::time::sleep_until(retry).await;
+            self.check_alive()?;
+        }
         self.effects.budget_until(deadline, Fault::ReadinessTimeout);
         Ok(())
     }
@@ -366,7 +384,7 @@ impl Session {
         endpoint: SocketAddr,
         local: SocketAddr,
         deadline: Instant,
-    ) -> Result<(), Fault> {
+    ) -> Result<bool, Fault> {
         self.effects.budget_until(deadline, Fault::EndpointConflict);
         let bytes = self.helper(inspect, true, Fault::EndpointConflict).await?;
         let records = std::str::from_utf8(&bytes).map_err(|_| Fault::EndpointConflict)?;
@@ -377,10 +395,10 @@ impl Session {
                 record.lines().any(|l| l == name) && record.lines().any(|l| l == state)
             })
         };
-        if !owns(&listener, "TST=LISTEN") || !owns(&connection, "TST=ESTABLISHED") {
+        if !owns(&listener, "TST=LISTEN") {
             return Err(Fault::EndpointConflict);
         }
-        Ok(())
+        Ok(owns(&connection, "TST=ESTABLISHED"))
     }
 
     async fn release_helper(&mut self) -> io::Result<()> {
@@ -619,3 +637,19 @@ mod tests {
 
 #[cfg(test)]
 mod gated_tests;
+
+/// Consume the command and its optional tunnel handle in a single spawn.
+fn spawn_packet_process(
+    mut command: Command,
+    tunnel: Option<std::os::fd::OwnedFd>,
+) -> io::Result<Child> {
+    if let Some(fd) = tunnel {
+        // Xray reads its config from a file. Map the connected handle to stdin
+        // in the child so the parent's close-on-exec flag stays set throughout.
+        command.stdin(Stdio::from(fd)).env("XRAY_TUN_FD", "0");
+    }
+    command.spawn()
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod packet_launch_tests;

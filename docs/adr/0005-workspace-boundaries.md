@@ -2,7 +2,7 @@
 
 Accepted.
 
-Keep the package and binary named `moth` at the workspace root. Place library members under `crates/`, use one lockfile and include every member in root build and test defaults. The table lists permitted direct production dependencies within the workspace. Each member declares only the subset it uses.
+Keep the package and binary named `moth` at the workspace root. Place workspace members under `crates/`, use one lockfile and include every member in root build and test defaults. The table lists permitted direct production dependencies within the workspace. Each member declares only the subset it uses.
 
 | Package | Responsibility and public contract | Allowed members |
 | --- | --- | --- |
@@ -13,7 +13,8 @@ Keep the package and binary named `moth` at the workspace root. Place library me
 | moth-profiles | Import and resolve pinned profiles, validate generated and stored Xray inputs, publish atomic catalog and subscription revisions. | core, xray, user-paths |
 | moth-daemon | Admit and dispatch verified requests, serialize switches, assemble the production controller and drain accepted work on shutdown. | core, transport, xray |
 | moth-tui | Render status, submit explicit client actions and restore the terminal. | core, transport, profiles |
-| moth | Parse commands and compose CLI, dashboard and daemon entry points. | All members as needed |
+| moth-tunnel-helper | Standalone privileged executable. Select the OS backend at build time and expose operations over local IPC. | None |
+| moth | Parse commands and compose CLI, dashboard and daemon entry points. | Library members as needed |
 
 Dependency names in the final column omit the moth prefix. Keep the Xray schema in the adapter and expose the validation entry point used for profile import and daemon preflight. Core owns the existing maximum size of an opaque session input. File loading, catalog reads and wire decoding enforce that limit before accepting input. Transport owns its separate frame header limit.
 

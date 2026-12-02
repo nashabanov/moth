@@ -1,0 +1,12 @@
+[package]
+name = "moth-tunnel-helper"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+description = "Platform helper for Moth system tunnels"
+
+[build-dependencies]
+cc = "1"
+
+[dev-dependencies]
+tempfile.workspace = true

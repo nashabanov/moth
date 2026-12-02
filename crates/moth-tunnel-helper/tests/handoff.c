@@ -37,6 +37,18 @@ static void check_exec(const char *binary, int source, int should_inherit)
     assert(WIFEXITED(status) && WEXITSTATUS(status) == 0);
 }
 
+struct acquisition {
+    int calls;
+    int source;
+};
+
+static int open_payload(void *context)
+{
+    struct acquisition *fixture = context;
+    fixture->calls++;
+    return dup(fixture->source);
+}
+
 static void check_request(const char *binary, uid_t enrolled, const char *request, int allowed)
 {
     int channel[2];
@@ -45,9 +57,11 @@ static void check_request(const char *binary, uid_t enrolled, const char *reques
     assert(pipe(payload) == 0);
     assert(send(channel[0], request, strlen(request), 0) == (ssize_t)strlen(request));
     assert(shutdown(channel[0], SHUT_WR) == 0);
-    int result = moth_send_fixture_fd(channel[1], enrolled, payload[0]);
+    struct acquisition fixture = { .source = payload[0] };
+    int result = moth_acquire_fixture_fd(channel[1], enrolled, open_payload, &fixture);
+    assert(fixture.calls == allowed);
     if (allowed) {
-        assert(result == 0);
+        assert(result >= 0);
         char reply;
         struct iovec data = { &reply, sizeof(reply) };
         union { struct cmsghdr align; char bytes[CMSG_SPACE(sizeof(int))]; } control;
@@ -67,8 +81,9 @@ static void check_request(const char *binary, uid_t enrolled, const char *reques
         check_exec(binary, copy, 0);
         check_exec(binary, copy, 1);
         close(copy);
+        close(result);
     } else {
-        assert(result != 0);
+        assert(result == -1);
         char reply;
         assert(recv(channel[0], &reply, 1, MSG_DONTWAIT) == -1);
         assert(errno == EAGAIN || errno == EWOULDBLOCK);

@@ -33,6 +33,12 @@ struct Cli {
 }
 #[derive(Subcommand)]
 enum Command {
+    /// Manage the macOS system tunnel.
+    #[cfg(target_os = "macos")]
+    Tunnel {
+        #[command(subcommand)]
+        command: TunnelCommand,
+    },
     /// Manage saved profiles in your external editor.
     Edit,
     /// Connect or switch to a profile. Omit its name to choose inline.
@@ -55,6 +61,19 @@ enum Command {
     #[command(name = "__daemon", hide = true)]
     Daemon,
 }
+#[cfg(target_os = "macos")]
+#[derive(Subcommand)]
+enum TunnelCommand {
+    /// Install the privileged tunnel helper.
+    Setup,
+    /// Connect a saved profile.
+    Up { profile: String },
+    /// Disconnect the system tunnel.
+    Down,
+    /// Remove the privileged tunnel helper.
+    Uninstall,
+}
+
 fn history() -> Result<History, String> {
     Store::discover()
         .map(|s| History::new(s.path().into()))
@@ -79,14 +98,18 @@ async fn execute(request: Request) -> Result<Status, String> {
         .await
         .map_err(|e| e.to_string())
 }
+fn resolve_profile(store: &Store, name: &str) -> Result<Input, Stage> {
+    store
+        .named()
+        .map_err(|_| Stage::CatalogUnavailable)?
+        .resolve(name)
+        .map_err(|_| Stage::UnknownProfile)
+}
+
 async fn choose(profile: Option<String>, mode: Mode) -> Result<Option<Input>, String> {
     if let Some(name) = profile {
         let store = Store::discover().map_err(|e| e.to_string())?;
-        return match store
-            .named()
-            .map_err(|_| Stage::CatalogUnavailable)
-            .and_then(|profiles| profiles.resolve(&name).map_err(|_| Stage::UnknownProfile))
-        {
+        return match resolve_profile(&store, &name) {
             Ok(input) => Ok(Some(input)),
             Err(stage) => {
                 let kind = if matches!(mode, Mode::Verify) {
@@ -186,6 +209,24 @@ async fn verify(input: Input) -> Result<u8, String> {
 }
 async fn run(command: Option<Command>) -> Result<u8, String> {
     match command {
+        #[cfg(target_os = "macos")]
+        Some(Command::Tunnel {
+            command: TunnelCommand::Up { profile },
+        }) => {
+            let store = Store::discover().map_err(|_| Stage::CatalogUnavailable.description())?;
+            let input = resolve_profile(&store, &profile).map_err(|stage| stage.description())?;
+            moth_xray::config::tunnel::prepare(&input).map_err(
+                |_| "Cannot prepare this pinned profile for a tunnel. Check it in moth edit.",
+            )?;
+            return Err("Tunnel profile validated. System tunnel activation is under development. Use moth up PROFILE for proxy mode.".into());
+        }
+        #[cfg(target_os = "macos")]
+        Some(Command::Tunnel { .. }) => {
+            return Err(
+                "System tunnel support is under development. Use moth up PROFILE for proxy mode."
+                    .into(),
+            );
+        }
         None => {
             terminal::run(Mode::Dashboard, services()).await?;
         }
