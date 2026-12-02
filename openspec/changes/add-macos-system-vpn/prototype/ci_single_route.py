@@ -52,23 +52,24 @@ def ordinary_user_probe():
             print("Ordinary user acquired utun on this runner", flush=True)
 
 
-def receive_tunnel(helper):
+def receive_tunnel(helper, cleanup):
     client, server = socket.socketpair()
     with client, server:
         client.settimeout(8)
         client.sendall(b"F")
         client.shutdown(socket.SHUT_WR)
-        run_helper = subprocess.run(
-            ["sudo", "-n", helper], stdin=server, timeout=8, check=True
+        process = subprocess.Popen(
+            ["sudo", "-n", helper], stdin=server, stdout=subprocess.PIPE
         )
+
+        def release():
+            process.stdout.close()
+            assert process.wait(timeout=5) == 0, "helper release failed"
+
+        cleanup.callback(release)
         server.close()
         data, fds, flags, _ = socket.recv_fds(client, 1, 1)
-        assert (
-            run_helper.returncode == 0
-            and data == b"+"
-            and len(fds) == 1
-            and not flags & socket.MSG_CTRUNC
-        )
+        assert data == b"+" and len(fds) == 1 and not flags & socket.MSG_CTRUNC
         # Darwin kernel-control sockets do not support Python's default
         # socket-family autodetection for an inherited descriptor.
         return socket.socket(
@@ -112,7 +113,7 @@ def trial(helper, xray, sig):
     dns = run("/usr/sbin/scutil", "--dns")
     before = dict(socket.if_nameindex()).values()
     with ExitStack() as cleanup:
-        tunnel = cleanup.enter_context(receive_tunnel(helper))
+        tunnel = cleanup.enter_context(receive_tunnel(helper, cleanup))
         name = (
             tunnel.getsockopt(socket.SYSPROTO_CONTROL, 2, 32).split(b"\0")[0].decode()
         )
@@ -202,6 +203,21 @@ def trial(helper, xray, sig):
             assert client.getsockname()[0] == LOCAL, "unexpected routed source"
             try:
                 exchange(peer, client, port, engine)
+            except TimeoutError:
+                print(
+                    run(
+                        "sudo",
+                        "-n",
+                        "/usr/bin/log",
+                        "show",
+                        "--last",
+                        "20s",
+                        "--predicate",
+                        'eventMessage BEGINSWITH "utun_output" OR eventMessage BEGINSWITH "utun_framer"',
+                    ),
+                    flush=True,
+                )
+                raise
             finally:
                 print(run("/usr/sbin/netstat", "-n", "-I", name, "-b"), flush=True)
         stop(engine, sig)

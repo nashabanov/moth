@@ -1,6 +1,7 @@
 #include "handoff.h"
 #include <net/if_utun.h>
 #include <stdio.h>
+#include <poll.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
@@ -10,8 +11,8 @@
 #include <unistd.h>
 
 /* Single-use CI fixture. sudo preserves the connected runner socket as stdin.
- * The kernel chooses a new interface. The recipient owns the last descriptor
- * after this process exits. No command, destination or path comes from IPC. */
+ * The kernel chooses a new interface. The helper retains the original descriptor
+ * until its supervisor releases the lifetime pipe. No command, destination or path comes from IPC. */
 int main(void)
 {
     const char *enrolled = getenv("SUDO_UID");
@@ -37,6 +38,10 @@ int main(void)
         perror("utun handoff");
         return 1;
     }
+    struct pollfd lifetime = { .fd = STDOUT_FILENO, .events = 0 };
+    int result = poll(&lifetime, 1, 30000);
     close(fd);
+    if (result != 1 || !(lifetime.revents & (POLLERR | POLLHUP)))
+        return 1;
     return 0;
 }
