@@ -69,7 +69,11 @@ def receive_tunnel(helper):
             and len(fds) == 1
             and not flags & socket.MSG_CTRUNC
         )
-        return socket.socket(fileno=fds[0])
+        # Darwin kernel-control sockets do not support Python's default
+        # socket-family autodetection for an inherited descriptor.
+        return socket.socket(
+            socket.AF_SYSTEM, socket.SOCK_DGRAM, socket.SYSPROTO_CONTROL, fileno=fds[0]
+        )
 
 
 def stop(engine, sig):
