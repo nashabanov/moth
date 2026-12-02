@@ -58,13 +58,16 @@ def receive_tunnel(helper, cleanup):
         client.settimeout(8)
         client.sendall(b"F")
         client.shutdown(socket.SHUT_WR)
-        process = subprocess.Popen(
-            ["sudo", "-n", helper], stdin=server, stdout=subprocess.PIPE
-        )
+        lifetime, helper_lifetime = socket.socketpair()
+        with helper_lifetime:
+            process = subprocess.Popen(
+                ["sudo", "-n", helper], stdin=server, stdout=helper_lifetime
+            )
 
         def release():
-            process.stdout.close()
-            assert process.wait(timeout=5) == 0, "helper release failed"
+            with lifetime:
+                lifetime.sendall(b"D")
+                assert process.wait(timeout=5) == 0, "helper release failed"
 
         cleanup.callback(release)
         server.close()

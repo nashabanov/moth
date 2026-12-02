@@ -12,7 +12,7 @@
 
 /* Single-use CI fixture. sudo preserves the connected runner socket as stdin.
  * The kernel chooses a new interface. The helper retains the original descriptor
- * until its supervisor releases the lifetime pipe. No command, destination or path comes from IPC. */
+ * until its supervisor releases the lifetime socket. No command, destination or path comes from IPC. */
 int main(void)
 {
     const char *enrolled = getenv("SUDO_UID");
@@ -38,10 +38,12 @@ int main(void)
         perror("utun handoff");
         return 1;
     }
-    struct pollfd lifetime = { .fd = STDOUT_FILENO, .events = 0 };
+    struct pollfd lifetime = { .fd = STDOUT_FILENO, .events = POLLIN };
     int result = poll(&lifetime, 1, 30000);
+    char byte;
+    int released = result == 1 && read(STDOUT_FILENO, &byte, 1) == 1 && byte == 'D';
     close(fd);
-    if (result != 1 || !(lifetime.revents & (POLLERR | POLLHUP)))
+    if (!released)
         return 1;
     return 0;
 }
