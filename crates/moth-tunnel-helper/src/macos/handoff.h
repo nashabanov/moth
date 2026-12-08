@@ -8,4 +8,6 @@
  * Acquire must return a fresh owned descriptor, or -1. */
 int moth_acquire_fixture_fd(int peer, uid_t enrolled, int (*acquire)(void *), void *context);
 
+int moth_send_fd(int peer, int fd);
+
 #endif

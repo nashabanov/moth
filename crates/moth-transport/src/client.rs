@@ -57,6 +57,19 @@ async fn connect_inner(
     }
 }
 
+/// Inspect a running daemon without bootstrapping it. Only an absent endpoint
+/// means there is no session to inspect. A lost reply remains an error.
+pub async fn existing_status() -> Result<Option<Status>> {
+    let endpoint = Endpoint::discover()?;
+    let Some(mut stream) = timeout(FRAME_TIME, endpoint.connect())
+        .await
+        .map_err(|_| Error::Timeout)??
+    else {
+        return Ok(None);
+    };
+    exchange(&mut stream, &Request::Status).await.map(Some)
+}
+
 /// Contact the verified endpoint. Only connection and verification requests can start the daemon.
 /// Report a lost mutation reply without replaying the operation.
 pub async fn execute(request: Request, launch: fn() -> Result<()>) -> Result<Status> {
@@ -65,12 +78,15 @@ pub async fn execute(request: Request, launch: fn() -> Result<()>) -> Result<Sta
         &endpoint,
         matches!(
             request,
-            Request::Up(_) | Request::Activate(_) | Request::Verify(_)
+            Request::TunnelUp(_) | Request::Up(_) | Request::Activate(_) | Request::Verify(_)
         ),
         launch,
         Duration::from_secs(5),
     )
     .await?;
+    if matches!(request, Request::TunnelUp(_)) {
+        exchange(&mut stream, &Request::TunnelHello).await?;
+    }
     if matches!(request, Request::Activate(_) | Request::Verify(_)) {
         exchange(&mut stream, &Request::Hello).await?;
     }
@@ -87,8 +103,10 @@ async fn exchange(stream: &mut UnixStream, request: &Request) -> Result<Status> 
         1
     };
     let lost = match request {
-        Request::Hello | Request::Status | Request::Observe => Error::Unavailable,
-        Request::Activate(_) | Request::Up(_) => Error::StartOutcomeUnknown,
+        Request::TunnelHello | Request::Hello | Request::Status | Request::Observe => {
+            Error::Unavailable
+        }
+        Request::TunnelUp(_) | Request::Activate(_) | Request::Up(_) => Error::StartOutcomeUnknown,
         _ => Error::OutcomeUnknown,
     };
     if !matches!(

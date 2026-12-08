@@ -19,9 +19,13 @@ On macOS 26.7.2 (25G332), arm64, Xray 26.11.9, the [single-route trial](https://
 
 ## 2. Build the CLI and service lifecycle
 
-- [ ] 2.1 Start with failing public contracts for tunnel setup/up PROFILE/down/uninstall and existing proxy commands. Cover missing helper, declined authorization, conflicting session, invalid pin and version mismatch. Preserve sanitized guidance and exit semantics.
-- [ ] 2.2 Implement protected installation and launchd registration, enrolled-user authentication, restricted operations, compatible upgrade/rollback and removal. Test user-writable or substituted paths, interrupted installs and repeated setup/uninstall.
-- [ ] 2.3 Drive activation, descriptor handoff, cancellation, deadlines, stale replies, daemon/helper restart and partial cleanup with deterministic event sequences before implementation. Integrate generation ownership, pinned user-mode Xray and tunnel-specific preflight within workspace boundaries.
+- [x] 2.1 Start with failing public contracts for tunnel setup/up PROFILE/down/uninstall and existing proxy commands. Cover missing helper, declined authorization, conflicting session, invalid pin and version mismatch. Preserve sanitized guidance and exit semantics.
+  - The [CLI contracts](../../../tests/tunnel_cli.rs) invoke the packaged CLI with a temporary catalog, a private daemon socket and an unpinned package fixture. Protocol contracts cover incompatible helper replies, and the disposable installation trial exercises the root service and missing-helper guidance after uninstall.
+- [x] 2.2 Implement protected installation and launchd registration, enrolled-user authentication, restricted operations, compatible upgrade/rollback and removal. Test user-writable or substituted paths, interrupted installs and repeated setup/uninstall.
+  - The [installation job](https://github.com/nashabanov/moth/actions/runs/47949421325) exercised repeated setup and uninstall, a compatible package upgrade, rejection of substituted package bytes, a different UID and an unsupported request. Installer unit tests cover failed activation, interrupted staging and recovery of the previous service definition.
+- [x] 2.3 Drive activation, descriptor handoff, cancellation, deadlines, stale replies, daemon/helper restart and partial cleanup with deterministic event sequences before implementation. Integrate generation ownership, pinned user-mode Xray and tunnel-specific preflight within workspace boundaries.
+
+  - The [lifecycle drill](../../../crates/moth-tunnel-helper/tests/macos/RIG.md#installed-service-and-user-daemon) observed pinned Xray attaching to the handed-off utun. Gated packet fixtures verified cancellation, process exits, restart and active uninstall. An unqualified route or resolver keeps readiness false.
 
 ## 3. Qualify full-tunnel behavior (unverified)
 

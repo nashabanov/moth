@@ -67,8 +67,17 @@ pub(super) struct Lease {
 
 impl Lease {
     pub fn load(journal: &Journal) -> io::Result<Self> {
-        let bytes = fs::read(journal.directory.join("intent"))?;
-        if bytes.len() != 21 || bytes[20] > 2 {
+        let mut file = File::options()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(journal.directory.join("intent"))?;
+        let m = journal_file(&file, &journal.directory)?;
+        if m.len() != 21 {
+            return Err(invalid());
+        }
+        let mut bytes = [0; 21];
+        file.read_exact(&mut bytes)?;
+        if bytes[20] > 2 {
             return Err(invalid());
         }
         Ok(Self {
@@ -77,6 +86,19 @@ impl Lease {
             count: bytes[20],
         })
     }
+}
+
+fn journal_file(file: &File, directory: &Path) -> io::Result<fs::Metadata> {
+    let m = file.metadata()?;
+    if !m.is_file()
+        || m.nlink() != 1
+        || m.uid() != directory.symlink_metadata()?.uid()
+        || m.mode() & 0o077 != 0
+    {
+        return Err(invalid());
+    }
+    super::install::protected_acl(file)?;
+    Ok(m)
 }
 
 pub(super) struct Journal {
@@ -98,13 +120,15 @@ impl Journal {
         Self::lock(directory)
     }
 
-    fn lock(directory: &Path) -> io::Result<Self> {
+    pub(super) fn lock(directory: &Path) -> io::Result<Self> {
         let lock = OpenOptions::new()
             .write(true)
             .create(true)
             .truncate(false)
             .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
             .open(directory.join("lock"))?;
+        journal_file(&lock, directory)?;
         lock.try_lock()
             .map_err(|_| io::Error::other("another tunnel helper owns the journal"))?;
         Ok(Self {
@@ -118,9 +142,12 @@ impl Journal {
         let mut file = OpenOptions::new()
             .write(true)
             .create(true)
-            .truncate(true)
+            .truncate(false)
             .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
             .open(&next)?;
+        journal_file(&file, &self.directory)?;
+        file.set_len(0)?;
         file.write_all(&lease.generation)?;
         file.write_all(&lease.interface.to_be_bytes())?;
         file.write_all(&[lease.count])?;
@@ -303,5 +330,19 @@ mod tests {
             |_| panic!("removed third-party address"),
         )
         .unwrap();
+    }
+    #[test]
+    fn substituted_journal_files_are_rejected() {
+        use std::os::unix::fs::symlink;
+        let temp = tempfile::tempdir().unwrap();
+        let other = temp.path().join("unrelated");
+        fs::write(&other, [0; 21]).unwrap();
+        symlink(&other, temp.path().join("lock")).unwrap();
+        assert!(Journal::lock(temp.path()).is_err());
+        fs::remove_file(temp.path().join("lock")).unwrap();
+        let journal = Journal::lock(temp.path()).unwrap();
+        symlink(&other, temp.path().join("intent")).unwrap();
+        assert!(Lease::load(&journal).is_err());
+        assert_eq!(fs::read(other).unwrap(), [0; 21]);
     }
 }

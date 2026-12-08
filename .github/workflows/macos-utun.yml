@@ -10,6 +10,14 @@ on:
     branches: [main]
     paths:
       - 'crates/moth-tunnel-helper/**'
+      - 'src/tunnel.rs'
+      - 'src/main.rs'
+      - 'src/install-helper.sh'
+      - 'scripts/build-macos-tunnel.sh'
+      - 'crates/moth-core/**'
+      - 'crates/moth-daemon/**'
+      - 'crates/moth-transport/**'
+      - 'crates/moth-xray/**'
       - '.github/workflows/macos-utun.yml'
       - 'Cargo.toml'
       - 'Cargo.lock'
@@ -55,3 +63,26 @@ jobs:
       contents: read
       actions: read
     uses: ./.github/workflows/macos-rig.yml
+  installation:
+    runs-on: macos-26
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Identify runner and install pinned Xray
+        working-directory: ${{ runner.temp }}
+        run: |
+          sw_vers
+          uname -m
+          id -u
+          sudo -n true
+          curl --fail --location --silent --show-error --retry 3 \
+            https://github.com/XTLS/Xray-core/releases/download/v26.11.9/Xray-macos-arm64-v8a.zip -o xray.zip
+          echo '233f0c66681cd0726f81a6b2b6ed6a5710869e312047b522e46ed53035bebd26  xray.zip' | shasum -a 256 --check
+          unzip -q xray.zip xray
+          chmod +x xray
+          shasum -a 256 xray
+          ./xray version
+      - run: scripts/build-macos-tunnel.sh debug
+      - run: /bin/sh crates/moth-tunnel-helper/tests/macos/ci_install.sh

@@ -90,6 +90,9 @@ pub enum Process {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Fault {
+    TunnelForwardingUnverified,
+    TunnelHelperLost,
+    TunnelAttachmentTimeout,
     Cancelled,
     Conflict,
     CheckInProgress,
@@ -111,6 +114,15 @@ pub enum Fault {
 impl Fault {
     pub fn guidance(self) -> &'static str {
         match self {
+            Self::TunnelForwardingUnverified => {
+                "System tunnel routes and DNS are not qualified in this build. Use moth up PROFILE for proxy mode."
+            }
+            Self::TunnelHelperLost => {
+                "Lost the tunnel helper connection. Check moth status and retry after cleanup."
+            }
+            Self::TunnelAttachmentTimeout => {
+                "Xray did not attach to the tunnel before the deadline. Check the installed Xray version."
+            }
             Self::Cancelled => {
                 "The session request was cancelled. Check moth status before retrying."
             }

@@ -64,6 +64,9 @@ pub type Result<T> = std::result::Result<T, Error>;
 
 pub enum Request {
     Hello,
+    TunnelHello,
+    TunnelUp(Input),
+    TunnelDown,
     Activate(Input),
     Verify(Input),
     VerificationResult {
@@ -85,12 +88,12 @@ pub enum Request {
 impl Request {
     pub(crate) fn reply_time(&self) -> Duration {
         Duration::from_secs(match self {
-            Self::Activate(_) | Self::Switch(_) => 65,
+            Self::TunnelUp(_) | Self::Activate(_) | Self::Switch(_) => 65,
             Self::Up(_) => 45,
             Self::Verify(_) => 5,
             Self::VerificationResult { .. } => 40,
-            Self::Down => 10,
-            Self::Hello | Self::Status | Self::Observe => 2,
+            Self::Down | Self::TunnelDown => 10,
+            Self::TunnelHello | Self::Hello | Self::Status | Self::Observe => 2,
             Self::Check(_) | Self::ProfileCheck { .. } => 12,
         })
     }
@@ -99,6 +102,9 @@ impl Request {
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "command", rename_all = "snake_case", deny_unknown_fields)]
 enum Header {
+    TunnelDown {
+        version: u8,
+    },
     Hello {
         version: u8,
     },
@@ -174,6 +180,8 @@ pub struct Verification {
 }
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Status {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub tunnel: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub switching_to: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -212,6 +220,7 @@ impl From<Snapshot> for Status {
         }
         Self {
             version: VERSION,
+            tunnel: false,
             name: s.name,
             verification: None,
             history_unavailable: false,
@@ -288,7 +297,10 @@ async fn write_json<T: Serialize>(w: &mut (impl AsyncWrite + Unpin), value: &T) 
 pub(crate) async fn read_request(r: &mut (impl AsyncRead + Unpin)) -> Result<Request> {
     let mut name = None;
     let mut verifying = false;
+    let mut tunnel = false;
     let (directory, length, profile, switch, source) = match read_json(r).await? {
+        Header::Hello { version: 6 } => return Ok(Request::TunnelHello),
+        Header::TunnelDown { version: 6 } => return Ok(Request::TunnelDown),
         Header::Hello { version: 5 } => return Ok(Request::Hello),
         Header::VerificationResult {
             version: 5,
@@ -296,14 +308,15 @@ pub(crate) async fn read_request(r: &mut (impl AsyncRead + Unpin)) -> Result<Req
             cancel,
         } if !attempt.is_nil() => return Ok(Request::VerificationResult { attempt, cancel }),
         Header::Activate {
-            version: 5,
+            version: version @ (5 | 6),
             verify,
             name: label,
             profile,
             source,
             directory,
             length,
-        } if valid_profile_name(&label) => {
+        } if valid_profile_name(&label) && (version == 5 || !verify) => {
+            tunnel = version == 6;
             name = Some(label);
             verifying = verify;
             (directory, length, Some(profile), false, source)
@@ -372,7 +385,9 @@ pub(crate) async fn read_request(r: &mut (impl AsyncRead + Unpin)) -> Result<Req
     input.profile = profile;
     input.source = source;
     input.name = name;
-    Ok(if verifying {
+    Ok(if tunnel {
+        Request::TunnelUp(input)
+    } else if verifying {
         Request::Verify(input)
     } else if input.name.is_some() {
         Request::Activate(input)
@@ -387,25 +402,33 @@ pub(crate) async fn write_request(
     request: &Request,
 ) -> Result<()> {
     let header = match request {
+        Request::TunnelHello => Header::Hello { version: 6 },
+        Request::TunnelDown => Header::TunnelDown { version: 6 },
         Request::Hello => Header::Hello { version: 5 },
         Request::VerificationResult { attempt, cancel } => Header::VerificationResult {
             version: 5,
             attempt: *attempt,
             cancel: *cancel,
         },
-        Request::Activate(input) | Request::Verify(input) => Header::Activate {
-            verify: matches!(request, Request::Verify(_)),
-            version: 5,
-            name: input
-                .name
-                .clone()
-                .filter(|n| valid_profile_name(n))
-                .ok_or(Error::InvalidFrame)?,
-            profile: input.profile.ok_or(Error::InvalidFrame)?,
-            source: input.source,
-            directory: input.directory.as_os_str().as_bytes().into(),
-            length: input.bytes.len(),
-        },
+        Request::TunnelUp(input) | Request::Activate(input) | Request::Verify(input) => {
+            Header::Activate {
+                verify: matches!(request, Request::Verify(_)),
+                version: if matches!(request, Request::TunnelUp(_)) {
+                    6
+                } else {
+                    5
+                },
+                name: input
+                    .name
+                    .clone()
+                    .filter(|n| valid_profile_name(n))
+                    .ok_or(Error::InvalidFrame)?,
+                profile: input.profile.ok_or(Error::InvalidFrame)?,
+                source: input.source,
+                directory: input.directory.as_os_str().as_bytes().into(),
+                length: input.bytes.len(),
+            }
+        }
         Request::Observe => Header::Observe { version: 3 },
         Request::Check(origin) => Header::Check {
             version: 3,
@@ -462,6 +485,7 @@ pub(crate) async fn write_request(
     if let Request::Up(input)
     | Request::Switch(input)
     | Request::Activate(input)
+    | Request::TunnelUp(input)
     | Request::Verify(input) = request
     {
         w.write_all(&input.bytes)
@@ -476,6 +500,9 @@ pub(crate) async fn write_request(
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum FaultDetail {
+    TunnelForwardingUnverified,
+    TunnelHelperLost,
+    TunnelAttachmentTimeout,
     ProxyPortOccupied,
     CheckInProgress,
     #[serde(other)]
@@ -485,6 +512,9 @@ enum FaultDetail {
 impl FaultDetail {
     fn from_fault(fault: Fault) -> Option<Self> {
         match fault {
+            Fault::TunnelForwardingUnverified => Some(Self::TunnelForwardingUnverified),
+            Fault::TunnelHelperLost => Some(Self::TunnelHelperLost),
+            Fault::TunnelAttachmentTimeout => Some(Self::TunnelAttachmentTimeout),
             Fault::ProxyPortOccupied => Some(Self::ProxyPortOccupied),
             Fault::CheckInProgress => Some(Self::CheckInProgress),
             _ => None,
@@ -493,6 +523,13 @@ impl FaultDetail {
 
     fn restore(self, coarse: Fault) -> Fault {
         match (self, coarse) {
+            (Self::TunnelForwardingUnverified, Fault::ReadinessRejected) => {
+                Fault::TunnelForwardingUnverified
+            }
+            (Self::TunnelHelperLost, Fault::Exited) => Fault::TunnelHelperLost,
+            (Self::TunnelAttachmentTimeout, Fault::ReadinessTimeout) => {
+                Fault::TunnelAttachmentTimeout
+            }
             (Self::ProxyPortOccupied, Fault::EndpointConflict) => Fault::ProxyPortOccupied,
             (Self::CheckInProgress, Fault::Conflict) => Fault::CheckInProgress,
             _ => coarse,
@@ -502,6 +539,9 @@ impl FaultDetail {
 
 fn coarse_fault(fault: Fault) -> Fault {
     match fault {
+        Fault::TunnelForwardingUnverified => Fault::ReadinessRejected,
+        Fault::TunnelHelperLost => Fault::Exited,
+        Fault::TunnelAttachmentTimeout => Fault::ReadinessTimeout,
         Fault::ProxyPortOccupied => Fault::EndpointConflict,
         Fault::CheckInProgress => Fault::Conflict,
         _ => fault,
@@ -1114,5 +1154,38 @@ mod check_wire_compatibility {
             read_reply(&mut frame.as_slice(), 3).await.unwrap_err(),
             Error::Lifecycle(Fault::CheckInProgress)
         );
+    }
+}
+
+#[cfg(test)]
+mod tunnel_protocol_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn tunnel_input_roundtrips_as_a_distinct_pinned_command() {
+        let mut input = Input::new(b"private fixture".to_vec(), "/".into());
+        input.profile = Some(ProfileRef {
+            id: uuid::Uuid::from_u128(42),
+            revision: 1,
+        });
+        input.name = Some("lab".into());
+        let mut frame = Vec::new();
+        write_request(&mut frame, &Request::TunnelUp(input.clone()))
+            .await
+            .unwrap();
+        assert!(
+            matches!(read_request(&mut frame.as_slice()).await.unwrap(), Request::TunnelUp(saved) if saved == input)
+        );
+    }
+}
+
+/// Private worker socketpair. The pinned input uses the same bounds and checks as client IPC.
+pub async fn send_tunnel_input(w: &mut (impl AsyncWrite + Unpin), input: Input) -> Result<()> {
+    write_request(w, &Request::TunnelUp(input)).await
+}
+pub async fn receive_tunnel_input(r: &mut (impl AsyncRead + Unpin)) -> Result<Input> {
+    match read_request(r).await? {
+        Request::TunnelUp(input) => Ok(input),
+        _ => Err(Error::InvalidFrame),
     }
 }

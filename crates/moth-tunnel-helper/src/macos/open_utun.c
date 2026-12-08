@@ -188,3 +188,10 @@ done:
     free(table);
     return state;
 }
+
+/* The caller takes exclusive ownership and journals the kernel interface
+ * before sending any copy to another process. */
+int moth_open_utun(void)
+{
+    return open_utun(NULL);
+}

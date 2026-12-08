@@ -790,6 +790,7 @@ dependencies = [
  "moth-profiles",
  "moth-transport",
  "moth-tui",
+ "moth-user-paths",
  "moth-xray",
  "serde_json",
  "shlex",
@@ -875,6 +876,7 @@ name = "moth-tunnel-helper"
 version = "0.1.0"
 dependencies = [
  "cc",
+ "libc",
  "tempfile",
 ]
 
@@ -890,6 +892,7 @@ name = "moth-xray"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "cc",
  "libc",
  "moth-core",
  "reqwest",

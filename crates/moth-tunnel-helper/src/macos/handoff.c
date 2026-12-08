@@ -42,7 +42,7 @@ static int authorize_request(int peer, uid_t enrolled)
     return 0;
 }
 
-static int send_fd(int peer, int fixture_fd)
+int moth_send_fd(int peer, int fixture_fd)
 {
     char reply = '+';
     struct iovec data = { &reply, sizeof(reply) };
@@ -67,7 +67,7 @@ int moth_acquire_fixture_fd(int peer, uid_t enrolled, int (*acquire)(void *), vo
     int fd = acquire(context);
     if (fd < 0)
         return -1;
-    if (send_fd(peer, fd) < 0) {
+    if (moth_send_fd(peer, fd) < 0) {
         int error = errno;
         close(fd);
         errno = error;

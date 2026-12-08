@@ -6,6 +6,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod install;
 mod route;
 use route::{Journal, Lease};
 
@@ -93,4 +94,11 @@ fn outcome(result: io::Result<()>) -> ExitCode {
 
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+mod service;
+pub(crate) use service::{inspect, serve};
+
+pub(crate) fn manage(install: bool, uid: u32) -> ExitCode {
+    install::manage(install, uid)
 }

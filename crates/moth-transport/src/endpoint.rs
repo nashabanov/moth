@@ -2,7 +2,7 @@ use crate::ipc::{Error, Result};
 use moth_user_paths::uid;
 use std::{
     fs::{self, File, OpenOptions},
-    io,
+    io::{self, Write},
     os::unix::{
         ffi::OsStrExt,
         fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt},
@@ -87,7 +87,11 @@ impl Endpoint {
             Ok(stream) => stream,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(e) if e.kind() == io::ErrorKind::ConnectionRefused => {
-                return Err(Error::EndpointOccupied);
+                return if self.orphaned()? {
+                    Ok(None)
+                } else {
+                    Err(Error::EndpointOccupied)
+                };
             }
             Err(_) => return Err(Error::Unavailable),
         };
@@ -107,12 +111,11 @@ impl Endpoint {
         }
         Ok(())
     }
-    pub(crate) fn bind(&self) -> Result<Option<Bound>> {
-        self.prepare()?;
+    fn open_lock(&self, create: bool) -> Result<File> {
         let lock = OpenOptions::new()
             .read(true)
             .write(true)
-            .create(true)
+            .create(create)
             .truncate(false)
             .mode(0o600)
             .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
@@ -122,14 +125,62 @@ impl Endpoint {
         if !m.is_file() || m.uid() != uid() || m.nlink() != 1 || m.mode() & 0o777 != 0o600 {
             return Err(Error::UnsafeEndpoint);
         }
+        Ok(lock)
+    }
+
+    fn recorded(&self, lock: &File) -> Result<bool> {
+        use std::os::unix::fs::FileExt;
+        let m = match fs::symlink_metadata(&self.socket) {
+            Ok(m) => m,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+            Err(_) => return Err(Error::UnsafeEndpoint),
+        };
+        if !m.file_type().is_socket() || m.uid() != uid() || m.mode() & 0o777 != 0o600 {
+            return Ok(false);
+        }
+        let expected = socket_record(&m);
+        let mut bytes = [0; 32];
+        Ok(
+            lock.metadata().map_err(|_| Error::UnsafeEndpoint)?.len() == 32
+                && lock
+                    .read_at(&mut bytes, 0)
+                    .map_err(|_| Error::UnsafeEndpoint)?
+                    == 32
+                && bytes == expected,
+        )
+    }
+
+    fn orphaned(&self) -> Result<bool> {
+        if !self
+            .directory
+            .join("daemon.lock")
+            .try_exists()
+            .map_err(|_| Error::UnsafeEndpoint)?
+        {
+            return Ok(false);
+        }
+        let lock = self.open_lock(false)?;
+        match lock.try_lock() {
+            Ok(()) => self.recorded(&lock),
+            Err(fs::TryLockError::WouldBlock) => Ok(false),
+            Err(_) => Err(Error::UnsafeEndpoint),
+        }
+    }
+
+    pub(crate) fn bind(&self) -> Result<Option<Bound>> {
+        self.prepare()?;
+        let lock = self.open_lock(true)?;
         match lock.try_lock() {
             Ok(()) => {}
             Err(fs::TryLockError::WouldBlock) => return Ok(None),
             Err(_) => return Err(Error::UnsafeEndpoint),
         }
+        if self.recorded(&lock)? {
+            fs::remove_file(&self.socket).map_err(|_| Error::UnsafeEndpoint)?;
+        }
         let listener = UnixListener::bind(&self.socket).map_err(|_| Error::UnsafeEndpoint)?;
         let m = fs::symlink_metadata(&self.socket).map_err(|_| Error::UnsafeEndpoint)?;
-        let bound = Bound {
+        let mut bound = Bound {
             listener,
             lock,
             socket: self.socket.clone(),
@@ -137,8 +188,24 @@ impl Endpoint {
         };
         fs::set_permissions(&self.socket, fs::Permissions::from_mode(0o600))
             .map_err(|_| Error::UnsafeEndpoint)?;
+        let m = fs::symlink_metadata(&self.socket).map_err(|_| Error::UnsafeEndpoint)?;
+        bound
+            .lock
+            .set_len(0)
+            .and_then(|_| bound.lock.write_all(&socket_record(&m)))
+            .and_then(|_| bound.lock.sync_all())
+            .map_err(|_| Error::UnsafeEndpoint)?;
         Ok(Some(bound))
     }
+}
+
+fn socket_record(metadata: &fs::Metadata) -> [u8; 32] {
+    let mut record = [0; 32];
+    record[..8].copy_from_slice(&metadata.dev().to_be_bytes());
+    record[8..16].copy_from_slice(&metadata.ino().to_be_bytes());
+    record[16..24].copy_from_slice(&metadata.ctime().to_be_bytes());
+    record[24..].copy_from_slice(&metadata.ctime_nsec().to_be_bytes());
+    record
 }
 
 pub struct Bound {
@@ -208,5 +275,17 @@ mod tests {
         assert!(matches!(ep.connect().await, Err(Error::UnsafeEndpoint)));
         assert!(ep.bind().is_err());
         fs::remove_dir_all(root).unwrap();
+    }
+    #[tokio::test]
+    async fn successor_rebinds_recorded_endpoint_after_owner_loss() {
+        let root = tempfile::tempdir().unwrap();
+        let ep = Endpoint::at(root.path().join("run")).unwrap();
+        let mut original = ep.bind().unwrap().unwrap();
+        original.identity = None; // simulate crash without unlinking the socket
+        drop(original);
+        assert!(ep.connect().await.unwrap().is_none());
+        let next = ep.bind().unwrap().unwrap();
+        assert!(ep.connect().await.unwrap().is_some());
+        drop(next);
     }
 }

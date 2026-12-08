@@ -6,6 +6,7 @@ fn main() {
             .define("_DARWIN_C_SOURCE", None)
             .file("src/macos/handoff.c")
             .file("src/macos/open_utun.c")
+            .file("src/macos/protected.c")
             .compile("moth_utun");
     }
 }

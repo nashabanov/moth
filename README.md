@@ -12,6 +12,14 @@ Moth runs a user-owned local proxy on macOS with the external Xray engine. Insta
 | `moth logs [NAME]` | Read the latest attempt or retained attempts under a historical name. |
 | `moth status [--json]` | Inspect the current daemon session. |
 
+### macOS tunnel lifecycle
+
+Build the CLI and its companion together with `scripts/build-macos-tunnel.sh`. This builds the release helper first and embeds its SHA-256 in the CLI. Keep both executables in the same directory. Use `scripts/build-macos-tunnel.sh debug` for the debug profile.
+
+Run `moth tunnel setup` as the user who will connect. Setup requests administrator approval, verifies the staged helper against the build digest and registers `org.moth.tunnel` with system launchd. Repeating setup reconciles the installation or upgrades it to the matching package. Run `moth tunnel uninstall` before removing the package.
+
+`moth tunnel up NAME` validates the pinned profile, checks Xray 26.11.9 and exercises the utun handoff. This development stage stops after confirming that Xray attached to the interface and reports that full-tunnel routing and DNS are pending. `moth tunnel down` cancels startup and waits for cleanup. `moth status --json` exposes the active tunnel owner with `"tunnel": true`. For an operational local proxy, use `moth up NAME`.
+
 ### Named profiles
 
 Run `moth edit` in a terminal. Moth opens a private TOML draft using `VISUAL`, then `EDITOR`, with `vi` as the fallback. Use one field per named table. File references are relative to the Moth profile directory or absolute, and require owner-only regular JSON files.
@@ -119,7 +127,7 @@ python3 -B -m unittest discover -s crates/moth-tunnel-helper/tests/macos
 
 The regular CI runs these unprivileged contracts on pushes and pull requests. They cover authenticated descriptor handoff, child descriptor isolation, journal recovery and UDP receipt validation.
 
-The **macOS helper acceptance** workflow runs the nine real-utun interruption and cleanup cases on a disposable macOS runner. Changes to the helper crate, workspace manifest, lockfile or acceptance workflow trigger it on `main`. To qualify another revision, dispatch the workflow on its branch with `gh workflow run macos-utun.yml --ref BRANCH`. Check the **Verify host route, echo and cleanup** step for process, route and labelled UDP delivery results. The workflow installs checksum-pinned Xray and uses the runner's administrator access.
+The **macOS helper acceptance** workflow runs the nine real-utun interruption and cleanup cases on a disposable macOS runner. The installation job also exercises package upgrades, authenticated service access, the pinned engine and interrupted tunnel sessions. A path filter triggers these jobs for changes to the tunnel implementation or its build on `main`. To qualify another revision, dispatch the workflow on its branch with `gh workflow run macos-utun.yml --ref BRANCH`. Check the **Verify host route, echo and cleanup** step for process, route and labelled UDP delivery results. The workflow installs checksum-pinned Xray and uses the runner's administrator access.
 
 
 For the controlled dual-stack peer, console restoration drill and operation-by-operation privilege measurements, see the [macOS rig qualification procedure](crates/moth-tunnel-helper/tests/macos/RIG.md).

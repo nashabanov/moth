@@ -25,7 +25,8 @@ pub async fn serve_request(
         }
         Err(_) => return,
     };
-    let request = if matches!(request, Request::Hello) {
+    let tunnel = matches!(request, Request::TunnelHello);
+    let request = if tunnel || matches!(request, Request::Hello) {
         let ack = Status::from(moth_core::lifecycle::Snapshot::default());
         if !matches!(
             timeout(FRAME_TIME, ipc::write_reply(&mut stream, Ok(ack))).await,
@@ -34,9 +35,12 @@ pub async fn serve_request(
             return;
         }
         match timeout(FRAME_TIME, ipc::read_request(&mut stream)).await {
-            Ok(Ok(next @ (Request::Activate(_) | Request::Verify(_)))) => next,
+            Ok(Ok(next @ (Request::Activate(_) | Request::Verify(_)))) if !tunnel => next,
+            Ok(Ok(next @ Request::TunnelUp(_))) if tunnel => next,
             _ => return,
         }
+    } else if matches!(request, Request::TunnelUp(_)) {
+        return;
     } else {
         request
     };

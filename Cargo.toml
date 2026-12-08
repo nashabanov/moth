@@ -42,6 +42,7 @@ description = "Terminal-first network client for macOS"
 shlex = "2"
 clap.workspace = true
 libc.workspace = true
+moth-user-paths.workspace = true
 moth-core.workspace = true
 moth-daemon.workspace = true
 moth-profiles.workspace = true

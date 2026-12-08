@@ -255,6 +255,7 @@ impl Host {
     pub(super) fn inspect(&self) -> Status {
         let state = self.state.lock().expect("daemon admission");
         let mut status: Status = state.snapshot().into();
+        status.tunnel = state.tunnel.is_some();
         status.switching_to = state
             .candidate
             .as_ref()

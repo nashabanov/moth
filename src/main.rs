@@ -1,5 +1,7 @@
 mod editor;
 mod launcher;
+#[cfg(target_os = "macos")]
+mod tunnel;
 #[cfg(all(test, target_os = "macos"))]
 mod tunnel_cli_tests;
 use clap::{Parser, Subcommand};
@@ -58,6 +60,9 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    #[cfg(target_os = "macos")]
+    #[command(name = "__tunnel-worker", hide = true)]
+    TunnelWorker,
     #[command(name = "__daemon", hide = true)]
     Daemon,
 }
@@ -146,7 +151,8 @@ async fn lifecycle(request: Request) -> Result<u8, String> {
             if let Ok(state) = execute(Request::Status).await {
                 let stage = if let Some(name) = state.switching_to.as_ref() {
                     format!("Checking switch to {name}…")
-                } else if state.phase == moth_core::lifecycle::Phase::Connecting
+                } else if !state.tunnel
+                    && state.phase == moth_core::lifecycle::Phase::Connecting
                     && state.process == moth_core::lifecycle::Process::Running
                 {
                     "Waiting for the local proxy…".into()
@@ -210,26 +216,12 @@ async fn verify(input: Input) -> Result<u8, String> {
 async fn run(command: Option<Command>) -> Result<u8, String> {
     match command {
         #[cfg(target_os = "macos")]
-        Some(Command::Tunnel {
-            command: TunnelCommand::Up { profile },
-        }) => {
-            let store = Store::discover().map_err(|_| Stage::CatalogUnavailable.description())?;
-            let input = resolve_profile(&store, &profile).map_err(|stage| stage.description())?;
-            moth_xray::config::tunnel::prepare(&input).map_err(
-                |_| "Cannot prepare this pinned profile for a tunnel. Check it in moth edit.",
-            )?;
-            return Err("Tunnel profile validated. System tunnel activation is under development. Use moth up PROFILE for proxy mode.".into());
-        }
-        #[cfg(target_os = "macos")]
-        Some(Command::Tunnel { .. }) => {
-            return Err(
-                "System tunnel support is under development. Use moth up PROFILE for proxy mode."
-                    .into(),
-            );
-        }
+        Some(Command::Tunnel { command }) => return tunnel::run(command).await,
         None => {
             terminal::run(Mode::Dashboard, services()).await?;
         }
+        #[cfg(target_os = "macos")]
+        Some(Command::TunnelWorker) => return Ok(moth_daemon::tunnel_worker().await),
         Some(Command::Daemon) => {
             let log = Store::discover_existing()
                 .ok()
@@ -250,7 +242,12 @@ async fn run(command: Option<Command>) -> Result<u8, String> {
                     println!("History incomplete. Check the private Moth directory.");
                 }
                 if status.cleanup_failed {
-                    println!("Cleanup incomplete. Retry moth down.");
+                    let down = if status.tunnel {
+                        "moth tunnel down"
+                    } else {
+                        "moth down"
+                    };
+                    println!("Cleanup incomplete. Retry {down}.");
                 }
                 if let Some(info) = &status.verification {
                     println!("{}", terminal::verification_summary(info));
@@ -285,7 +282,10 @@ fn usage_error(error: &clap::Error) -> String {
     let command = std::env::args_os().nth(1);
     let command = command.as_deref().and_then(|arg| arg.to_str());
     let command = command
-        .filter(|cmd| matches!(*cmd, "edit" | "up" | "down" | "ping" | "logs" | "status"))
+        .filter(|cmd| {
+            matches!(*cmd, "edit" | "up" | "down" | "ping" | "logs" | "status")
+                || (cfg!(target_os = "macos") && *cmd == "tunnel")
+        })
         .unwrap_or("moth");
     let location = if command == "moth" {
         "moth".to_owned()

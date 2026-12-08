@@ -1,4 +1,8 @@
 pub mod history;
+#[cfg(target_os = "macos")]
+mod tunnel;
+#[cfg(target_os = "macos")]
+pub use tunnel::worker as tunnel_worker;
 mod verification;
 use moth_transport::{
     ipc::{self, Error, Request, Status},
@@ -22,6 +26,8 @@ use tokio::sync::oneshot;
 type Pending = oneshot::Receiver<Result<Snapshot, Fault>>;
 type SwitchWaiter = oneshot::Sender<Result<Snapshot, Fault>>;
 struct Admission {
+    tunnel: Option<Arc<Controller>>,
+    proxy_requests: usize,
     probe: Option<verification::Probe>,
     recent: std::collections::VecDeque<ipc::Verification>,
     active: Arc<Controller>,
@@ -33,6 +39,9 @@ struct Admission {
 }
 impl Admission {
     fn snapshot(&self) -> Snapshot {
+        if let Some(tunnel) = &self.tunnel {
+            return tunnel.status();
+        }
         let mut status = self.active.status();
         if let Some(candidate) = &self.candidate
             && !Arc::ptr_eq(candidate, &self.active)
@@ -71,11 +80,96 @@ struct Host {
 async fn outcome(pending: Pending) -> Result<Snapshot, Fault> {
     pending.await.unwrap_or(Err(Fault::ControllerClosed))
 }
+struct ProxyRequest(Arc<Host>);
+impl Drop for ProxyRequest {
+    fn drop(&mut self) {
+        self.0
+            .state
+            .lock()
+            .expect("daemon admission")
+            .proxy_requests -= 1;
+    }
+}
 impl Host {
+    fn reserve_proxy(self: &Arc<Self>) -> ipc::Result<ProxyRequest> {
+        let mut state = self.state.lock().expect("daemon admission");
+        if state.tunnel.is_some() {
+            return Err(Error::Lifecycle(Fault::Conflict));
+        }
+        state.proxy_requests += 1;
+        Ok(ProxyRequest(self.clone()))
+    }
+    #[cfg(target_os = "macos")]
+    fn start_tunnel_with(
+        self: &Arc<Self>,
+        input: Input,
+        runner: Controller,
+    ) -> ipc::Result<Pending> {
+        let mut state = self.state.lock().expect("daemon admission");
+        if state.tunnel.is_some()
+            || state.proxy_requests != 0
+            || state.terminating
+            || state.stops != 0
+            || state.probe.is_some()
+            || state.candidate.is_some()
+            || !state.active.status().owned.is_empty()
+        {
+            return Err(Error::Lifecycle(Fault::Conflict));
+        }
+        let controller = Arc::new(runner);
+        let pending = controller.start(input);
+        state.tunnel = Some(controller.clone());
+        Ok(self.track_tunnel(controller, pending, true))
+    }
+    fn track_tunnel(
+        self: &Arc<Self>,
+        controller: Arc<Controller>,
+        pending: Pending,
+        follow_release: bool,
+    ) -> Pending {
+        let host = self.clone();
+        let (tx, rx) = oneshot::channel();
+        tokio::spawn(async move {
+            let result = outcome(pending).await;
+            let retire = || {
+                let mut state = host.state.lock().expect("daemon admission");
+                if state
+                    .tunnel
+                    .as_ref()
+                    .is_some_and(|s| Arc::ptr_eq(s, &controller))
+                {
+                    state.tunnel = None;
+                }
+            };
+            let mut updates = controller.watch_status();
+            if updates.borrow().owned.is_empty() {
+                retire();
+                let _ = tx.send(result);
+            } else {
+                let _ = tx.send(result);
+                if follow_release && updates.wait_for(|s| s.owned.is_empty()).await.is_ok() {
+                    retire();
+                }
+            }
+        });
+        rx
+    }
+    fn stop_tunnel(self: &Arc<Self>) -> ipc::Result<Pending> {
+        let state = self.state.lock().expect("daemon admission");
+        let controller = state
+            .tunnel
+            .as_ref()
+            .ok_or(Error::Lifecycle(Fault::Conflict))?
+            .clone();
+        let pending = controller.stop();
+        Ok(self.track_tunnel(controller, pending, false))
+    }
     fn new(controller: Controller) -> Self {
         Self {
             history: None,
             state: Mutex::new(Admission {
+                proxy_requests: 0,
+                tunnel: None,
                 active: Arc::new(controller),
                 probe: None,
                 recent: Default::default(),
@@ -204,6 +298,10 @@ impl Host {
     fn stop(self: &Arc<Self>, terminate: bool) -> Pending {
         let mut state = self.state.lock().expect("daemon admission");
         state.terminating |= terminate;
+        if terminate && let Some(tunnel) = state.tunnel.clone() {
+            let pending = tunnel.stop();
+            return self.track_tunnel(tunnel, pending, false);
+        }
         state.cancelled = true;
         state.stops += 1;
         let probe = state.probe.as_ref().map(|p| {
@@ -277,7 +375,41 @@ impl Host {
 const HANDLERS: usize = 32;
 
 async fn dispatch(request: Request, host: Arc<Host>) -> ipc::Result<Status> {
+    if matches!(
+        request,
+        Request::Up(_)
+            | Request::Activate(_)
+            | Request::Switch(_)
+            | Request::Down
+            | Request::Verify(_)
+    ) {
+        let guard = host.reserve_proxy()?;
+        // Keep admission through the actual reply, even if the submitting client detaches.
+        return tokio::spawn(async move {
+            let _guard = guard;
+            dispatch_inner(request, host).await
+        })
+        .await
+        .map_err(|_| Error::Unavailable)?;
+    }
+    dispatch_inner(request, host).await
+}
+
+async fn dispatch_inner(request: Request, host: Arc<Host>) -> ipc::Result<Status> {
     let pending = match request {
+        Request::TunnelHello => return Err(Error::InvalidFrame),
+        #[cfg(target_os = "macos")]
+        Request::TunnelUp(input) => {
+            config::tunnel::prepare(&input).map_err(Error::Lifecycle)?;
+            let pending = host.start_tunnel_with(input, Controller::with_runner(tunnel::run))?;
+            return outcome(pending)
+                .await
+                .map(Status::from)
+                .map_err(Error::Lifecycle);
+        }
+        #[cfg(not(target_os = "macos"))]
+        Request::TunnelUp(_) => return Err(Error::InvalidFrame),
+        Request::TunnelDown => host.stop_tunnel()?,
         Request::Verify(input) => {
             config::endpoint(&input.bytes).map_err(Error::Lifecycle)?;
             return host.verify(input);
@@ -980,5 +1112,61 @@ mod switch_tests {
                 .outstanding
                 .is_empty()
         );
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tunnel_admission_tests {
+    use super::*;
+    use moth_core::lifecycle::{Event, Phase};
+
+    #[tokio::test]
+    async fn concurrent_proxy_and_tunnel_cannot_steal_each_others_generation() {
+        let host = Arc::new(Host::new(Controller::with_runner(|_, _| async {})));
+        let input = Input::new(vec![1], "/".into());
+        let proxy = host.reserve_proxy().unwrap();
+        assert!(
+            host.start_tunnel_with(input.clone(), Controller::with_runner(|_, _| async {}))
+                .is_err()
+        );
+        drop(proxy);
+        let runner = Controller::with_runner(|_, mut effects| async move {
+            effects.stop.changed().await.unwrap();
+            effects.report(Event::Releasing);
+        });
+        let start = host.start_tunnel_with(input, runner).unwrap();
+        assert!(host.reserve_proxy().is_err());
+        assert!(host.inspect().tunnel);
+        assert!(host.stop_tunnel().unwrap().await.unwrap().is_ok());
+        assert!(start.await.unwrap().is_err());
+        assert_eq!(host.status().phase, Phase::Disconnected);
+        assert!(host.reserve_proxy().is_ok());
+    }
+    #[tokio::test]
+    async fn late_cleanup_releases_admission_without_another_down() {
+        let host = Arc::new(Host::new(Controller::with_runner(|_, _| async {})));
+        let (tx, rx) = oneshot::channel();
+        let mut rx = Some(rx);
+        let runner = Controller::with_runner(move |_, effects| {
+            let rx = rx.take().unwrap();
+            async move {
+                effects.report(Event::CleanupFailed);
+                rx.await.unwrap();
+            }
+        });
+        let start = host
+            .start_tunnel_with(Input::new(vec![1], "/".into()), runner)
+            .unwrap();
+        assert_eq!(start.await.unwrap(), Err(Fault::Cleanup));
+        assert!(host.inspect().tunnel);
+        tx.send(()).unwrap();
+        timeout(Duration::from_secs(2), async {
+            while host.inspect().tunnel {
+                tokio::task::yield_now().await
+            }
+        })
+        .await
+        .unwrap();
+        assert!(host.reserve_proxy().is_ok());
     }
 }

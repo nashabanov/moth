@@ -63,33 +63,13 @@ async fn run_with_executable(
     resolve_executable: impl FnOnce() -> Result<PathBuf, Fault>,
 ) {
     let mut stop = effects.stop.clone();
-    let mut session = Session {
-        stderr: None,
-        effects,
-        directory: input.directory.clone(),
-        file: None,
-        helper: None,
-        helper_kind: Resource::Helper,
-        child: None,
-    };
+    let mut session = Session::new(effects, input.directory.clone());
     let result = tokio::select! {
         biased;
         _=stop.changed()=>Ok(()),
         result=session.serve(input,gate,resolve_executable)=>result,
     };
-    if let Err(error) = result {
-        session.report(Event::Failure(error));
-    }
-    session.report(Event::Releasing);
-    loop {
-        if session.cleanup().await.is_ok() {
-            break;
-        }
-        session.report(Event::CleanupFailed);
-        if stop.changed().await.is_err() {
-            break;
-        }
-    }
+    session.finish(result, stop).await;
 }
 
 fn engine_command(directory: &Path, path: &Path) -> Command {
@@ -104,6 +84,38 @@ fn engine_command(directory: &Path, path: &Path) -> Command {
 }
 
 impl Session {
+    fn new(effects: Effects, directory: PathBuf) -> Self {
+        Self {
+            stderr: None,
+            effects,
+            directory,
+            file: None,
+            helper: None,
+            helper_kind: Resource::Helper,
+            child: None,
+        }
+    }
+
+    async fn finish(
+        &mut self,
+        result: Result<(), Fault>,
+        mut stop: tokio::sync::watch::Receiver<u64>,
+    ) {
+        if let Err(error) = result {
+            self.report(Event::Failure(error));
+        }
+        self.report(Event::Releasing);
+        loop {
+            if self.cleanup().await.is_ok() {
+                break;
+            }
+            self.report(Event::CleanupFailed);
+            if stop.changed().await.is_err() {
+                break;
+            }
+        }
+    }
+
     fn command(&self, path: &Path) -> Command {
         engine_command(&self.directory, path)
     }
@@ -163,6 +175,27 @@ impl Session {
         Ok(bytes)
     }
 
+    async fn preflight(&mut self, exe: &Path, bytes: &[u8]) -> Result<PathBuf, Fault> {
+        self.effects.budget(PREFLIGHT, Fault::UnsupportedVersion);
+        let mut version = self.command(exe);
+        version.arg("version");
+        let version_output = self
+            .helper(version, true, Fault::UnsupportedVersion)
+            .await?;
+        if !std::str::from_utf8(&version_output)
+            .ok()
+            .is_some_and(|v| v.split_ascii_whitespace().take(2).eq(["Xray", "26.11.9"]))
+        {
+            return Err(Fault::UnsupportedVersion);
+        }
+        self.effects.budget(PREFLIGHT, Fault::Validation);
+        let snapshot = self.snapshot(bytes)?;
+        let mut validate = self.command(exe);
+        validate.args(["run", "-test", "-config"]).arg(&snapshot);
+        self.helper(validate, false, Fault::Validation).await?;
+        Ok(snapshot)
+    }
+
     async fn serve(
         &mut self,
         input: Input,
@@ -171,23 +204,7 @@ impl Session {
     ) -> Result<(), Fault> {
         let endpoint = config::proxy_endpoint(&input.bytes)?;
         let exe = resolve_executable()?;
-        self.effects.budget(PREFLIGHT, Fault::UnsupportedVersion);
-        let mut version = self.command(&exe);
-        version.arg("version");
-        let bytes = self
-            .helper(version, true, Fault::UnsupportedVersion)
-            .await?;
-        if !std::str::from_utf8(&bytes)
-            .ok()
-            .is_some_and(|v| v.split_ascii_whitespace().take(2).eq(["Xray", "26.11.9"]))
-        {
-            return Err(Fault::UnsupportedVersion);
-        }
-        self.effects.budget(PREFLIGHT, Fault::Validation);
-        let snapshot = self.snapshot(&input.bytes)?;
-        let mut validate = self.command(&exe);
-        validate.args(["run", "-test", "-config"]).arg(&snapshot);
-        self.helper(validate, false, Fault::Validation).await?;
+        let snapshot = self.preflight(&exe, &input.bytes).await?;
         if let Some((ready, permission)) = gate {
             self.effects
                 .budget(Duration::from_secs(10), Fault::Cancelled);
@@ -653,3 +670,61 @@ fn spawn_packet_process(
 
 #[cfg(all(test, target_os = "macos"))]
 mod packet_launch_tests;
+
+/// The caller owns the authenticated helper connection and releases it after
+/// this runner has reaped the packet process and its preflight children.
+#[cfg(target_os = "macos")]
+pub async fn run_tunnel(
+    input: Input,
+    effects: Effects,
+    acquire: impl Future<Output = Result<std::os::fd::OwnedFd, Fault>>,
+) {
+    let mut stop = effects.stop.clone();
+    let mut session = Session::new(effects, input.directory.clone());
+    let launch = async {
+        let bytes = config::tunnel::prepare(&input)?;
+        let exe = executable()?;
+        let path = session.preflight(&exe, &bytes).await?;
+        session.effects.budget(PREFLIGHT, Fault::DiscoveryTimeout);
+        let fd = acquire.await?;
+        let mut cmd = session.command(&exe);
+        cmd.args(["run", "-config"]).arg(&path);
+        session.report(Event::Acquired(Resource::Spawn));
+        match spawn_packet_process(cmd, Some(fd)) {
+            Ok(child) => session.child = Some(child),
+            Err(_) => {
+                session.report(Event::Released(Resource::Spawn));
+                return Err(Fault::Spawn);
+            }
+        }
+        session.report(Event::Spawned);
+        let child = session.child.as_mut().expect("owned packet child");
+        let pid = child
+            .id()
+            .and_then(|n| i32::try_from(n).ok())
+            .ok_or(Fault::Exited)?;
+        let deadline = Instant::now() + PREFLIGHT;
+        loop {
+            if child.try_wait().map_err(|_| Fault::Exited)?.is_some() {
+                return Err(Fault::Exited);
+            }
+            unsafe extern "C" {
+                fn moth_packet_attached(pid: i32) -> i32;
+            }
+            // SAFETY: the C query consumes a scalar PID. The child handle keeps
+            // this PID reserved until the child is observed to have exited.
+            if unsafe { moth_packet_attached(pid) } == 1 {
+                break;
+            }
+            if Instant::now() >= deadline {
+                return Err(Fault::TunnelAttachmentTimeout);
+            }
+            sleep(Duration::from_millis(20)).await;
+        }
+        // Full-system route and resolver commit is qualified in stage 3. A
+        // spawned engine alone cannot satisfy tunnel readiness.
+        Err(Fault::TunnelForwardingUnverified)
+    };
+    let result = tokio::select! { biased; _=stop.changed()=>Ok(()), r=launch=>r };
+    session.finish(result, stop).await;
+}

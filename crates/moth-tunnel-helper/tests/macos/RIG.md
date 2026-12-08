@@ -52,3 +52,19 @@ On 2026-12-02 both the [first completed drill](https://github.com/nashabanov/mot
 | During outage `d21aab3eebc737755f9d4a774e053a78` | Mac answered Ubuntu's inspection challenge `6871c9f5fb353b3a0d18001eabedf68e` with interface feth0 and both probes down; Ubuntu validated the response and issued restore |
 | After restore, ordinary UDP via feth0 | Linux and Mac recorded fresh IPv4 label `f11c7cc09e4e2d72882daf2d70b871ee` and IPv6 label `6f5f91020ee0df96bd143b62e42e01ec` |
 | After teardown | Interface identities, both peer paths, default paths and resolver inventory matched the pre-rig snapshot |
+
+
+## Installed service and user daemon
+
+Dispatch `gh workflow run macos-utun.yml --ref BRANCH` and inspect the `installation` job. The [acceptance run at 7a22dfd](https://github.com/nashabanov/moth/actions/runs/47949421325) used macOS 26.7.2 (25G332), arm64, UID 501 and Xray 26.11.9. The runner stages the CLI and helper as an ordinary package and supplies noninteractive sudo authorization. The scripts use private runtime directories and a synthetic loopback profile.
+
+| Trigger | Independent observation |
+| --- | --- |
+| First and repeated setup | launchd registered one service, the protected executable matched the package, and the executable and plist had root ownership and modes 0755 and 0644. |
+| Different UID or incompatible acquire message | The socket closed before descriptor delivery and the interface inventory stayed at baseline. |
+| Real pinned Xray | The worker observed the same Darwin kernel control unit on the inherited FD and an additional Xray FD. The CLI reported unqualified routes and DNS and the interface inventory returned to baseline. |
+| Down, engine exit, daemon exit, helper exit or active uninstall | A gated user-mode packet fixture recorded its PID after exec with the inherited FD. The observer checked process exit and restoration of the interface inventory. Surviving daemons cleared tunnel ownership. A replacement daemon accepted another pinned activation on the same runtime endpoint. |
+| Substitute package image, then upgrade to its matching build | The original CLI rejected the digest. The installed bytes stayed intact. The matching new CLI selected the other protected slot and the service answered its version probe. |
+| Uninstall twice | The protected directory, plist and launchd registration were absent. An ordinary tunnel command reported setup guidance without starting a daemon. |
+
+The lifecycle fixture allows 20 seconds for independent cleanup observations and 35 seconds for an activation reply. The service bounds its initial protocol handshake to two seconds and an uncommitted lease to 30 seconds. Root-owned installation staging is recoverable on a later management command. The packet worker reaps Xray before releasing the journal generation and retries outstanding cleanup across a helper restart. Full-tunnel traffic and resolver qualification are tracked in section 3 of the proposal.

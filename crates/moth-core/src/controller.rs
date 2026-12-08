@@ -80,6 +80,11 @@ impl Controller {
     pub fn status(&self) -> Snapshot {
         self.status.borrow().clone()
     }
+    /// Observe resource releases even when cleanup keeps the same lifecycle phase.
+    pub fn watch_status(&self) -> watch::Receiver<Snapshot> {
+        self.status.clone()
+    }
+
     pub fn subscribe(&self) -> broadcast::Receiver<Snapshot> {
         self.transitions.subscribe()
     }
