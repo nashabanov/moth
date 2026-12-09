@@ -287,7 +287,7 @@ pub(super) fn commit(
     server: IpAddr,
 ) -> io::Result<ActiveNetwork> {
     let index = super::index(interface.as_raw_fd())?;
-    let mut bytes = [0; libc::IFNAMSIZ as usize];
+    let mut bytes = [0; libc::IFNAMSIZ];
     // SAFETY: the live utun FD pins its index and the output has IFNAMSIZ bytes.
     if unsafe { libc::if_indextoname(index as u32, bytes.as_mut_ptr()) }.is_null() {
         return Err(io::Error::last_os_error());

@@ -102,7 +102,7 @@ fn default_resolver(inventory: &str, expected: std::net::IpAddr) -> bool {
 
 pub(super) fn tunnel_name(fd: &std::os::fd::OwnedFd) -> Result<String, Fault> {
     use std::os::fd::AsRawFd;
-    let mut name = [0u8; libc::IFNAMSIZ as usize];
+    let mut name = [0u8; libc::IFNAMSIZ];
     let mut len = name.len() as libc::socklen_t;
     // SAFETY: the live connected FD and the length-bound output buffer are
     // valid for this query. The returned bytes are checked before use.
@@ -153,7 +153,7 @@ pub(super) async fn route(
     let name = field("interface:")
         .filter(|name| {
             !name.is_empty()
-                && name.len() < libc::IFNAMSIZ as usize
+                && name.len() < libc::IFNAMSIZ
                 && name.bytes().all(|byte| byte.is_ascii_alphanumeric())
         })
         .ok_or(fault)?;
