@@ -1,0 +1,404 @@
+"""Public CLI, labelled Linux receipts and link capture on a disposable Actions Mac."""
+import threading
+import json
+import os
+from pathlib import Path
+import pty
+import secrets
+import signal
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+
+from ci_link import V4 as PEER, V6 as DNS, qmp, snapshot
+from ci_single_route import route, run
+from rig import exchange
+
+V4 = "203.0.113.45"
+V6 = "2001:db8:4078::45"
+CLI = str(Path(os.environ["GITHUB_WORKSPACE"], "target/debug/moth"))
+PORT = "40770"
+
+
+def wait(check, timeout=12):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if check():
+            return
+        time.sleep(0.1)
+    raise RuntimeError(f"deadline exceeded: {check.__name__}")
+
+
+def transcript(line):
+    wait(lambda: line in Path("peer.log").read_text(errors="replace").splitlines(), 3)
+
+
+def exchanges(tunneled):
+    endpoints = [(socket.AF_INET, PEER, "192.168.247.1"),
+                 (socket.AF_INET6, DNS, "fd77:6d6f:7468:11::1")]
+    if tunneled:
+        endpoints.extend([(socket.AF_INET, V4, None), (socket.AF_INET6, V6, None)])
+    for family, address, direct in endpoints:
+        for kind, proto in [(socket.SOCK_STREAM, "TCP"), (socket.SOCK_DGRAM, "UDP")]:
+            nonce = exchange(family, address, kind)
+            transcript(f"received {proto} {family.name} {nonce} {address if tunneled else direct}")
+
+
+def named_profile(env, directory, pin):
+    editor = directory / "editor"
+    editor.write_text("#!/bin/sh\ncat > \"$1\" <<'END'\n[profiles.lab]\n"
+                      f"url='vless://561311a8-7156-420a-b86b-6694ea6ab873@{PEER}:{PORT}?encryption=none&security=tls&sni=connectivitycheck.gstatic.com&pcs={pin}'\n"
+                      f"tunnel_dns='{DNS}'\nEND\n")
+    editor.chmod(0o700)
+    master, slave = pty.openpty()
+    try:
+        subprocess.run([CLI, "edit"], env=dict(env, VISUAL=str(editor)), stdin=slave, stdout=slave,
+                       stderr=subprocess.PIPE, timeout=6, check=True)
+    finally:
+        os.close(slave)
+        os.close(master)
+
+
+def capture(path, interface, *filters):
+    return subprocess.Popen(["sudo", "-n", "/usr/sbin/tcpdump", "--immediate-mode", "-U", "-n", "-s", "0",
+                             "-i", interface, "-w", str(path), *filters], stderr=subprocess.PIPE)
+
+
+def stop_capture(observer):
+    if observer.poll() is not None:
+        return
+    subprocess.run(["sudo", "-n", "pkill", "-INT", "-P", str(observer.pid)])
+    if observer.poll() is None:
+        subprocess.run(["sudo", "-n", "kill", "-INT", str(observer.pid)])
+    observer.wait(timeout=4)
+
+
+def experimental_packet():
+    label = secrets.token_hex(16)
+    run("sudo", "-n", "/usr/bin/python3", "-I", "-S", "-c",
+        "import socket,sys; s=socket.socket(socket.AF_INET,socket.SOCK_RAW,253); "
+        "s.sendto(sys.argv[2].encode(),(sys.argv[1],0)); s.close()", PEER, label)
+    return label
+
+
+def labelled_packet(path, label):
+    # Filter by protocol, then check the original packet bytes. Text rendering
+    # can insert line breaks into a captured payload.
+    packets = subprocess.check_output(["/usr/sbin/tcpdump", "-r", str(path), "-w", "-", "ip proto 253"],
+                                      timeout=4)
+    return label.encode("ascii") in packets
+
+
+def assert_capture(path):
+    def packets(predicate):
+        return run("/usr/sbin/tcpdump", "-nn", "-r", str(path), predicate)
+    outer = packets("tcp port 40770").splitlines()
+    assert outer, "missing engine transport"
+    assert not packets("port 40771 or port 53 or tcp port 443"), "direct application or DNS traffic"
+    assert not packets("ip proto 253"), "direct unsupported payload"
+    print(f"physical capture: {len(outer)} outer TCP packets, zero direct DNS, HTTPS, echo or protocol 253 packets", flush=True)
+
+
+def characterize_host_routes():
+    """Observe Darwin's host-route arguments on a held, throwaway helper utun."""
+    import array
+    from ci_commit import CONTROL
+    with socket.socket(socket.AF_UNIX) as channel:
+        channel.settimeout(8)
+        channel.connect(CONTROL)
+        channel.sendall(b"FMTH1")
+        tag, ancillary, _, _ = channel.recvmsg(1, socket.CMSG_SPACE(4))
+        assert tag == b"+" and ancillary[0][:2] == (socket.SOL_SOCKET, socket.SCM_RIGHTS)
+        fds = array.array("i")
+        fds.frombytes(ancillary[0][2])
+        assert len(fds) == 1
+        generation = channel.recv(16, socket.MSG_WAITALL)
+        with socket.socket(socket.AF_SYSTEM, socket.SOCK_DGRAM, socket.SYSPROTO_CONTROL, fileno=fds[0]) as held:
+            name = held.getsockopt(2, 2, 32).rstrip(b"\0").decode()
+            run("sudo", "-n", "/sbin/ifconfig", name, "inet", "198.18.0.1", "198.18.0.2", "up")
+            run("sudo", "-n", "/sbin/ifconfig", name, "inet6", "fd6d:6f74:6800::1", "prefixlen", "128", "alias")
+            for family, address in [("-inet", PEER), ("-inet6", DNS)]:
+                print("pre-commit", route(address, family), flush=True)
+                result = subprocess.run(["sudo", "-n", "/sbin/route", "-n", "add", family,
+                                         "-host", address, "-interface", name],
+                                        capture_output=True, text=True, timeout=3)
+                # Arguments and both targets here are fixed synthetic fixtures.
+                print("host-route trial", result.returncode, result.stdout.strip(), result.stderr.strip(),
+                      route(address, family), flush=True)
+        channel.sendall(b"D" + generation)
+        assert channel.recv(1) == b"+"
+
+
+def route_replacement(directory, interface, status):
+    """Correlate fresh UDP sends, monotonic readiness and physical capture."""
+    marker = secrets.token_bytes(12)
+    stopped = threading.Event()
+    sends = []
+    errors = []
+    def send(sequence):
+        packet = marker + sequence.to_bytes(4, "big")
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as client:
+            client.sendto(packet, (V4, 40771))
+        return packet
+    def traffic():
+        while not stopped.is_set():
+            try:
+                packet = send(len(sends))
+                sends.append((time.monotonic_ns(), packet))
+            except OSError as exc:
+                errors.append(exc)
+                return
+            stopped.wait(0.002)
+    trace = directory / "route-change.pcap"
+    observer = capture(trace, interface)
+    sender = threading.Thread(target=traffic)
+    added = False
+    args = ("-inet", "-host", V4, "192.168.247.2", "-ifp", interface)
+    connected_samples = []
+    revoked = threading.Event()
+    def sample():
+        while not stopped.is_set():
+            before = time.monotonic_ns()
+            try:
+                state = status()
+                if not state:
+                    raise RuntimeError("missing daemon status during route replacement")
+                if state["phase"] != "connected":
+                    revoked.set()
+                    return
+                connected_samples.append(before)
+            except Exception as exc:
+                errors.append(exc)
+                return
+    sampler = threading.Thread(target=sample)
+    try:
+        assert b"listening" in observer.stderr.readline()
+        sender.start()
+        sampler.start()
+        wait(lambda: bool(sends and connected_samples))
+        assert route(V4)["interface"].startswith("utun")
+        run("sudo", "-n", "/sbin/route", "-n", "add", *args)
+        added = True
+        assert route(V4)["interface"] == interface
+        assert revoked.wait(8), "route replacement did not revoke readiness"
+        stopped.set()
+        sender.join(2)
+        assert not sender.is_alive() and not errors
+        control = send(0xffffffff)
+        transcript(f"received UDP AF_INET {control.hex()} 192.168.247.1")
+    finally:
+        stopped.set()
+        if sampler.ident is not None:
+            sampler.join(2)
+        if sender.ident is not None:
+            sender.join(2)
+        try:
+            if added:
+                run("sudo", "-n", "/sbin/route", "-n", "delete", *args)
+        finally:
+            stop_capture(observer)
+    packets = subprocess.check_output(["/usr/sbin/tcpdump", "-r", str(trace), "-w", "-",
+                                      f"udp and dst host {V4} and dst port 40771"], timeout=4)
+    assert control in packets, "physical capture missed the direct positive control"
+    assert not any(packet in packets for sent, packet in sends if sent <= connected_samples[-1]), (
+        "direct datagram preceded a confirmed connected status")
+    print("route replacement: checked direct packets against confirmed readiness", flush=True)
+
+
+def trial(directory, scenario):
+    env = dict(os.environ, PATH=os.environ["RUNNER_TEMP"] + ":" + os.environ["PATH"],
+               MOTH_CATALOG_DIR=str(directory / "catalog"), MOTH_RUNTIME_DIR=str(directory / "run"),
+               SSL_CERT_FILE=str(Path("fixture-ca.pem").resolve()), TERM="xterm")
+    named_profile(env, directory, Path("fixture-leaf.sha256").read_text().strip())
+    interface = route(PEER)["interface"]
+    baseline = snapshot()
+    control_trace = directory / "disconnected.pcap"
+    control = capture(control_trace, interface)
+    try:
+        assert b"listening" in control.stderr.readline()
+        exchanges(False)
+        control_label = experimental_packet()
+        transcript(f"received IP253 {control_label} 192.168.247.1")
+    finally:
+        stop_capture(control)
+    assert labelled_packet(control_trace, control_label), "disconnected capture missed the raw packet"
+    daemon = subprocess.Popen([CLI, "__daemon"], env=env)
+    def cli(*args, check=True):
+        return subprocess.run([CLI, *args], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                              text=True, timeout=35, check=check)
+    def status():
+        reply = cli("status", "--json", check=False)
+        return json.loads(reply.stdout) if reply.returncode == 0 else {}
+    gateway_changed = False
+    carrier_removed = False
+    wire = Path("wire.if").read_text().strip()
+    def gateway(value):
+        return run("sudo", "-n", "/sbin/route", "-n", "change", "-inet", "-net",
+                   "198.51.100.44/31", value, "-ifp", interface)
+    try:
+        wait(status)
+        finished = threading.Event()
+        observed_inventory = []
+        def observe_start():
+            previous = None
+            while not finished.is_set():
+                try:
+                    path = route(PEER)["interface"]
+                    dns = run("/usr/sbin/scutil", "--dns")
+                    current = (path, str(DNS) in dns, route(V4)["interface"])
+                    if path.startswith("utun"):
+                        observed_inventory[:] = [run("/usr/sbin/netstat", "-rn"), dns]
+                        scoped = route(PEER, "-inet", "-ifscope", interface, missing_ok=True)
+                        observed_inventory.append(scoped)
+                    if current != previous:
+                        print("observed startup paths and resolver", current, flush=True)
+                        previous = current
+                except (OSError, subprocess.SubprocessError):
+                    pass
+                finished.wait(0.1)
+        sensor = threading.Thread(target=observe_start)
+        sensor.start()
+        try:
+            up = cli("tunnel", "up", "lab", check=False)
+        finally:
+            finished.set()
+            sensor.join(10)
+        if up.returncode and observed_inventory:
+            print("last disposable runner kernel and resolver inventory", *observed_inventory, sep="\n", flush=True)
+        if up.returncode:
+            print(up.stderr, flush=True)
+            from ci_commit import trial as commit_trial
+            import ipaddress
+            commit_trial(dns=ipaddress.ip_address(DNS), peer=PEER)
+        assert up.returncode == 0, up.stderr
+        assert status()["phase"] == "connected"
+        trace = directory / "link.pcap"
+        observer = capture(trace, interface)
+        try:
+            assert b"listening" in observer.stderr.readline()
+            exchanges(True)
+            fresh = secrets.token_hex(16)
+            addresses = run(sys.executable, "-c",
+                            "import socket,sys; print({x[4][0] for x in socket.getaddrinfo(sys.argv[1], 443)})",
+                            fresh + ".moth.test.")
+            assert V4 in addresses and V6 in addresses
+            for qtype in (1, 28):
+                transcript(f"received DNS {fresh} {qtype} {DNS}")
+            tun_trace = directory / "tunnel.pcap"
+            tun_observer = capture(tun_trace, route(PEER)["interface"], "-c", "1", "ip proto 253")
+            try:
+                assert b"listening" in tun_observer.stderr.readline()
+                challenge = experimental_packet()
+                assert tun_observer.wait(timeout=5) == 0
+            finally:
+                stop_capture(tun_observer)
+            assert labelled_packet(tun_trace, challenge), "unsupported packet did not enter the tunnel"
+            assert challenge not in Path("peer.log").read_text(errors="replace"), "unsupported packet reached peer"
+            if scenario == "stall":
+                pid = int(run("pgrep", "-x", "xray").strip())
+                os.kill(pid, signal.SIGSTOP)
+                assert status()["phase"] == "connected"
+                failed = []
+                for family, address in [(socket.AF_INET, PEER), (socket.AF_INET6, DNS)]:
+                    with socket.socket(family, socket.SOCK_DGRAM) as client:
+                        client.settimeout(0.3)
+                        nonce = secrets.token_bytes(16)
+                        client.sendto(nonce, (address, 40771))
+                        try:
+                            client.recv(128)
+                        except TimeoutError:
+                            failed.append(nonce.hex())
+                        else:
+                            raise AssertionError("traffic bypassed the stopped packet engine")
+                assert len(failed) == 2 and status()["phase"] == "connected"
+                log = Path("peer.log").read_text(errors="replace")
+                assert all(nonce not in log for nonce in failed)
+                print("no direct fallback after packet engine stopped", failed, flush=True)
+        finally:
+            stop_capture(observer)
+        assert_capture(trace)
+        if scenario == "route-replacement":
+            route_replacement(directory, interface, status)
+        elif scenario == "down":
+            cli("tunnel", "down")
+        elif scenario == "engine":
+            pid = run("pgrep", "-x", "xray").strip()
+            os.kill(int(pid), signal.SIGKILL)
+        elif scenario == "helper":
+            run("sudo", "-n", "launchctl", "kill", "SIGKILL", "system/org.moth.tunnel")
+        elif scenario == "gateway":
+            gateway("192.168.247.3")
+            gateway_changed = True
+            rows = [line.split() for line in run("/usr/sbin/netstat", "-rn", "-f", "inet").splitlines()]
+            assert any(row[:2] == ["198.51.100.44/31", "192.168.247.3"] and row[3] == interface
+                       for row in rows), "new gateway is missing from the physical network route"
+            print("observed changed physical next hop during detached session", flush=True)
+        elif scenario == "carrier":
+            run("sudo", "-n", "/sbin/ifconfig", interface, "-peer")
+            carrier_removed = True
+            assert "status: inactive" in run("/sbin/ifconfig", interface)
+        elif scenario == "link":
+            qmp("set_link", name="peer", up=False)
+        def released():
+            state = status()
+            return state and not state.get("tunnel") and not state["outstanding"]
+        try:
+            wait(released, 8 if carrier_removed else 45)
+        except RuntimeError:
+            state = status()
+            print("release deadline", scenario, {k: state.get(k) for k in ("phase", "failure", "tunnel", "outstanding")}, flush=True)
+            print("remaining packet engine", subprocess.run(["pgrep", "-x", "xray"], capture_output=True).returncode == 0, flush=True)
+            raise
+        if scenario == "link":
+            qmp("set_link", name="peer", up=True)
+        if carrier_removed:
+            run("sudo", "-n", "/sbin/ifconfig", interface, "peer", wire)
+            carrier_removed = False
+        if gateway_changed:
+            assert route(PEER)["gateway"] == "192.168.247.3", "helper overwrote the new gateway"
+            gateway("192.168.247.2")
+            gateway_changed = False
+        cli("tunnel", "down")
+        wait(lambda: snapshot() == baseline)
+        exchanges(False)
+        print(f"{scenario}: detached CLI, forwarding, capture and restoration verified", flush=True)
+    finally:
+        if carrier_removed:
+            run("sudo", "-n", "/sbin/ifconfig", interface, "peer", wire)
+        if gateway_changed:
+            gateway("192.168.247.2")
+        if scenario == "link":
+            qmp("set_link", name="peer", up=True)
+        cli("tunnel", "down", check=False)
+        daemon.terminate()
+        daemon.wait(timeout=15)
+
+
+if __name__ == "__main__":
+    assert os.environ.get("GITHUB_ACTIONS") == "true" and os.geteuid() != 0
+    run(CLI, "tunnel", "setup")
+    try:
+        # Routed destinations avoid macOS local-network permission on an
+        # unattended runner. The less-specific baseline routes stay in place
+        # during the trial, independently of the generation's utun host routes.
+        changes = [("-inet", PEER, "198.51.100.44/31", "192.168.247.2"),
+                   ("-inet6", DNS + "/128", "2001:db8:4077::44/127", "fd77:6d6f:7468:11::2")]
+        import contextlib
+        with contextlib.ExitStack() as cleanup:
+            for family, host, baseline_net, gateway in changes:
+                def change(verb, network, family=family, gateway=gateway):
+                    run("sudo", "-n", "/sbin/route", "-n", verb, family, *(["-host"] if network == PEER else []), network, gateway)
+                change("add", baseline_net)
+                cleanup.callback(change, "delete", baseline_net)
+                change("delete", host)
+                cleanup.callback(change, "add", host)
+                observed = route(host.split("/")[0], family)
+                assert "HOST" not in observed["flags"], observed
+            characterize_host_routes()
+            for case in ("down", "engine", "helper", "stall", "link", "gateway", "carrier", "route-replacement"):
+                with tempfile.TemporaryDirectory(dir="/private/tmp") as tmp:
+                    trial(Path(tmp), case)
+    finally:
+        run(CLI, "tunnel", "uninstall")

@@ -117,6 +117,8 @@ enum Header {
         version: u8,
         #[serde(default)]
         verify: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tunnel_dns: Option<std::net::IpAddr>,
         name: String,
         profile: ProfileRef,
         source: Option<InputSource>,
@@ -298,6 +300,7 @@ pub(crate) async fn read_request(r: &mut (impl AsyncRead + Unpin)) -> Result<Req
     let mut name = None;
     let mut verifying = false;
     let mut tunnel = false;
+    let mut resolver = None;
     let (directory, length, profile, switch, source) = match read_json(r).await? {
         Header::Hello { version: 6 } => return Ok(Request::TunnelHello),
         Header::TunnelDown { version: 6 } => return Ok(Request::TunnelDown),
@@ -310,12 +313,17 @@ pub(crate) async fn read_request(r: &mut (impl AsyncRead + Unpin)) -> Result<Req
         Header::Activate {
             version: version @ (5 | 6),
             verify,
+            tunnel_dns,
             name: label,
             profile,
             source,
             directory,
             length,
-        } if valid_profile_name(&label) && (version == 5 || !verify) => {
+        } if valid_profile_name(&label)
+            && (version == 5 || !verify)
+            && (version == 6 || tunnel_dns.is_none()) =>
+        {
+            resolver = tunnel_dns;
             tunnel = version == 6;
             name = Some(label);
             verifying = verify;
@@ -385,6 +393,9 @@ pub(crate) async fn read_request(r: &mut (impl AsyncRead + Unpin)) -> Result<Req
     input.profile = profile;
     input.source = source;
     input.name = name;
+    if let Some(address) = resolver {
+        input.tunnel_dns = address;
+    }
     Ok(if tunnel {
         Request::TunnelUp(input)
     } else if verifying {
@@ -412,6 +423,7 @@ pub(crate) async fn write_request(
         },
         Request::TunnelUp(input) | Request::Activate(input) | Request::Verify(input) => {
             Header::Activate {
+                tunnel_dns: matches!(request, Request::TunnelUp(_)).then_some(input.tunnel_dns),
                 verify: matches!(request, Request::Verify(_)),
                 version: if matches!(request, Request::TunnelUp(_)) {
                     6
@@ -500,6 +512,8 @@ pub(crate) async fn write_request(
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum FaultDetail {
+    TunnelOuterPath,
+    TunnelNetworkCommit,
     TunnelForwardingUnverified,
     TunnelHelperLost,
     TunnelAttachmentTimeout,
@@ -512,6 +526,8 @@ enum FaultDetail {
 impl FaultDetail {
     fn from_fault(fault: Fault) -> Option<Self> {
         match fault {
+            Fault::TunnelOuterPath => Some(Self::TunnelOuterPath),
+            Fault::TunnelNetworkCommit => Some(Self::TunnelNetworkCommit),
             Fault::TunnelForwardingUnverified => Some(Self::TunnelForwardingUnverified),
             Fault::TunnelHelperLost => Some(Self::TunnelHelperLost),
             Fault::TunnelAttachmentTimeout => Some(Self::TunnelAttachmentTimeout),
@@ -523,6 +539,8 @@ impl FaultDetail {
 
     fn restore(self, coarse: Fault) -> Fault {
         match (self, coarse) {
+            (Self::TunnelOuterPath, Fault::ReadinessRejected) => Fault::TunnelOuterPath,
+            (Self::TunnelNetworkCommit, Fault::ReadinessRejected) => Fault::TunnelNetworkCommit,
             (Self::TunnelForwardingUnverified, Fault::ReadinessRejected) => {
                 Fault::TunnelForwardingUnverified
             }
@@ -539,7 +557,9 @@ impl FaultDetail {
 
 fn coarse_fault(fault: Fault) -> Fault {
     match fault {
-        Fault::TunnelForwardingUnverified => Fault::ReadinessRejected,
+        Fault::TunnelOuterPath | Fault::TunnelNetworkCommit | Fault::TunnelForwardingUnverified => {
+            Fault::ReadinessRejected
+        }
         Fault::TunnelHelperLost => Fault::Exited,
         Fault::TunnelAttachmentTimeout => Fault::ReadinessTimeout,
         Fault::ProxyPortOccupied => Fault::EndpointConflict,
@@ -1169,6 +1189,7 @@ mod tunnel_protocol_tests {
             revision: 1,
         });
         input.name = Some("lab".into());
+        input.tunnel_dns = "2001:db8::53".parse().unwrap();
         let mut frame = Vec::new();
         write_request(&mut frame, &Request::TunnelUp(input.clone()))
             .await

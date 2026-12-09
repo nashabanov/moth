@@ -389,3 +389,36 @@ fn rejected_document_locates_safe_syntax_and_schema_corrections() {
         assert_eq!(fs::read(&snapshot).unwrap(), original);
     }
 }
+
+#[test]
+fn tunnel_dns_changes_the_pin_only_when_the_effective_resolver_changes() {
+    let root = tempfile::tempdir().unwrap();
+    let store = Store::open(root.path().join("profiles")).unwrap();
+    let doc = "[profiles.lab]\nurl='trojan://synthetic@127.0.0.1:443'\n";
+    let initial = store.save(&store.named().unwrap(), doc).unwrap();
+    let explicit = store
+        .save(&initial, &format!("{doc}tunnel_dns='1.1.1.1'\n"))
+        .unwrap();
+    assert_eq!(explicit.rows(), initial.rows());
+    assert_eq!(
+        explicit.resolve("lab").unwrap().tunnel_dns.to_string(),
+        "1.1.1.1"
+    );
+    let custom = store
+        .save(&explicit, &format!("{doc}tunnel_dns='2001:db8::53'\n"))
+        .unwrap();
+    assert_eq!(
+        store
+            .named()
+            .unwrap()
+            .resolve("lab")
+            .unwrap()
+            .tunnel_dns
+            .to_string(),
+        "2001:db8::53"
+    );
+    assert_eq!(
+        custom.rows()[0].1.revision,
+        initial.rows()[0].1.revision + 1
+    );
+}

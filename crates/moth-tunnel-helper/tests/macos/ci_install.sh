@@ -22,6 +22,7 @@ trap 'sudo -n /bin/ls -lde "$directory" "$directory/"* "$plist" 2>/dev/null || :
 test "$(/usr/bin/stat -f '%u:%OLp' "$plist")" = 0:644
 test "$(/usr/bin/stat -f '%u:%OLp' "$directory/helper-a")" = 0:755
 /usr/bin/cmp "$helper" "$directory/helper-a"
+python3 crates/moth-tunnel-helper/tests/macos/ci_commit.py
 python3 crates/moth-tunnel-helper/tests/macos/ci_lifecycle.py "$cli" "$RUNNER_TEMP/xray"
 # Re-sign the unchanged test image ad hoc to obtain a distinct package digest.
 # First prove that the original CLI rejects this substitution before upgrading.

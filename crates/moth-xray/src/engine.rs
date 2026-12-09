@@ -674,19 +674,47 @@ mod packet_launch_tests;
 /// The caller owns the authenticated helper connection and releases it after
 /// this runner has reaped the packet process and its preflight children.
 #[cfg(target_os = "macos")]
-pub async fn run_tunnel(
+pub async fn run_tunnel<C: Future<Output = Result<(), Fault>>>(
     input: Input,
     effects: Effects,
     acquire: impl Future<Output = Result<std::os::fd::OwnedFd, Fault>>,
+    commit: impl FnOnce(std::net::IpAddr) -> C,
 ) {
     let mut stop = effects.stop.clone();
     let mut session = Session::new(effects, input.directory.clone());
     let launch = async {
-        let bytes = config::tunnel::prepare(&input)?;
+        let packet = config::tunnel::PacketConfig::new(&input)?;
         let exe = executable()?;
+        let fault = Fault::TunnelForwardingUnverified;
+        let (address, underlay) = timeout(PREFLIGHT, async {
+            for address in
+                tunnel_probe::lookup(&mut session, packet.server()?, Fault::TunnelOuterPath).await?
+            {
+                if let Ok(path) = tunnel_probe::route(&mut session, address, None).await {
+                    return Ok((address, path));
+                }
+                session.release_helper().await.map_err(|_| Fault::Cleanup)?;
+            }
+            Err(Fault::TunnelOuterPath)
+        })
+        .await
+        .map_err(|_| Fault::TunnelOuterPath)??;
+        let private = tempfile::Builder::new()
+            .permissions(std::fs::Permissions::from_mode(0o700))
+            .prefix("moth-tun-")
+            .tempdir_in("/private/tmp")
+            .map_err(|_| fault)?;
+        let probe = private.path().join("dns");
+        let bytes = packet.bind(&underlay.0, address, &probe, input.tunnel_dns)?;
         let path = session.preflight(&exe, &bytes).await?;
         session.effects.budget(PREFLIGHT, Fault::DiscoveryTimeout);
         let fd = acquire.await?;
+        let paths = tunnel_probe::Paths {
+            tunnel: tunnel_probe::tunnel_name(&fd)?,
+            underlay,
+            server: address,
+            resolver: input.tunnel_dns,
+        };
         let mut cmd = session.command(&exe);
         cmd.args(["run", "-config"]).arg(&path);
         session.report(Event::Acquired(Resource::Spawn));
@@ -721,10 +749,50 @@ pub async fn run_tunnel(
             }
             sleep(Duration::from_millis(20)).await;
         }
-        // Full-system route and resolver commit is qualified in stage 3. A
-        // spawned engine alone cannot satisfy tunnel readiness.
-        Err(Fault::TunnelForwardingUnverified)
+        session.effects.budget(READINESS, Fault::TunnelOuterPath);
+        timeout(PREFLIGHT, tunnel_probe::outer_dns(&probe))
+            .await
+            .map_err(|_| Fault::TunnelOuterPath)??;
+        commit(address).await?;
+        session.effects.budget(READINESS, fault);
+        timeout(READINESS, async {
+            loop {
+                session.check_alive()?;
+                if paths.check(&mut session).await.is_ok() {
+                    break;
+                }
+                session.release_helper().await.map_err(|_| Fault::Cleanup)?;
+                sleep(Duration::from_millis(100)).await;
+            }
+            paths.forwarding(&mut session).await?;
+            paths.check(&mut session).await
+        })
+        .await
+        .map_err(|_| fault)??;
+        session.report(Event::Ready(
+            SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .map_err(|_| fault)?,
+        ));
+        let mut next_forwarding = Instant::now() + Duration::from_secs(30);
+        loop {
+            let child = session.child.as_mut().expect("owned ready packet child");
+            tokio::select! {
+                _ = child.wait() => return Err(Fault::Exited),
+                _ = sleep(Duration::from_secs(1)) => (),
+            }
+            paths.check(&mut session).await?;
+            if Instant::now() >= next_forwarding {
+                timeout(READINESS, paths.forwarding(&mut session))
+                    .await
+                    .map_err(|_| fault)??;
+                next_forwarding = Instant::now() + Duration::from_secs(30);
+            }
+        }
     };
     let result = tokio::select! { biased; _=stop.changed()=>Ok(()), r=launch=>r };
     session.finish(result, stop).await;
 }
+
+#[cfg(target_os = "macos")]
+mod tunnel_probe;

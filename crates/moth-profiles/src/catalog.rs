@@ -92,6 +92,8 @@ struct Profile {
     pub revision: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     input_source: Option<InputSource>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tunnel_dns: Option<std::net::IpAddr>,
     config: String,
     directory: Vec<u8>,
 }
@@ -104,6 +106,8 @@ impl Profile {
             source: None,
             input_source: input.source,
             revision: 1,
+            tunnel_dns: (input.tunnel_dns != moth_core::lifecycle::DEFAULT_TUNNEL_DNS)
+                .then_some(input.tunnel_dns),
             config: std::str::from_utf8(&input.bytes)
                 .map_err(|_| INVALID)?
                 .to_owned(),
@@ -120,6 +124,9 @@ impl Profile {
         } else {
             self.input_source
         };
+        input.tunnel_dns = self
+            .tunnel_dns
+            .unwrap_or(moth_core::lifecycle::DEFAULT_TUNNEL_DNS);
         input.profile = Some(ProfileRef {
             id,
             revision: self.revision,

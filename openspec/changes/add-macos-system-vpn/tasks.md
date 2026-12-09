@@ -27,10 +27,12 @@ On macOS 26.7.2 (25G332), arm64, Xray 26.11.9, the [single-route trial](https://
 
   - The [lifecycle drill](../../../crates/moth-tunnel-helper/tests/macos/RIG.md#installed-service-and-user-daemon) observed pinned Xray attaching to the handed-off utun. Gated packet fixtures verified cancellation, process exits, restart and active uninstall. An unqualified route or resolver keeps readiness false.
 
-## 3. Qualify full-tunnel behavior (unverified)
+## 3. Qualify full-tunnel behavior
 
-- [ ] 3.1 Implement dual-stack routes, tunnel DNS and isolated outer transport. Verify IPv4/IPv6 TCP and UDP, uncached system DNS, unsupported traffic and absence of direct fallback with labelled receipts, physical-interface capture and disconnected controls. Check application traffic to the peer address.
-- [ ] 3.2 Exercise CLI detach, down during startup, Xray termination, helper crash, Wi-Fi/gateway changes and concurrent route/DNS edits. Verify bounded recovery or disconnect, repeatable cleanup, preserved third-party settings and normal connectivity afterward.
+- [x] 3.1 Implement dual-stack routes, tunnel DNS and isolated outer transport. Verify IPv4/IPv6 TCP and UDP, uncached system DNS, unsupported traffic and absence of direct fallback with labelled receipts, physical-interface capture and disconnected controls. Check application traffic to the peer address.
+- [x] 3.2 Exercise CLI detach, down during startup, Xray termination, helper crash, Wi-Fi/gateway changes and concurrent route/DNS edits. Verify bounded recovery or disconnect, repeatable cleanup, preserved third-party settings and normal connectivity afterward.
+
+The [acceptance run at abb9e17](https://github.com/nashabanov/moth/actions/runs/48201854148) passed on macOS 26.7.2 (25G332), arm64, with Xray 26.11.9. The [measurement record](../../../crates/moth-tunnel-helper/tests/macos/RIG.md#full-tunnel-acceptance-on-macos-2672-arm64) lists the receipts, capture controls, seven lifecycle cases and cleanup checks. The underlay changes used a controlled Ethernet pair and guest NIC. Physical Wi-Fi roaming remains unverified.
 
 ## 4. Deliver the qualified CLI
 

@@ -99,10 +99,21 @@ jobs:
         run: |
           python3 ci_link.py download restore
           python3 ci_link.py restore
+      - name: Qualify the installed system tunnel against the Linux peer
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 https://github.com/XTLS/Xray-core/releases/download/v26.11.9/Xray-macos-arm64-v8a.zip -o xray.zip
+          echo '233f0c66681cd0726f81a6b2b6ed6a5710869e312047b522e46ed53035bebd26  xray.zip' | shasum -a 256 --check
+          unzip -qo xray.zip xray
+          chmod +x xray
+          cd "$GITHUB_WORKSPACE"
+          scripts/build-macos-tunnel.sh debug
+          cd crates/moth-tunnel-helper/tests/macos
+          python3 ci_full_tunnel.py
       - name: Release the peer and compare the final inventory
         if: always()
         run: |
-          if test -f peer.pcap; then sudo -n tcpdump -nneq -r peer.pcap 'arp or udp port 40771 or icmp6' 2>/dev/null | tail -25; fi
+          if test -f peer.pcap; then sudo -n tcpdump -nneq -r peer.pcap 'arp or port 40771 or icmp6' 2>/dev/null | tail -25; fi
           if test -f peer.log; then sudo -n tail -40 peer.log; fi
           if test -s peer.pid; then sudo -n kill -TERM "$(cat peer.pid)"; fi
           if sudo -n test -s plug.pid; then sudo -n kill -TERM "$(sudo -n cat plug.pid)"; fi

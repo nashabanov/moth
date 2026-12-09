@@ -101,16 +101,21 @@ def capture_delivery(stage):
         path = route(address, "-inet6" if family == socket.AF_INET6 else "-inet")
         assert path["interface"] == test_interface()
         paths.append(path["interface"])
-        nonce = exchange(family, address)
-        # Compare with the Linux guest's serial transcript, independent of the client.
-        line = f"received {family.name} {nonce}"
-        if line not in Path("peer.log").read_text(errors="replace").splitlines():
-            raise ValueError("missing Linux peer receipt")
+        for kind, protocol in [(socket.SOCK_DGRAM, "UDP"), (socket.SOCK_STREAM, "TCP")]:
+            nonce = exchange(family, address, kind)
+            source = "192.168.247.1" if family == socket.AF_INET else "fd77:6d6f:7468:11::1"
+            line = f"received {protocol} {family.name} {nonce} {source}"
+            deadline = time.monotonic() + 2
+            while line not in Path("peer.log").read_text(errors="replace").splitlines():
+                if time.monotonic() >= deadline:
+                    raise ValueError("missing Linux peer receipt from the isolated Mac interface")
+                time.sleep(0.05)
     print(stage, paths, flush=True)
 
 
 def both_down():
-    if not all(unreachable(*endpoint) for endpoint in ENDPOINTS):
+    if not all(unreachable(*endpoint, kind) for endpoint in ENDPOINTS
+               for kind in (socket.SOCK_DGRAM, socket.SOCK_STREAM)):
         raise ValueError("both test paths must be down")
 
 
@@ -120,8 +125,11 @@ def perform(action):
     elif action == "interrupt":
         name = test_interface()
         run("sudo", "-n", "/sbin/ifconfig", name, "inet6", "fd77:6d6f:7468:11::1", "prefixlen", "64", "alias")
-        run("sudo", "-n", "/usr/sbin/arp", "-s", "192.168.247.2", "52:54:00:12:34:56")
-        run("sudo", "-n", "/usr/sbin/ndp", "-s", "fd77:6d6f:7468:11::2", "52:54:00:12:34:56")
+        # Pin the Ethernet neighbour to this synthetic link. An unscoped
+        # permanent ARP/NDP entry also installs a system-wide IP host route.
+        # IPv6 discovers the guest on-link through ordinary NDP.
+        run("sudo", "-n", "/usr/sbin/arp", "-s", "192.168.247.2", "52:54:00:12:34:56",
+            "ifscope", name)
         run("sudo", "-n", "/sbin/route", "-n", "add", "-host", V4, "192.168.247.2")
         run("sudo", "-n", "/sbin/route", "-n", "add", "-inet6", V6 + "/128", "fd77:6d6f:7468:11::2")
         print("peer routes", route(V4), route(V6, "-inet6"), flush=True)

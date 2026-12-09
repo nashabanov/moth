@@ -17,11 +17,15 @@ pub fn valid_profile_name(name: &str) -> bool {
             .all(|c| c.is_ascii_punctuation() || c.escape_debug().next() == Some(c))
 }
 
+pub const DEFAULT_TUNNEL_DNS: std::net::IpAddr =
+    std::net::IpAddr::V4(std::net::Ipv4Addr::new(1, 1, 1, 1));
+
 #[derive(Clone, PartialEq, Eq)]
 pub struct Input {
     pub name: Option<String>,
     pub profile: Option<ProfileRef>,
     pub source: Option<InputSource>,
+    pub tunnel_dns: std::net::IpAddr,
     pub bytes: Arc<[u8]>,
     pub directory: PathBuf,
 }
@@ -32,6 +36,7 @@ impl Input {
             name: None,
             profile: None,
             source: None,
+            tunnel_dns: DEFAULT_TUNNEL_DNS,
             bytes: bytes.into(),
             directory,
         }
@@ -90,6 +95,8 @@ pub enum Process {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Fault {
+    TunnelOuterPath,
+    TunnelNetworkCommit,
     TunnelForwardingUnverified,
     TunnelHelperLost,
     TunnelAttachmentTimeout,
@@ -114,8 +121,14 @@ pub enum Fault {
 impl Fault {
     pub fn guidance(self) -> &'static str {
         match self {
+            Self::TunnelOuterPath => {
+                "Could not reach the profile resolver through the selected server. Check the server and tunnel_dns in moth edit."
+            }
+            Self::TunnelNetworkCommit => {
+                "Could not install the tunnel routes and resolver. Check for conflicting system routes or VPNs and retry after cleanup."
+            }
             Self::TunnelForwardingUnverified => {
-                "System tunnel routes and DNS are not qualified in this build. Use moth up PROFILE for proxy mode."
+                "Could not verify dual-stack forwarding and the system resolver. Check network connectivity and the profile resolver before retrying."
             }
             Self::TunnelHelperLost => {
                 "Lost the tunnel helper connection. Check moth status and retry after cleanup."

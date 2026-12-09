@@ -98,7 +98,7 @@ time.sleep(60)
         _, errors = start.communicate(timeout=35)
         assert start.returncode == 1, (case, start.returncode)
         if case == "pinned":
-            assert b"routes and DNS are not qualified" in errors, errors.decode()
+            assert b"reach the profile resolver through the selected server" in errors, errors.decode()
         wait(lambda: interfaces() == before)
         if case == "daemon-exit":
             engine.unlink()
@@ -107,7 +107,7 @@ time.sleep(60)
             wait(status)
             retry = subprocess.run([CLI, "tunnel", "up", "lab"], env=env,
                                    capture_output=True, timeout=30)
-            assert retry.returncode == 1 and b"routes and DNS are not qualified" in retry.stderr
+            assert retry.returncode == 1 and b"reach the profile resolver through the selected server" in retry.stderr
             wait(lambda: interfaces() == before)
         if daemon.poll() is None:
             wait(lambda: (s := status()) and not s.get("tunnel") and not s["outstanding"])

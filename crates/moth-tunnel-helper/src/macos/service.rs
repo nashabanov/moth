@@ -187,19 +187,91 @@ fn handle(mut stream: UnixStream, enrolled: u32, state: &Service) -> io::Result<
         }
     }
     let _clear = ClearOwner(state);
-    let mut release = [0; 17];
-    read_by(
-        &mut stream,
-        &mut release,
-        Instant::now() + Duration::from_secs(30),
-    )?;
-    if release[0] != b'D' || release[1..] != intent.generation {
+    finish_lease(&mut stream, intent.generation, interface, || {
+        state.journal.recover_without_fd()
+    })
+}
+
+fn read_address(stream: &mut UnixStream, deadline: Instant) -> io::Result<std::net::IpAddr> {
+    let mut family = [0];
+    read_by(stream, &mut family, deadline)?;
+    Ok(match family[0] {
+        4 => {
+            let mut octets = [0; 4];
+            read_by(stream, &mut octets, deadline)?;
+            std::net::IpAddr::from(octets)
+        }
+        6 => {
+            let mut octets = [0; 16];
+            read_by(stream, &mut octets, deadline)?;
+            std::net::IpAddr::from(octets)
+        }
+        _ => return Err(io::ErrorKind::InvalidData.into()),
+    })
+}
+
+fn lease_commands<T>(
+    stream: &mut UnixStream,
+    generation: [u8; 16],
+    commit: impl FnOnce(std::net::IpAddr, std::net::IpAddr) -> io::Result<T>,
+    await_control: impl FnOnce(&T, &UnixStream) -> io::Result<()>,
+) -> io::Result<u8> {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let mut command = [0; 17];
+    read_by(stream, &mut command, deadline)?;
+    if command[1..] != generation {
         return Err(io::ErrorKind::InvalidData.into());
+    }
+    match command[0] {
+        b'D' => return Ok(b'+'), // Legacy release.
+        b'd' => return Ok(b'd'),
+        b'C' => (),
+        _ => return Err(io::ErrorKind::InvalidData.into()),
+    }
+    let resolver = read_address(stream, deadline)?;
+    let server = read_address(stream, deadline)?;
+    let owned = commit(resolver, server)?;
+    stream.write_all(b"+")?;
+    // Kernel EOF ends an idle session. Bound completion of a started frame.
+    await_control(&owned, stream)?;
+    stream.set_read_timeout(None)?;
+    stream.read_exact(&mut command[..1])?;
+    read_by(
+        stream,
+        &mut command[1..],
+        Instant::now() + Duration::from_secs(2),
+    )?;
+    if command[1..] != generation {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    match command[0] {
+        b'D' => Ok(b'+'),
+        b'd' => Ok(b'd'),
+        _ => Err(io::ErrorKind::InvalidData.into()),
+    }
+}
+
+fn finish_lease(
+    stream: &mut UnixStream,
+    generation: [u8; 16],
+    interface: OwnedFd,
+    mut recover: impl FnMut() -> io::Result<()>,
+) -> io::Result<()> {
+    let request = lease_commands(
+        stream,
+        generation,
+        |dns, server| super::network::commit(&interface, &generation, dns, server),
+        super::network::ActiveNetwork::await_control,
+    );
+    if request.is_err() {
+        // Wake the worker's lease monitor so it can reap the engine's FD
+        // while reconciliation waits for the interface to disappear.
+        let _ = stream.shutdown(std::net::Shutdown::Write);
     }
     drop(interface);
     let deadline = Instant::now() + Duration::from_secs(2);
     loop {
-        if state.journal.recover_without_fd().is_ok() {
+        if recover().is_ok() {
             break;
         }
         if Instant::now() >= deadline {
@@ -207,7 +279,7 @@ fn handle(mut stream: UnixStream, enrolled: u32, state: &Service) -> io::Result<
         }
         std::thread::sleep(Duration::from_millis(25));
     }
-    stream.write_all(b"+")
+    stream.write_all(&[request?])
 }
 
 pub(super) fn quiesce() -> io::Result<()> {
@@ -265,4 +337,79 @@ pub(crate) fn serve(enrolled: u32) -> ExitCode {
         Ok(())
     })();
     if result.is_ok() { 0.into() } else { 78.into() }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn admitted_connection_commits_resolver_once_and_drains_its_generation() {
+        let (mut helper, mut worker) = UnixStream::pair().unwrap();
+        let generation = [7; 16];
+        let resolver = std::net::Ipv6Addr::LOCALHOST;
+        let mut frame = vec![b'C'];
+        frame.extend(generation);
+        frame.push(6);
+        frame.extend(resolver.octets());
+        frame.extend([4, 192, 0, 2, 1]);
+        frame.push(b'D');
+        frame.extend(generation);
+        worker.write_all(&frame).unwrap();
+        let mut seen = None;
+        lease_commands(
+            &mut helper,
+            generation,
+            |dns, server| {
+                assert_eq!(server.to_string(), "192.0.2.1");
+                seen = Some(dns);
+                Ok(())
+            },
+            |_, _| Ok(()),
+        )
+        .unwrap();
+        assert_eq!(seen, Some(resolver.into()));
+        let mut ack = [0];
+        worker.read_exact(&mut ack).unwrap();
+        assert_eq!(ack, *b"+");
+    }
+
+    #[test]
+    fn release_acknowledges_its_opcode_only_after_reconciliation() {
+        let (mut helper, mut worker) = UnixStream::pair().unwrap();
+        let (interface, mut observer) = UnixStream::pair().unwrap();
+        observer.set_nonblocking(true).unwrap();
+        worker.set_nonblocking(true).unwrap();
+        let mut frame = [7; 17];
+        frame[0] = b'd';
+        worker.write_all(&frame).unwrap();
+        finish_lease(&mut helper, [7; 16], interface.into(), || {
+            assert_eq!(observer.read(&mut [0])?, 0);
+            assert_eq!(
+                worker.read(&mut [0]).unwrap_err().kind(),
+                io::ErrorKind::WouldBlock
+            );
+            Ok(())
+        })
+        .unwrap();
+        let mut ack = [0];
+        worker.read_exact(&mut ack).unwrap();
+        assert_eq!(&ack, b"d");
+    }
+
+    #[test]
+    fn owner_eof_reconciles_after_closing_interface() {
+        let (mut helper, client) = UnixStream::pair().unwrap();
+        let (interface, mut observer) = UnixStream::pair().unwrap();
+        observer.set_nonblocking(true).unwrap();
+        client.shutdown(std::net::Shutdown::Write).unwrap();
+        let mut recovered = false;
+        let result = finish_lease(&mut helper, [5; 16], interface.into(), || {
+            assert_eq!(observer.read(&mut [0])?, 0);
+            recovered = true;
+            Ok(())
+        });
+        assert!(recovered, "owner EOF must reconcile the journal");
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::UnexpectedEof);
+    }
 }

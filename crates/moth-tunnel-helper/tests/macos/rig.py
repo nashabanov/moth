@@ -8,6 +8,7 @@ from pathlib import Path
 import secrets
 import select
 import socket
+import struct
 import subprocess
 import tempfile
 import time
@@ -27,33 +28,97 @@ def verify_delivery(family, nonce, reply):
     return reply == receipt(family, nonce)
 
 
-def peer(endpoints):
+def answer_tcp(listener):
+    client, source = listener.accept()
+    with client:
+        client.settimeout(2)
+        with client.makefile("rb") as stream:
+            nonce = stream.read(16)
+        if len(nonce) == 16:
+            print(f"received TCP {listener.family.name} {nonce.hex()} {source[0]}", flush=True)
+            client.sendall(receipt(listener.family, nonce))
+
+
+def dns_answer(query, ipv4, ipv6):
+    # A single IN question for <128-bit challenge>.moth.test. Ignore EDNS
+    # options when emitting the small authoritative answer with a zero TTL.
+    if len(query) < 60:
+        return None
+    ident, flags, questions, answers, authorities, _ = struct.unpack_from("!6H", query)
+    if flags & 0xf800 or (questions, answers, authorities) != (1, 0, 0):
+        return None
+    question = re.match(rb" ([0-9a-f]{32})\x04moth\x04test\x00", query[12:], re.I)
+    if question is None:
+        return None
+    end = 12 + question.end()
+    if len(query) < end + 4:
+        return None
+    qtype, qclass = struct.unpack_from("!HH", query, end)
+    if qtype not in (1, 28) or qclass != 1:
+        return None
+    rdata = ipaddress.ip_address(ipv4 if qtype == 1 else ipv6).packed
+    header = struct.pack("!6H", ident, 0x8400 | (flags & 0x0100), 1, 1, 0, 0)
+    answer = struct.pack("!HHHIH", 0xc00c, qtype, 1, 0, len(rdata)) + rdata
+    return question[1].decode().lower(), qtype, header + query[12:end + 4] + answer
+
+
+def peer(endpoints, dns_port=None):
     with ExitStack() as stack:
         listeners = []
+        resolvers = set()
         for family, address in endpoints:
-            listener = stack.enter_context(socket.socket(family, socket.SOCK_DGRAM))
-            if family == socket.AF_INET6:
-                listener.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
-            listener.bind((address, PORT))
-            listeners.append(listener)
+            for kind in (socket.SOCK_DGRAM, socket.SOCK_STREAM):
+                listener = stack.enter_context(socket.socket(family, kind))
+                if family == socket.AF_INET6:
+                    listener.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+                listener.bind((address, PORT))
+                if kind == socket.SOCK_STREAM:
+                    listener.listen()
+                listeners.append(listener)
+            if dns_port is not None:
+                resolver = stack.enter_context(socket.socket(family, socket.SOCK_DGRAM))
+                if family == socket.AF_INET6:
+                    resolver.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+                resolver.bind((address, dns_port))
+                resolvers.add(resolver)
+                listeners.append(resolver)
         print("peer ready on both families", flush=True)
         while True:
             for listener in select.select(listeners, [], [])[0]:
+                if listener.type == socket.SOCK_STREAM:
+                    try:
+                        answer_tcp(listener)
+                    except (TimeoutError, ConnectionError):
+                        pass
+                    continue
+                if listener in resolvers:
+                    query, source = listener.recvfrom(4096)
+                    answer = dns_answer(query, endpoints[0][1], endpoints[1][1])
+                    if answer is not None:
+                        label, _, reply = answer
+                        print(f"received DNS {listener.family.name} {label} {source[0]}", flush=True)
+                        listener.sendto(reply, source)
+                    continue
                 nonce, source = listener.recvfrom(1024)
                 if len(nonce) == 16:
-                    print(f"received {listener.family.name} {nonce.hex()}", flush=True)
+                    print(f"received UDP {listener.family.name} {nonce.hex()} {source[0]}", flush=True)
                     listener.sendto(receipt(listener.family, nonce), source)
 
 
-def exchange(family, address):
+def exchange(family, address, kind=socket.SOCK_DGRAM):
     nonce = secrets.token_bytes(16)
-    with socket.socket(family, socket.SOCK_DGRAM) as client:
+    with socket.socket(family, kind) as client:
         client.settimeout(2)
         client.connect((address, PORT))
-        client.send(nonce)
-        if not verify_delivery(family, nonce, client.recv(1024)):
+        client.sendall(nonce)
+        if kind == socket.SOCK_STREAM:
+            with client.makefile("rb") as stream:
+                reply = stream.read(16)
+        else:
+            reply = client.recv(1024)
+        if not verify_delivery(family, nonce, reply):
             raise ValueError("unexpected peer receipt")
-    print(f"verified {family.name} {nonce.hex()}", flush=True)
+    print(f"verified {family.name} {kind.name} {nonce.hex()}", flush=True)
     return nonce.hex()
 
 
@@ -69,15 +134,17 @@ def inventory(endpoints):
 
 def qualify(endpoints):
     baseline = inventory(endpoints)
-    for endpoint in endpoints:
-        exchange(*endpoint)
+    probes = [(*endpoint, kind) for endpoint in endpoints
+              for kind in (socket.SOCK_DGRAM, socket.SOCK_STREAM)]
+    for probe in probes:
+        exchange(*probe)
     with tempfile.TemporaryDirectory() as directory:
         marker = Path(directory, "console")
         challenge = secrets.token_hex(16)
         print("Interrupt the isolated peer link from the independent console.", flush=True)
         deadline = time.monotonic() + 90
         while time.monotonic() < deadline:
-            if all(unreachable(*endpoint) for endpoint in endpoints):
+            if all(unreachable(*probe) for probe in probes):
                 break
             time.sleep(0.5)
         else:
@@ -88,12 +155,12 @@ def qualify(endpoints):
             time.sleep(0.25)
         if not marker.exists() or marker.read_text().strip() != challenge:
             raise ValueError("missing independent console challenge")
-        if not all(unreachable(*endpoint) for endpoint in endpoints):
+        if not all(unreachable(*probe) for probe in probes):
             raise ValueError("peer path restored before console observation")
         print("Restore the isolated peer link from the console now.", flush=True)
         deadline = time.monotonic() + 90
-        for endpoint in endpoints:
-            while unreachable(*endpoint):
+        for probe in probes:
+            while unreachable(*probe):
                 if time.monotonic() >= deadline:
                     raise TimeoutError("baseline delivery was not restored")
                 time.sleep(0.5)
@@ -101,9 +168,9 @@ def qualify(endpoints):
             raise ValueError("restored network inventory differs from baseline")
 
 
-def unreachable(family, address):
+def unreachable(family, address, kind=socket.SOCK_DGRAM):
     try:
-        exchange(family, address)
+        exchange(family, address, kind)
     except OSError as error:
         print(f"{family.name} probe: {type(error).__name__} errno={error.errno}", flush=True)
         return True
@@ -147,6 +214,8 @@ if __name__ == "__main__":
     commands.add_parser("hosted")
     for mode in ("peer", "qualify"):
         sub = commands.add_parser(mode)
+        if mode == "peer":
+            sub.add_argument("--dns-port", type=int)
         sub.add_argument("ipv4", type=ipaddress.IPv4Address)
         sub.add_argument("ipv6", type=ipaddress.IPv6Address)
     args = parser.parse_args()
@@ -155,7 +224,7 @@ if __name__ == "__main__":
     else:
         endpoints = [(socket.AF_INET, str(args.ipv4)), (socket.AF_INET6, str(args.ipv6))]
         if args.mode == "peer":
-            peer(endpoints)
+            peer(endpoints, args.dns_port)
         elif os.geteuid() == 0:
             parser.error("run qualification as the ordinary user")
         else:

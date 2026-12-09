@@ -14,10 +14,26 @@ struct Document {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Entry {
+    #[serde(
+        default,
+        deserialize_with = "dns_field",
+        skip_serializing_if = "Option::is_none"
+    )]
+    tunnel_dns: Option<std::net::IpAddr>,
     #[serde(default, deserialize_with = "url_field")]
     url: Option<toml::Spanned<String>>,
     #[serde(default, deserialize_with = "file_field")]
     file: Option<toml::Spanned<PathBuf>>,
+}
+
+const DNS_TYPE: &str = "Set tunnel_dns to a quoted IPv4 or IPv6 resolver address.";
+
+fn dns_field<'de, D: serde::Deserializer<'de>>(
+    de: D,
+) -> std::result::Result<Option<std::net::IpAddr>, D::Error> {
+    std::net::IpAddr::deserialize(de)
+        .map(Some)
+        .map_err(|_| serde::de::Error::custom(DNS_TYPE))
 }
 
 const URL_TYPE: &str = "Set the url field to a quoted share-link string.";
@@ -109,6 +125,7 @@ fn document_error(text: &str, error: toml::de::Error) -> Error {
         }
         URL_TYPE => URL_TYPE,
         FILE_TYPE => FILE_TYPE,
+        DNS_TYPE => DNS_TYPE,
         msg if msg.starts_with("invalid type:") => {
             "Use a [profiles.name] table with a string url or file field."
         }
@@ -203,7 +220,7 @@ impl Store {
                 line: Some(line(start)),
                 help: "Supply exactly one source field, url or file.",
             };
-            let input = match (entry.url, entry.file) {
+            let mut input = match (entry.url, entry.file) {
                 (Some(url), None) => {
                     crate::share_link::parse_link(url.get_ref()).map_err(|reason| {
                         Error::ShareLink {
@@ -267,13 +284,18 @@ impl Store {
                 }
                 (None, None) => return Err(source_error(table_start)),
             };
+            if let Some(address) = entry.tunnel_dns {
+                input.tunnel_dns = address;
+            }
             total = total.saturating_add(input.bytes.len());
             if total > LIMIT {
                 return Err(Error::stage("Profiles exceed the 16 MiB limit."));
             }
             let mut profile = Profile::manual(name.clone(), input)?;
             let id = if let Some((id, old)) = previous.get(name.as_str()) {
-                let changed = old.config != profile.config || old.directory != profile.directory;
+                let changed = old.config != profile.config
+                    || old.directory != profile.directory
+                    || old.tunnel_dns != profile.tunnel_dns;
                 profile.revision = old
                     .revision
                     .checked_add(u64::from(changed))
@@ -434,6 +456,7 @@ impl Store {
                 toml::Spanned::new(
                     0..0,
                     Entry {
+                        tunnel_dns: None,
                         url: None,
                         file: Some(toml::Spanned::new(0..0, reference.into())),
                     },

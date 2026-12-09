@@ -7,6 +7,7 @@ use std::{
 };
 
 mod install;
+mod network;
 mod route;
 use route::{Journal, Lease};
 

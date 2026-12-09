@@ -18,11 +18,11 @@ Build the CLI and its companion together with `scripts/build-macos-tunnel.sh`. T
 
 Run `moth tunnel setup` as the user who will connect. Setup requests administrator approval, verifies the staged helper against the build digest and registers `org.moth.tunnel` with system launchd. Repeating setup reconciles the installation or upgrades it to the matching package. Run `moth tunnel uninstall` before removing the package.
 
-`moth tunnel up NAME` validates the pinned profile, checks Xray 26.11.9 and exercises the utun handoff. This development stage stops after confirming that Xray attached to the interface and reports that full-tunnel routing and DNS are pending. `moth tunnel down` cancels startup and waits for cleanup. `moth status --json` exposes the active tunnel owner with `"tunnel": true`. For an operational local proxy, use `moth up NAME`.
+The development build of `moth tunnel up NAME` starts the pinned Xray 26.11.9 profile, verifies its outbound connection to the profile resolver and requests both IPv4 and IPv6 routes. Moth checks the system resolver, route ownership and HTTPS delivery to `connectivitycheck.gstatic.com/generate_204` over both address families before reporting readiness. These checks repeat during a session. `moth tunnel down` cancels startup or disconnects and waits for cleanup. `moth status --json` exposes the active tunnel owner with `"tunnel": true`. Full-tunnel qualification is in progress on the disposable macOS rig.
 
 ### Named profiles
 
-Run `moth edit` in a terminal. Moth opens a private TOML draft using `VISUAL`, then `EDITOR`, with `vi` as the fallback. Use one field per named table. File references are relative to the Moth profile directory or absolute, and require owner-only regular JSON files.
+Run `moth edit` in a terminal. Moth opens a private TOML draft using `VISUAL`, then `EDITOR`, with `vi` as the fallback. Use one source field (`url` or `file`) per named table. The optional `tunnel_dns` field selects an IPv4 or IPv6 resolver for the macOS tunnel and defaults to Cloudflare’s `1.1.1.1`. File references are relative to the Moth profile directory or absolute, and require owner-only regular JSON files.
 
 ```toml
 [profiles.office]

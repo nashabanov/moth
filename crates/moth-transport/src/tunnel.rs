@@ -89,6 +89,60 @@ fn receive(stream: &UnixStream) -> io::Result<OwnedFd> {
     Ok(fd)
 }
 
+/// Monitor the lease on a single reader so a commit acknowledgement cannot
+/// race the uninstall notification. The worker holds the release channel.
+pub struct Monitor {
+    channel: UnixStream,
+    generation: [u8; 16],
+}
+
+impl Monitor {
+    pub async fn lost(&mut self) {
+        let _ = self.channel.read_u8().await;
+    }
+
+    pub async fn commit(
+        &mut self,
+        resolver: std::net::IpAddr,
+        server: std::net::IpAddr,
+    ) -> Result<(), Fault> {
+        let mut frame = Vec::with_capacity(51);
+        frame.push(b'C');
+        frame.extend(self.generation);
+        for address in [resolver, server] {
+            match address {
+                std::net::IpAddr::V4(ip) => {
+                    frame.push(4);
+                    frame.extend(ip.octets());
+                }
+                std::net::IpAddr::V6(ip) => {
+                    frame.push(6);
+                    frame.extend(ip.octets());
+                }
+            }
+        }
+        timeout(Duration::from_secs(5), async {
+            self.channel.write_all(&frame).await?;
+            match self.channel.read_u8().await? {
+                b'+' => Ok(()),
+                _ => Err(io::ErrorKind::ConnectionAborted.into()),
+            }
+        })
+        .await
+        .map_err(|_| Fault::TunnelNetworkCommit)?
+        .map_err(|_: io::Error| Fault::TunnelNetworkCommit)
+    }
+}
+
+async fn acknowledged(channel: &mut UnixStream, frame: &[u8], expected: u8) -> io::Result<()> {
+    channel.write_all(frame).await?;
+    if channel.read_u8().await? == expected {
+        Ok(())
+    } else {
+        Err(io::ErrorKind::InvalidData.into())
+    }
+}
+
 pub struct Lease {
     channel: Option<UnixStream>,
     generation: [u8; 16],
@@ -117,37 +171,109 @@ impl Lease {
         .map_err(|_| Fault::Conflict)
     }
 
-    pub fn monitor(&self) -> io::Result<UnixStream> {
+    pub fn monitor(&self) -> io::Result<Monitor> {
         let channel = self.channel.as_ref().ok_or(io::ErrorKind::NotConnected)?;
-        UnixStream::from_std(std::os::unix::net::UnixStream::from(
-            channel.as_fd().try_clone_to_owned()?,
-        ))
+        Ok(Monitor {
+            channel: UnixStream::from_std(std::os::unix::net::UnixStream::from(
+                channel.as_fd().try_clone_to_owned()?,
+            ))?,
+            generation: self.generation,
+        })
     }
 
     pub async fn release(&mut self) -> Result<(), Fault> {
-        timeout(BUDGET, async {
-            let (mut channel, opcode) = match self.channel.take() {
-                Some(stream) => (stream, b'D'),
-                None => (connect().await?, b'R'),
-            };
-            let mut request = [0; 17];
-            request[0] = opcode;
-            request[1..].copy_from_slice(&self.generation);
-            channel.write_all(&request).await?;
-            if channel.read_u8().await? != b'+' {
-                return Err(io::ErrorKind::InvalidData.into());
+        self.release_with(connect).await
+    }
+
+    async fn release_with<F: Future<Output = io::Result<UnixStream>>>(
+        &mut self,
+        reconnect: impl Fn() -> F,
+    ) -> Result<(), Fault> {
+        let mut frame = [0; 17];
+        frame[1..].copy_from_slice(&self.generation);
+        if let Some(mut channel) = self.channel.take() {
+            // A late commit reply can still be queued on this connection.
+            frame[0] = b'd';
+            if matches!(
+                timeout(BUDGET, acknowledged(&mut channel, &frame, b'd')).await,
+                Ok(Ok(()))
+            ) {
+                return Ok(());
             }
-            Ok(())
+            let _ = channel.shutdown().await;
+        }
+        frame[0] = b'R';
+        timeout(BUDGET, async {
+            loop {
+                if let Ok(mut channel) = reconnect().await
+                    && acknowledged(&mut channel, &frame, b'+').await.is_ok()
+                {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
         })
         .await
-        .map_err(|_| Fault::Cleanup)?
-        .map_err(|_: io::Error| Fault::Cleanup)
+        .map_err(|_| Fault::Cleanup)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn failed_commit_can_reconcile_without_reporting_false_cleanup_failure() {
+        let (client, helper) = UnixStream::pair().unwrap();
+        drop(helper);
+        let mut lease = Lease {
+            channel: Some(client),
+            generation: [9; 16],
+        };
+        let result = lease
+            .release_with(|| async {
+                let (client, mut successor) = UnixStream::pair()?;
+                tokio::spawn(async move {
+                    let mut request = [0; 17];
+                    successor.read_exact(&mut request).await.unwrap();
+                    assert_eq!(request[0], b'R');
+                    assert_eq!(request[1..], [9; 16]);
+                    successor.write_all(b"+").await.unwrap();
+                });
+                Ok(client)
+            })
+            .await;
+        assert_eq!(result, Ok(()));
+    }
+
+    #[tokio::test]
+    async fn pending_commit_reply_cannot_acknowledge_release() {
+        let (client, mut helper) = UnixStream::pair().unwrap();
+        let mut lease = Lease {
+            channel: Some(client),
+            generation: [5; 16],
+        };
+        helper.write_all(b"+").await.unwrap();
+        let reconciled = std::cell::Cell::new(false);
+        lease
+            .release_with(|| {
+                reconciled.set(true);
+                async {
+                    let (client, mut peer) = UnixStream::pair()?;
+                    tokio::spawn(async move {
+                        let mut request = [0; 17];
+                        peer.read_exact(&mut request).await.unwrap();
+                        assert_eq!(request[0], b'R');
+                        assert_eq!(request[1..], [5; 16]);
+                        peer.write_all(b"+").await.unwrap();
+                    });
+                    Ok(client)
+                }
+            })
+            .await
+            .unwrap();
+        assert!(reconciled.get());
+    }
+
     #[tokio::test]
     async fn incompatible_version_is_rejected_before_descriptor_request() {
         let (mut client, mut service) = UnixStream::pair().unwrap();

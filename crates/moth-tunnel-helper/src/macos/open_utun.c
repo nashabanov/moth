@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <arpa/inet.h>
 #include <ifaddrs.h>
+#include <fcntl.h>
 #include <net/if.h>
 #include <sys/sockio.h>
 #include <sys/sysctl.h>
@@ -25,7 +26,9 @@ static int open_utun(void *unused)
     int fd = socket(PF_SYSTEM, SOCK_DGRAM, SYSPROTO_CONTROL);
     if (fd < 0)
         return -1;
-    if (ioctl(fd, CTLIOCGINFO, &info) < 0) {
+    /* The helper serializes acquisition and network commands on its lease.
+     * Its child processes must not prolong the lifetime of the interface. */
+    if (fcntl(fd, F_SETFD, FD_CLOEXEC) < 0 || ioctl(fd, CTLIOCGINFO, &info) < 0) {
         int error = errno;
         close(fd);
         errno = error;
