@@ -2,7 +2,7 @@
 
 ## Context
 
-[Darwin TUN research](../../../docs/research.md) found that Xray 26.11.9 accepts a TUN configuration and has a Darwin path for an inherited tunnel descriptor. In that path the caller configures the interface and routes. The configuration check did not open an interface. Apple recommends Network Extension for production VPNs. Each raw-TUN combination therefore needs independent runtime evidence.
+[Darwin TUN research](../../../../docs/research.md) found that Xray 26.11.9 accepts a TUN configuration and has a Darwin path for an inherited tunnel descriptor. In that path the caller configures the interface and routes. The configuration check did not open an interface. Apple recommends Network Extension for production VPNs. Each raw-TUN combination therefore needs independent runtime evidence.
 
 ## Goals and scope
 
@@ -40,7 +40,7 @@ XrayTun supplies a precedent for deferred route commit and recovery from recorde
 
 A named profile may set `tunnel_dns` to an IPv4 or IPv6 resolver address. The default is Cloudflare’s public resolver at `1.1.1.1`. Pin the effective address with the profile revision and pass it to the tunnel worker. Proxy mode continues to use its existing resolution path.
 
-The helper attaches both half-default routes in each family to the leased utun and checks for more-specific unscoped paths. It refuses to displace an existing physical host route. The engine's outer socket uses its physical interface scope. Ordinary applications reach the peer address through the utun. The helper publishes temporary IPv4, IPv6 and DNS service entries for this generation and requests primary service rank. The worker waits for the default system resolver to request both A and AAAA records, verifies HTTPS separately over each family and checks physical carrier, gateway and route ownership while connected. The [qualification record](../../../crates/moth-tunnel-helper/tests/macos/RIG.md#full-tunnel-commit-and-independent-forwarding) gives the measured OS and engine combination.
+The helper attaches both half-default routes in each family to the leased utun and checks for more-specific unscoped paths. It refuses to displace an existing physical host route. The engine's outer socket uses its physical interface scope. Ordinary applications reach the peer address through the utun. The helper publishes temporary IPv4, IPv6 and DNS service entries for this generation and requests primary service rank. The worker waits for the default system resolver to request both A and AAAA records, verifies HTTPS separately over each family and checks physical carrier, gateway and route ownership while connected. The [qualification record](../../../../crates/moth-tunnel-helper/tests/macos/RIG.md#full-tunnel-commit-and-independent-forwarding) gives the measured OS and engine combination.
 
 Resolve and establish the engine's outer path before diverting both address families and system DNS. Demonstrate that unrelated application traffic cannot use the outer path as a bypass, including traffic to the peer's address. Publish readiness only after the engine, both address families, resolver and forwarding checks succeed. On engine exit or underlay change invalidate readiness immediately. Re-establish a verified path within a bounded recovery deadline or drain the generation.
 
@@ -48,4 +48,4 @@ Give acquisition, cancellation, recovery and release explicit deadlines. Fence l
 
 ## Qualification and release
 
-On a recoverable Mac, start with one fixture host route and a controlled echo peer. Prove descriptor transfer, ordinary-user packet delivery, denial handling and restoration after forced interruption. Proceed to dual-stack full-tunnel trials only after that passes. Record versions, environment, triggers, deadlines, independent observations and cleanup under the [platform acceptance contract](../../specs/macos-platform-acceptance/spec.md). A failed or deferred trial leaves the affected combination unverified.
+On a recoverable Mac, start with one fixture host route and a controlled echo peer. Prove descriptor transfer, ordinary-user packet delivery, denial handling and restoration after forced interruption. Proceed to dual-stack full-tunnel trials only after that passes. Record versions, environment, triggers, deadlines, independent observations and cleanup under the [platform acceptance contract](../../../specs/macos-platform-acceptance/spec.md). A failed or deferred trial leaves the affected combination unverified.

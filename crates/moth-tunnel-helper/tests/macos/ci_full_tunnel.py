@@ -18,7 +18,7 @@ from rig import exchange
 
 V4 = "203.0.113.45"
 V6 = "2001:db8:4078::45"
-CLI = str(Path(os.environ["GITHUB_WORKSPACE"], "target/debug/moth"))
+CLI = os.environ.get("MOTH_RIG_CLI", str(Path(os.environ["GITHUB_WORKSPACE"], "target/debug/moth")))
 PORT = "40770"
 
 
@@ -207,11 +207,33 @@ def route_replacement(directory, interface, status):
     print("route replacement: checked direct packets against confirmed readiness", flush=True)
 
 
-def trial(directory, scenario):
-    env = dict(os.environ, PATH=os.environ["RUNNER_TEMP"] + ":" + os.environ["PATH"],
+def profile_environment(directory):
+    engine = os.environ.get("MOTH_RIG_ENGINE_DIR", os.environ["RUNNER_TEMP"])
+    env = dict(os.environ, PATH=engine + ":" + os.environ["PATH"],
                MOTH_CATALOG_DIR=str(directory / "catalog"), MOTH_RUNTIME_DIR=str(directory / "run"),
                SSL_CERT_FILE=str(Path("fixture-ca.pem").resolve()), TERM="xterm")
     named_profile(env, directory, Path("fixture-leaf.sha256").read_text().strip())
+    return env
+
+
+def proxy_without_helper(directory):
+    env = profile_environment(directory)
+    with subprocess.Popen([CLI, "__daemon"], env=env) as daemon:
+        def cli(*args):
+            return subprocess.run([CLI, *args], env=env, capture_output=True, timeout=35)
+        try:
+            wait(lambda: cli("status", "--json").returncode == 0)
+            cli("up", "lab").check_returncode()
+            status = json.loads(cli("status", "--json").stdout)
+            assert status["phase"] == "connected" and not status.get("tunnel")
+            cli("down").check_returncode()
+        finally:
+            daemon.terminate()
+            daemon.wait(timeout=15)
+
+
+def trial(directory, scenario):
+    env = profile_environment(directory)
     interface = route(PEER)["interface"]
     baseline = snapshot()
     control_trace = directory / "disconnected.pcap"
@@ -378,6 +400,10 @@ def trial(directory, scenario):
 
 if __name__ == "__main__":
     assert os.environ.get("GITHUB_ACTIONS") == "true" and os.geteuid() != 0
+    package = "MOTH_RIG_CLI" in os.environ
+    if package:
+        with tempfile.TemporaryDirectory(dir="/private/tmp") as tmp:
+            proxy_without_helper(Path(tmp))
     run(CLI, "tunnel", "setup")
     try:
         # Routed destinations avoid macOS local-network permission on an
@@ -396,8 +422,11 @@ if __name__ == "__main__":
                 cleanup.callback(change, "add", host)
                 observed = route(host.split("/")[0], family)
                 assert "HOST" not in observed["flags"], observed
-            characterize_host_routes()
-            for case in ("down", "engine", "helper", "stall", "link", "gateway", "carrier", "route-replacement"):
+            cases = ("down",)
+            if not package:
+                characterize_host_routes()
+                cases += ("engine", "helper", "stall", "link", "gateway", "carrier", "route-replacement")
+            for case in cases:
                 with tempfile.TemporaryDirectory(dir="/private/tmp") as tmp:
                     trial(Path(tmp), case)
     finally:

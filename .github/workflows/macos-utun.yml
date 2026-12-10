@@ -2,6 +2,10 @@ name: macOS helper acceptance
 on:
   workflow_dispatch:
     inputs:
+      packages:
+        description: Qualify all release channels on the dual-stack rig
+        type: boolean
+        default: false
       dual_stack:
         description: Run the controlled dual-stack link and management drill
         type: boolean
@@ -26,6 +30,7 @@ permissions:
 
 jobs:
   single-route:
+    if: github.event_name != 'workflow_dispatch' || !inputs.packages
     runs-on: macos-26
     timeout-minutes: 8
     steps:
@@ -58,12 +63,15 @@ jobs:
         run: |
           python3 ci_single_route.py "$GITHUB_WORKSPACE/target/debug/moth-tunnel-helper" "$RUNNER_TEMP/xray"
   dual-stack:
-    if: github.event_name == 'workflow_dispatch' && inputs.dual_stack
+    if: github.event_name == 'workflow_dispatch' && (inputs.dual_stack || inputs.packages)
     permissions:
       contents: read
       actions: read
     uses: ./.github/workflows/macos-rig.yml
+    with:
+      packages: ${{ inputs.packages }}
   installation:
+    if: github.event_name != 'workflow_dispatch' || !inputs.packages
     runs-on: macos-26
     timeout-minutes: 10
     steps:

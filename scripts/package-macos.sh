@@ -1,0 +1,24 @@
+#!/bin/sh
+# Run from the tagged workspace root on the native release builder.
+set -eu
+out=${1:?pass an output directory}
+if [ "$(uname -sm)" != "Darwin arm64" ]; then
+    echo "The qualified release builder requires Apple silicon and macOS." >&2
+    exit 1
+fi
+scripts/build-macos-tunnel.sh
+metadata=$(cargo metadata --no-deps --format-version 1 --locked)
+directory=$(printf '%s' "$metadata" | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')
+version=$(printf '%s' "$metadata" | python3 -c 'import json,sys; print(next(p["version"] for p in json.load(sys.stdin)["packages"] if p["name"] == "moth"))')
+bundle="moth-$version-macos-arm64"
+stage=$(mktemp -d)
+trap 'rm -rf "$stage"' EXIT
+mkdir -p "$stage/$bundle" "$out"
+for binary in moth moth-tunnel-helper; do
+    test "$(/usr/bin/lipo -archs "$directory/release/$binary")" = arm64
+    install -m 755 "$directory/release/$binary" "$stage/$bundle/"
+done
+cp README.md "$stage/$bundle/"
+COPYFILE_DISABLE=1 tar -czf "$stage/$bundle.tar.gz" -C "$stage" "$bundle"
+(cd "$stage" && shasum -a 256 "$bundle.tar.gz" > "$bundle.tar.gz.sha256")
+mv "$stage/$bundle.tar.gz" "$stage/$bundle.tar.gz.sha256" "$out/"

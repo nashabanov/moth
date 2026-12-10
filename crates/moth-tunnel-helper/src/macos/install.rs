@@ -4,6 +4,7 @@ use std::{
     io::{self, Write},
     os::unix::fs::{MetadataExt, PermissionsExt},
     path::{Path, PathBuf},
+    time::{Duration, Instant},
 };
 
 const LABEL: &str = "org.moth.tunnel";
@@ -240,7 +241,17 @@ impl Layout {
             return Err(invalid());
         }
         let directory = File::open(&self.directory)?;
-        directory.try_lock().map_err(|_| invalid())?;
+        // launchctl can acknowledge bootout before the service drops this lock.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            match directory.try_lock() {
+                Ok(()) => break,
+                Err(fs::TryLockError::WouldBlock) if Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(25));
+                }
+                Err(error) => return Err(error.into()),
+            }
+        }
         let journal = super::route::Journal::lock(&self.directory)?;
         journal.recover_without_fd()?;
         drop(journal);
@@ -520,6 +531,34 @@ mod tests {
         assert_eq!(jobs.loads, 2);
         assert!(!layout.directory.join("previous").exists());
     }
+    #[test]
+    fn removal_waits_for_the_unloaded_service_to_release_its_directory() {
+        let temp = tempfile::tempdir().unwrap();
+        let layout = Layout {
+            directory: temp.path().join("moth"),
+            daemons: temp.path().join("jobs"),
+            owner: fs::metadata(temp.path()).unwrap().uid(),
+        };
+        fs::create_dir(&layout.daemons).unwrap();
+        let mut jobs = MockJobs::default();
+        layout.setup(&mut jobs, b"first", 501).unwrap();
+        let service = File::open(&layout.directory).unwrap();
+        service.try_lock().unwrap();
+        let plist = layout.daemons.join(PLIST);
+        std::thread::scope(|scope| {
+            scope.spawn(move || {
+                let deadline = Instant::now() + Duration::from_secs(2);
+                while plist.exists() && Instant::now() < deadline {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                std::thread::sleep(Duration::from_millis(50));
+                drop(service);
+            });
+            layout.remove(&mut jobs, 501).unwrap();
+        });
+        assert!(!layout.directory.exists());
+    }
+
     #[test]
     fn removal_reclaims_interrupted_staging() {
         let temp = tempfile::tempdir().unwrap();

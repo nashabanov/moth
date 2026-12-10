@@ -1,6 +1,37 @@
 # Moth
 
-Moth runs a user-owned local proxy on macOS with the external Xray engine. Install Xray 26.11.9 on your PATH and build with `cargo build --locked`. Run `target/debug/moth` to open the terminal interface. The examples below assume the built binary is on your PATH.
+Moth runs a user-owned local proxy or a system tunnel on macOS with external Xray 26.11.9. Run `moth` to open the terminal interface. The examples assume the CLI and the qualified Xray are on PATH.
+
+### Installing the macOS CLI
+
+**Homebrew.** The formula builds the CLI and helper together and installs a separate, keg-only Xray 26.11.9 dependency. For the 0.1.0 release, once its tag is available, run:
+
+```sh
+brew tap nashabanov/moth https://github.com/nashabanov/moth.git
+brew trust --formula nashabanov/moth/moth nashabanov/moth/moth-xray
+brew install nashabanov/moth/moth
+export PATH="$(brew --prefix nashabanov/moth/moth-xray)/bin:$PATH"
+xray version
+```
+
+**Release archive.** For Apple silicon, download `moth-0.1.0-macos-arm64.tar.gz` and its `.sha256` file from the same GitHub Release. In the download directory, run the following commands. Keep the two executables together. Install Xray 26.11.9 separately and confirm `xray version` before connecting.
+
+```sh
+shasum -a 256 -c moth-0.1.0-macos-arm64.tar.gz.sha256
+tar -xzf moth-0.1.0-macos-arm64.tar.gz
+export PATH="$PWD/moth-0.1.0-macos-arm64:$PATH"
+```
+
+**Cargo source install.** From a checkout of the release tag with Rust, Cargo and Python 3 installed, build both executables with the workspace lockfile. Choose a new installation directory per version. Keep Xray 26.11.9 on PATH.
+
+```sh
+git checkout v0.1.0
+mkdir -p "$HOME/.local/opt"
+scripts/install-macos-source.sh "$HOME/.local/opt/moth-0.1.0"
+export PATH="$HOME/.local/opt/moth-0.1.0/bin:$PATH"
+```
+
+For all channels, `moth up NAME` starts the local proxy without helper setup. For the system tunnel, run `moth tunnel setup` as the connecting user and approve the administrator prompt. Before upgrading, disconnect the current session and stop the old daemon if it is running. Select the new package and repeat setup. Before removing the formula, archive directory or Cargo installation, run `moth tunnel uninstall` and wait for confirmation.
 
 | Command | Purpose |
 | --- | --- |
@@ -18,7 +49,7 @@ Build the CLI and its companion together with `scripts/build-macos-tunnel.sh`. T
 
 Run `moth tunnel setup` as the user who will connect. Setup requests administrator approval, verifies the staged helper against the build digest and registers `org.moth.tunnel` with system launchd. Repeating setup reconciles the installation or upgrades it to the matching package. Run `moth tunnel uninstall` before removing the package.
 
-The development build of `moth tunnel up NAME` starts the pinned Xray 26.11.9 profile, verifies its outbound connection to the profile resolver and requests both IPv4 and IPv6 routes. Moth checks the system resolver, route ownership and HTTPS delivery to `connectivitycheck.gstatic.com/generate_204` over both address families before reporting readiness. These checks repeat during a session. `moth tunnel down` cancels startup or disconnects and waits for cleanup. `moth status --json` exposes the active tunnel owner with `"tunnel": true`. Full-tunnel qualification is in progress on the disposable macOS rig.
+`moth tunnel up NAME` starts the pinned Xray 26.11.9 profile, verifies its outbound connection to the profile resolver and requests both IPv4 and IPv6 routes. Moth checks the system resolver, route ownership and HTTPS delivery to `connectivitycheck.gstatic.com/generate_204` over both address families before reporting readiness. These checks repeat during a session. `moth tunnel down` cancels startup or disconnects and waits for cleanup. `moth status --json` exposes the active tunnel owner with `"tunnel": true`. The dual-stack rig qualified macOS 26.7.2 (25G332), arm64, with Xray 26.11.9. Other OS builds, Intel Macs and physical Wi-Fi roaming remain unverified.
 
 ### Named profiles
 

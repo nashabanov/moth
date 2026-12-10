@@ -1,5 +1,10 @@
 name: Isolated macOS dual-stack rig
-on: workflow_call
+on:
+  workflow_call:
+    inputs:
+      packages:
+        type: boolean
+        default: false
 permissions:
   contents: read
   actions: read
@@ -49,7 +54,7 @@ jobs:
 
   mac:
     runs-on: macos-26
-    timeout-minutes: 25
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v6
         with:
@@ -106,6 +111,11 @@ jobs:
           echo '233f0c66681cd0726f81a6b2b6ed6a5710869e312047b522e46ed53035bebd26  xray.zip' | shasum -a 256 --check
           unzip -qo xray.zip xray
           chmod +x xray
+          if [[ "${{ inputs.packages }}" == "true" ]]; then
+            cd "$GITHUB_WORKSPACE/crates/moth-tunnel-helper/tests/macos"
+            bash ci_packages.sh
+            exit
+          fi
           cd "$GITHUB_WORKSPACE"
           scripts/build-macos-tunnel.sh debug
           cd crates/moth-tunnel-helper/tests/macos
