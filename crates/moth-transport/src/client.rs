@@ -9,16 +9,25 @@ use tokio::{
     time::{sleep, timeout},
 };
 
+const START_TIME: Duration = Duration::from_secs(5);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Connect {
+    Existing,
+    Activate,
+    StartDaemon,
+}
+
 async fn connect(
     endpoint: &Endpoint,
-    start: bool,
+    mode: Connect,
     launch: impl FnOnce() -> Result<()>,
     budget: Duration,
 ) -> Result<UnixStream> {
     let mut timeout_error = Error::Timeout;
     timeout(
         budget,
-        connect_inner(endpoint, start, launch, &mut timeout_error),
+        connect_inner(endpoint, mode, launch, &mut timeout_error),
     )
     .await
     .map_err(|_| timeout_error)?
@@ -26,29 +35,36 @@ async fn connect(
 
 async fn connect_inner(
     endpoint: &Endpoint,
-    start: bool,
+    mode: Connect,
     launch: impl FnOnce() -> Result<()>,
     timeout_error: &mut Error,
 ) -> Result<UnixStream> {
-    match endpoint.connect().await {
+    let attempt = || async {
+        if mode == Connect::StartDaemon {
+            endpoint.connect_control().await
+        } else {
+            endpoint.connect().await
+        }
+    };
+    match attempt().await {
         Ok(Some(stream)) => return Ok(stream),
-        Ok(None) if start => {
+        Ok(None) if mode != Connect::Existing => {
             endpoint.prepare()?;
             launch()?;
         }
         // bind and listen are separate syscalls. Allow an existing socket
         // one short handoff interval, without ever replacing it.
-        Err(Error::EndpointOccupied) if start => {
+        Err(Error::EndpointOccupied) if mode != Connect::Existing => {
             *timeout_error = Error::EndpointOccupied;
             sleep(Duration::from_millis(25)).await;
-            return endpoint.connect().await?.ok_or(Error::Unavailable);
+            return attempt().await?.ok_or(Error::Unavailable);
         }
         Ok(None) => return Err(Error::Unavailable),
         Err(error) => return Err(error),
     }
     loop {
         sleep(Duration::from_millis(25)).await;
-        match endpoint.connect().await {
+        match attempt().await {
             Ok(Some(stream)) => return Ok(stream),
             Ok(None) => *timeout_error = Error::Timeout,
             Err(Error::EndpointOccupied) => *timeout_error = Error::EndpointOccupied,
@@ -70,20 +86,50 @@ pub async fn existing_status() -> Result<Option<Status>> {
     exchange(&mut stream, &Request::Status).await.map(Some)
 }
 
-/// Contact the verified endpoint. Only connection and verification requests can start the daemon.
+/// A missing socket can also mean the current owner is still starting.
+async fn shutdown_target(endpoint: &Endpoint) -> Result<Option<UnixStream>> {
+    loop {
+        if let Some(stream) = endpoint.connect_control().await? {
+            return Ok(Some(stream));
+        }
+        if endpoint.stopped()? {
+            return Ok(None);
+        }
+        sleep(Duration::from_millis(25)).await;
+    }
+}
+
+/// Contact the verified endpoint. Only explicit startup, activation and verification can bootstrap.
 /// Report a lost mutation reply without replaying the operation.
 pub async fn execute(request: Request, launch: fn() -> Result<()>) -> Result<Status> {
     let endpoint = Endpoint::discover()?;
-    let mut stream = connect(
-        &endpoint,
-        matches!(
-            request,
-            Request::TunnelUp(_) | Request::Up(_) | Request::Activate(_) | Request::Verify(_)
-        ),
-        launch,
-        Duration::from_secs(5),
-    )
-    .await?;
+    if matches!(request, Request::Shutdown) {
+        let target = timeout(START_TIME, shutdown_target(&endpoint))
+            .await
+            .map_err(|_| Error::Busy)??;
+        let Some(mut stream) = target else {
+            return Ok(moth_core::lifecycle::Snapshot::default().into());
+        };
+        // Never reconnect after negotiation. A successor must not receive this shutdown.
+        exchange(&mut stream, &Request::DaemonHello).await?;
+        return exchange(&mut stream, &request).await;
+    }
+    if matches!(request, Request::DaemonReady) {
+        return timeout(START_TIME, async {
+            let mut stream = connect(&endpoint, Connect::StartDaemon, launch, START_TIME).await?;
+            exchange(&mut stream, &Request::DaemonHello).await?;
+            exchange(&mut stream, &request).await
+        })
+        .await
+        .map_err(|_| Error::Busy)?;
+    }
+    let mode = match request {
+        Request::TunnelUp(_) | Request::Up(_) | Request::Activate(_) | Request::Verify(_) => {
+            Connect::Activate
+        }
+        _ => Connect::Existing,
+    };
+    let mut stream = connect(&endpoint, mode, launch, START_TIME).await?;
     if matches!(request, Request::TunnelUp(_)) {
         exchange(&mut stream, &Request::TunnelHello).await?;
     }
@@ -103,9 +149,12 @@ async fn exchange(stream: &mut UnixStream, request: &Request) -> Result<Status> 
         1
     };
     let lost = match request {
-        Request::TunnelHello | Request::Hello | Request::Status | Request::Observe => {
-            Error::Unavailable
-        }
+        Request::DaemonHello
+        | Request::DaemonReady
+        | Request::TunnelHello
+        | Request::Hello
+        | Request::Status
+        | Request::Observe => Error::Unavailable,
         Request::TunnelUp(_) | Request::Activate(_) | Request::Up(_) => Error::StartOutcomeUnknown,
         _ => Error::OutcomeUnknown,
     };
@@ -155,13 +204,15 @@ mod tests {
         };
         let budget = Duration::from_millis(100);
         assert_eq!(
-            connect(&endpoint, true, launch, budget).await.unwrap_err(),
+            connect(&endpoint, Connect::Activate, launch, budget)
+                .await
+                .unwrap_err(),
             Error::EndpointOccupied
         );
         assert!(socket.exists());
         fs::remove_file(&socket).unwrap();
         assert_eq!(
-            connect(&endpoint, true, || Ok(()), budget)
+            connect(&endpoint, Connect::Activate, || Ok(()), budget)
                 .await
                 .unwrap_err(),
             Error::Timeout
@@ -176,6 +227,7 @@ mod tests {
         });
         let origin = moth_core::observations::origin("https://localhost:8443").unwrap();
         for (request, error) in [
+            (Request::Shutdown, Error::OutcomeUnknown),
             (Request::Switch(input), Error::OutcomeUnknown),
             (Request::Check(origin), Error::OutcomeUnknown),
             (Request::Observe, Error::Unavailable),
@@ -196,7 +248,9 @@ mod tests {
                     (Request::Check(expected), Request::Check(actual)) => {
                         assert_eq!(actual, *expected);
                     }
-                    (Request::Observe, Request::Observe) | (Request::Status, Request::Status) => (),
+                    (Request::Shutdown, Request::Shutdown)
+                    | (Request::Observe, Request::Observe)
+                    | (Request::Status, Request::Status) => (),
                     _ => panic!("wrong command submitted"),
                 }
                 // Close the reply half while keeping the request half open to detect replay.

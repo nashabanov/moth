@@ -74,6 +74,14 @@ impl Endpoint {
         }
     }
     pub(crate) async fn connect(&self) -> Result<Option<UnixStream>> {
+        match self.connect_control().await {
+            Err(Error::EndpointOccupied) if self.orphaned()? => Ok(None),
+            result => result,
+        }
+    }
+
+    /// Explicit daemon control preserves even a recorded socket after a crash.
+    pub(crate) async fn connect_control(&self) -> Result<Option<UnixStream>> {
         if !self.check_directory()? {
             return Ok(None);
         }
@@ -87,11 +95,7 @@ impl Endpoint {
             Ok(stream) => stream,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(e) if e.kind() == io::ErrorKind::ConnectionRefused => {
-                return if self.orphaned()? {
-                    Ok(None)
-                } else {
-                    Err(Error::EndpointOccupied)
-                };
+                return Err(Error::EndpointOccupied);
             }
             Err(_) => return Err(Error::Unavailable),
         };
@@ -148,6 +152,29 @@ impl Endpoint {
                     == 32
                 && bytes == expected,
         )
+    }
+
+    /// Confirm absence under the same lock used to publish the listener.
+    pub(crate) fn stopped(&self) -> Result<bool> {
+        if !self.check_directory()? {
+            return Ok(true);
+        }
+        let lock = match fs::symlink_metadata(self.directory.join("daemon.lock")) {
+            Ok(_) => Some(self.open_lock(false)?),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+            Err(_) => return Err(Error::UnsafeEndpoint),
+        };
+        if let Some(file) = &lock {
+            match file.try_lock() {
+                Ok(()) => {}
+                Err(fs::TryLockError::WouldBlock) => return Ok(false),
+                Err(_) => return Err(Error::UnsafeEndpoint),
+            }
+        }
+        match fs::symlink_metadata(&self.socket) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(true),
+            _ => Err(Error::EndpointOccupied),
+        }
     }
 
     fn orphaned(&self) -> Result<bool> {
@@ -265,11 +292,12 @@ mod tests {
             .create(&root)
             .unwrap();
         let ep = Endpoint::at(root.join("run")).unwrap();
-        let bound = ep.bind().unwrap().unwrap();
+        let mut bound = ep.bind().unwrap().unwrap();
         assert!(ep.bind().unwrap().is_none());
         assert_eq!(fs::metadata(&ep.socket).unwrap().mode() & 0o777, 0o600);
         fs::remove_file(&ep.socket).unwrap();
         fs::write(&ep.socket, b"foreign").unwrap();
+        assert_eq!(bound.unlink(), Err(Error::UnsafeEndpoint));
         drop(bound);
         assert_eq!(fs::read(&ep.socket).unwrap(), b"foreign");
         assert!(matches!(ep.connect().await, Err(Error::UnsafeEndpoint)));

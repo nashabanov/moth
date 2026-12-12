@@ -29,6 +29,8 @@ fn usage_errors_omit_untrusted_arguments() {
 fn removed_observation_commands_do_not_bootstrap() {
     let dir = tempfile::tempdir().unwrap();
     for args in [
+        vec!["daemon"],
+        vec!["daemon", "fixture-secret"],
         vec!["observe", "--json"],
         vec!["check", "--origin", "https://example.invalid"],
     ] {
@@ -122,6 +124,8 @@ fn refused_private_socket_preserves_identity_and_reports_unknown_proxy_state() {
     for args in [
         vec!["status", "--json"],
         vec!["down"],
+        vec!["daemon", "up"],
+        vec!["daemon", "down"],
         vec!["up", "fixture"],
     ] {
         let start = Instant::now();
@@ -166,7 +170,12 @@ fn unsafe_entry_is_preserved_without_bootstrapping() {
     let endpoint = runtime.join("control.sock");
     fs::write(&endpoint, b"fixture-owned file").unwrap();
     let before = fs::symlink_metadata(&endpoint).unwrap();
-    for args in [vec!["status", "--json"], vec!["down"]] {
+    for args in [
+        vec!["status", "--json"],
+        vec!["down"],
+        vec!["daemon", "up"],
+        vec!["daemon", "down"],
+    ] {
         let out = Command::new(env!("CARGO_BIN_EXE_moth"))
             .env("MOTH_RUNTIME_DIR", &runtime)
             .env("MOTH_CATALOG_DIR", root.path().join("catalog"))
@@ -267,11 +276,16 @@ fn named_commands_negotiate_before_disclosing_input_to_an_old_daemon() {
     let path = runtime.join("control.sock");
     let listener = UnixListener::bind(&path).unwrap();
     fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
-    for operation in ["up", "ping"] {
+    for args in [
+        ["up", "office"],
+        ["ping", "office"],
+        ["daemon", "up"],
+        ["daemon", "down"],
+    ] {
         let child = Command::new(env!("CARGO_BIN_EXE_moth"))
             .env("MOTH_CATALOG_DIR", store.path())
             .env("MOTH_RUNTIME_DIR", &runtime)
-            .args([operation, "office"])
+            .args(args)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
@@ -282,7 +296,11 @@ fn named_commands_negotiate_before_disclosing_input_to_an_old_daemon() {
             .unwrap();
         let mut prefix = [0u8; 4];
         stream.read_exact(&mut prefix).unwrap();
-        let expected = br#"{"command":"hello","version":5}"#;
+        let expected = if args[0] == "daemon" {
+            br#"{"command":"hello","version":7}"#
+        } else {
+            br#"{"command":"hello","version":5}"#
+        };
         assert_eq!(u32::from_be_bytes(prefix) as usize, expected.len());
         let mut hello = vec![0; expected.len()];
         stream.read_exact(&mut hello).unwrap();
@@ -383,4 +401,38 @@ async fn lost_start_reply_identifies_the_submitted_operation() {
     }
     assert!(out.stdout.is_empty() && !message.contains("fixture-secret"));
     assert_eq!(out.status.code(), Some(1));
+}
+
+#[test]
+fn explicit_daemon_without_profiles() {
+    let dir = tempfile::tempdir().unwrap();
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_moth"))
+            .env("MOTH_RUNTIME_DIR", dir.path().join("run"))
+            .env("MOTH_CATALOG_DIR", dir.path().join("empty"))
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let (a, b) = std::thread::scope(|s| {
+        let first = s.spawn(|| run(&["daemon", "up"]));
+        (run(&["daemon", "up"]), first.join().unwrap())
+    });
+    let status = run(&["status", "--json"]);
+    let stop = run(&["daemon", "down"]);
+    for out in [a, b] {
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(String::from_utf8_lossy(&out.stdout).contains("running"));
+    }
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&status.stdout).unwrap()["phase"],
+        "disconnected"
+    );
+    assert!(stop.status.success());
+    assert!(!dir.path().join("run/control.sock").exists());
+    assert!(run(&["daemon", "down"]).status.success());
 }

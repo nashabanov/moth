@@ -33,14 +33,16 @@ scripts/install-macos-source.sh "$HOME/.local/opt/moth-0.1.0"
 export PATH="$HOME/.local/opt/moth-0.1.0/bin:$PATH"
 ```
 
-For all channels, `moth up NAME` starts the local proxy without helper setup. For the system tunnel, run `moth tunnel setup` as the connecting user and approve the administrator prompt. Before upgrading, disconnect the current session and stop the old daemon if it is running. Select the new package and repeat setup. Before removing the formula, archive directory or Cargo installation, run `moth tunnel uninstall` and wait for confirmation.
+For all channels, `moth up NAME` starts the local proxy without helper setup. For the system tunnel, run `moth tunnel setup` as the connecting user and approve the administrator prompt. Before upgrading, run `moth daemon down` with the current installation and wait for confirmation. If the installed daemon predates this command, disconnect the session with its matching CLI and stop the verified daemon using its existing management procedure. Select the new package and repeat setup. Before removing the formula, archive directory or Cargo installation, run `moth tunnel uninstall` and wait for confirmation.
 
 | Command | Purpose |
 | --- | --- |
 | `moth` | Open the profile list. |
 | `moth edit` | Add, rename, change or delete profiles in an editor. |
 | `moth up [NAME]` | Connect, switch, or choose a saved profile inline. |
-| `moth down` | Disconnect and wait for cleanup. |
+| `moth down` | Disconnect the proxy and leave the daemon running. |
+| `moth daemon up` | Start the user daemon without connecting or changing the active session. |
+| `moth daemon down` | Disconnect, wait for cleanup and stop the user daemon. |
 | `moth ping [NAME]` | Verify a saved profile, choosing interactively when the name is omitted. |
 | `moth logs [NAME]` | Read the latest attempt or retained attempts under a historical name. |
 | `moth status [--json]` | Inspect the current daemon session. |
@@ -73,7 +75,11 @@ On first edit with a legacy catalog, review the generated static JSON references
 
 Move with the arrows or j/k. Press / to search, Enter to finish typing, then Enter to connect. The highlight follows the cursor. The active badge stays with the running session. Press e to edit, p to verify, l to open logs, d to disconnect and q to close. In search and log views Ctrl-D disconnects. Escape backs out of those views or cancels a verification initiated by this interface. Closing the interface leaves the daemon serving the current session.
 
-The daemon starts on demand, checks local listener ownership and reports its actual endpoint. Selecting an unchanged active profile keeps its session. Confirming another profile preflights it before draining the old session. A startup failure after the old session has drained can leave the proxy disconnected. Read the attempt log for the failing stage.
+`moth up NAME` starts the daemon automatically. Interactive `moth up` does so once you confirm a profile. You can also run `moth daemon up` before saving your first profile. Repeating either daemon command succeeds if Moth can confirm the requested state.
+
+`moth daemon down` also cancels pending work and disconnects an active system tunnel. The privileged helper stays installed. If cleanup fails, inspect `moth status`, resolve the reported problem and retry `moth daemon down`. Interrupting the command stops waiting while accepted cleanup continues. The next connection can start the daemon again.
+
+The daemon checks local listener ownership and reports its actual endpoint. Selecting an unchanged active profile keeps its session. Confirming another profile preflights it before draining the old session. A startup failure after the old session has drained can leave the proxy disconnected. Read the attempt log for the failing stage.
 
 ### Verify and inspect
 

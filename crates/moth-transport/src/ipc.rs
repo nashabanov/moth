@@ -63,6 +63,9 @@ impl From<moth_core::observations::InvalidOrigin> for Error {
 pub type Result<T> = std::result::Result<T, Error>;
 
 pub enum Request {
+    DaemonHello,
+    DaemonReady,
+    Shutdown,
     Hello,
     TunnelHello,
     TunnelUp(Input),
@@ -92,6 +95,8 @@ impl Request {
             Self::Up(_) => 45,
             Self::Verify(_) => 5,
             Self::VerificationResult { .. } => 40,
+            Self::Shutdown => 50,
+            Self::DaemonHello | Self::DaemonReady => 2,
             Self::Down | Self::TunnelDown => 10,
             Self::TunnelHello | Self::Hello | Self::Status | Self::Observe => 2,
             Self::Check(_) | Self::ProfileCheck { .. } => 12,
@@ -102,6 +107,12 @@ impl Request {
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "command", rename_all = "snake_case", deny_unknown_fields)]
 enum Header {
+    DaemonReady {
+        version: u8,
+    },
+    Shutdown {
+        version: u8,
+    },
     TunnelDown {
         version: u8,
     },
@@ -302,6 +313,9 @@ pub(crate) async fn read_request(r: &mut (impl AsyncRead + Unpin)) -> Result<Req
     let mut tunnel = false;
     let mut resolver = None;
     let (directory, length, profile, switch, source) = match read_json(r).await? {
+        Header::Hello { version: 7 } => return Ok(Request::DaemonHello),
+        Header::DaemonReady { version: 7 } => return Ok(Request::DaemonReady),
+        Header::Shutdown { version: 7 } => return Ok(Request::Shutdown),
         Header::Hello { version: 6 } => return Ok(Request::TunnelHello),
         Header::TunnelDown { version: 6 } => return Ok(Request::TunnelDown),
         Header::Hello { version: 5 } => return Ok(Request::Hello),
@@ -413,6 +427,9 @@ pub(crate) async fn write_request(
     request: &Request,
 ) -> Result<()> {
     let header = match request {
+        Request::DaemonHello => Header::Hello { version: 7 },
+        Request::DaemonReady => Header::DaemonReady { version: 7 },
+        Request::Shutdown => Header::Shutdown { version: 7 },
         Request::TunnelHello => Header::Hello { version: 6 },
         Request::TunnelDown => Header::TunnelDown { version: 6 },
         Request::Hello => Header::Hello { version: 5 },
@@ -956,7 +973,8 @@ mod tests {
             let serve = crate::server::serve_request(server, async |_| {
                 panic!("{name} reached dispatch");
             });
-            let (actual, ()) = tokio::join!(exchange, serve);
+            let (actual, shutdown) = tokio::join!(exchange, serve);
+            assert!(shutdown.is_none());
             assert_eq!(actual, error, "{name}");
         }
     }

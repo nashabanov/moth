@@ -397,7 +397,15 @@ async fn dispatch(request: Request, host: Arc<Host>) -> ipc::Result<Status> {
 
 async fn dispatch_inner(request: Request, host: Arc<Host>) -> ipc::Result<Status> {
     let pending = match request {
-        Request::TunnelHello => return Err(Error::InvalidFrame),
+        Request::DaemonReady => {
+            if host.state.lock().expect("daemon admission").terminating {
+                return Err(Error::Busy);
+            }
+            return Ok(Snapshot::default().into());
+        }
+        Request::DaemonHello | Request::Shutdown | Request::TunnelHello => {
+            return Err(Error::InvalidFrame);
+        }
         #[cfg(target_os = "macos")]
         Request::TunnelUp(input) => {
             config::tunnel::prepare(&input).map_err(Error::Lifecycle)?;
@@ -552,32 +560,37 @@ async fn listen(
     mut interrupt: tokio::signal::unix::Signal,
 ) -> ipc::Result<()> {
     let mut changes = tokio::time::interval(Duration::from_millis(100));
-    let mut clients = JoinSet::new();
+    let mut clients = JoinSet::<Option<server::ShutdownReply>>::new();
+    let mut waiters = Vec::new();
     let mut drain: Option<Pending> = None;
     let mut shutdown = false;
     loop {
         tokio::select! {
-            _ = term.recv() => {
-                shutdown = true;
-                drain = Some(host.terminate());
-            }
-            _ = interrupt.recv() => {
-                shutdown = true;
-                drain = Some(host.terminate());
+            _ = term.recv() => {}
+            _ = interrupt.recv() => {}
+            Some(completed) = clients.join_next(), if !clients.is_empty() => {
+                let Ok(Some(reply)) = completed else { continue };
+                if waiters.len() >= HANDLERS {
+                    reply.complete(Err(Error::Busy)).await;
+                    continue;
+                }
+                waiters.push(reply);
             }
             outcome = async { drain.as_mut().expect("pending shutdown").await }, if drain.is_some() => {
                 drain = None;
-                if outcome.map_err(|_| Error::Unavailable)?.is_ok() {
-                    break;
+                match outcome.unwrap_or(Err(Fault::ControllerClosed)) {
+                    Ok(_) => break,
+                    Err(fault) => finish_shutdown(&mut waiters, Err(Error::Lifecycle(fault))).await,
                 }
+                continue;
             }
             _ = changes.tick(), if shutdown && drain.is_none() => {
                 let snapshot = host.status();
                 if snapshot.owned.is_empty() && !snapshot.cleanup_failed {
                     break;
                 }
+                continue;
             }
-            Some(_) = clients.join_next(), if !clients.is_empty() => {}
             result = bound.accept(), if clients.len() < HANDLERS => {
                 match result {
                     Ok(stream) => {
@@ -588,19 +601,38 @@ async fn listen(
                     }
                     Err(_) => tokio::time::sleep(Duration::from_millis(50)).await,
                 }
+                continue;
             }
         }
+        // Signals and negotiated requests join one listener-owned drain.
+        shutdown = true;
+        drain.get_or_insert_with(|| host.terminate());
     }
     // Give accepted down waiters their terminal reply before closing the endpoint.
     if timeout(server::DRAIN_TIME, async {
-        while clients.join_next().await.is_some() {}
+        while let Some(completed) = clients.join_next().await {
+            if let Ok(Some(reply)) = completed {
+                waiters.push(reply);
+            }
+        }
     })
     .await
     .is_err()
     {
         clients.shutdown().await;
     }
-    bound.unlink()
+    let result = bound.unlink();
+    drop(bound);
+    finish_shutdown(&mut waiters, result).await;
+    result
+}
+
+async fn finish_shutdown(waiters: &mut Vec<server::ShutdownReply>, result: ipc::Result<()>) {
+    let mut replies = JoinSet::new();
+    for reply in waiters.drain(..) {
+        replies.spawn(reply.complete(result));
+    }
+    while replies.join_next().await.is_some() {}
 }
 
 #[cfg(test)]
@@ -627,6 +659,10 @@ mod tests {
         let up = host.up(input.clone()).unwrap();
         enter.await.unwrap();
         let mut down = host.terminate();
+        assert!(matches!(
+            dispatch(Request::DaemonReady, host.clone()).await,
+            Err(Error::Busy)
+        ));
         assert!(host.up(input).is_err());
         assert_eq!(up.await.unwrap(), Err(Fault::Cancelled));
         assert!(matches!(
@@ -780,7 +816,7 @@ mod switch_tests {
             Some(Fault::Cleanup)
         );
         assert!(host.inspect().cleanup_failed);
-        let stopped = outcome(host.stop(false)).await.unwrap();
+        let stopped = outcome(host.terminate()).await.unwrap();
         assert!(stopped.owned.is_empty() && !host.inspect().cleanup_failed);
     }
 
@@ -1120,6 +1156,24 @@ mod tunnel_admission_tests {
     use super::*;
     use moth_core::lifecycle::{Event, Phase};
 
+    #[tokio::test]
+    async fn shutdown_cancels_pending_tunnel_and_fences_reentry() {
+        let host = Arc::new(Host::new(Controller::with_runner(|_, _| async {})));
+        let input = Input::new(vec![1], "/".into());
+        let runner = Controller::with_runner(|_, mut effects| async move {
+            effects.stop.changed().await.unwrap();
+            effects.report(Event::Releasing);
+        });
+        let start = host.start_tunnel_with(input.clone(), runner).unwrap();
+        let stop = host.terminate();
+        assert!(outcome(stop).await.unwrap().owned.is_empty());
+        assert!(outcome(start).await.is_err());
+        assert!(!host.inspect().tunnel);
+        assert!(
+            host.start_tunnel_with(input, Controller::with_runner(|_, _| async {}))
+                .is_err()
+        );
+    }
     #[tokio::test]
     async fn concurrent_proxy_and_tunnel_cannot_steal_each_others_generation() {
         let host = Arc::new(Host::new(Controller::with_runner(|_, _| async {})));

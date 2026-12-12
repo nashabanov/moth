@@ -399,6 +399,18 @@ def pending_connections(root, stack):
     stack.callback(edit.close)
     assert edit.child.wait(timeout=5) == 0
     stack.enter_context(process_with_env(binary, env))
+    assert run(binary, "daemon", "down", env=env).returncode == 0
+    assert not (root/"run/control.sock").exists()
+    stack.callback(run, binary, "daemon", "down", env=env)
+    (root/"mode").write_text("ready")
+    picker = Terminal(binary, ["up"], env)
+    stack.callback(picker.close)
+    picker.expect(b"> home")
+    picker.send(b"\r")
+    assert picker.child.wait(timeout=8) == 0
+    assert json.loads(run(binary, "status", "--json", env=env).stdout)["name"] == "home"
+    assert run(binary, "down", env=env).returncode == 0
+    (root/"mode").write_text("paused")
     dashboard = Terminal(binary, [], env)
     stack.callback(dashboard.close)
     dashboard.expect(b"> home")
@@ -447,6 +459,7 @@ def inline_selection(root, stack):
     assert "shell sentinel" in screen(term.buffer)
     term.send(b"\x1b")
     assert term.child.wait(timeout=5) == 130
+    assert not (root/"run/control.sock").exists()
     for action in ("edit", "remove", "replace"):
         save(home + office)
         term = open_term(["up"])

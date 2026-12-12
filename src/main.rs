@@ -35,6 +35,11 @@ struct Cli {
 }
 #[derive(Subcommand)]
 enum Command {
+    /// Start or stop the user daemon.
+    Daemon {
+        #[command(subcommand)]
+        command: DaemonCommand,
+    },
     /// Manage the macOS system tunnel.
     #[cfg(target_os = "macos")]
     Tunnel {
@@ -49,7 +54,7 @@ enum Command {
     /// then Enter confirms the profile. Esc or Ctrl-C cancels.
     /// For scripts, use moth up PROFILE.
     Up { profile: Option<String> },
-    /// Disconnect and wait for cleanup.
+    /// Disconnect and wait for cleanup, leaving the daemon running.
     Down,
     /// Verify HTTPS through a profile to https://connectivitycheck.gstatic.com/generate_204.
     Ping { profile: Option<String> },
@@ -64,7 +69,14 @@ enum Command {
     #[command(name = "__tunnel-worker", hide = true)]
     TunnelWorker,
     #[command(name = "__daemon", hide = true)]
-    Daemon,
+    DaemonWorker,
+}
+#[derive(Subcommand)]
+enum DaemonCommand {
+    /// Start the daemon without connecting or changing the active session.
+    Up,
+    /// Disconnect, wait for cleanup and stop the daemon.
+    Down,
 }
 #[cfg(target_os = "macos")]
 #[derive(Subcommand)]
@@ -98,8 +110,19 @@ fn services() -> Services {
         checks,
     }
 }
+fn start_daemon() -> moth_transport::ipc::Result<()> {
+    // Explicit startup can precede the first profile. Prepare history
+    // before the detached worker applies its socket-only umask.
+    let _ = Store::discover();
+    launcher::bootstrap()
+}
+
 async fn execute(request: Request) -> Result<Status, String> {
-    client::execute(request, launcher::bootstrap)
+    let launch = match request {
+        Request::DaemonReady => start_daemon,
+        _ => launcher::bootstrap,
+    };
+    client::execute(request, launch)
         .await
         .map_err(|e| e.to_string())
 }
@@ -142,6 +165,11 @@ async fn lifecycle(request: Request) -> Result<u8, String> {
     let mut interrupt = signal(SignalKind::interrupt()).map_err(|_| "Cannot monitor interrupt.")?;
     let mut terminate =
         signal(SignalKind::terminate()).map_err(|_| "Cannot monitor termination.")?;
+    let confirmation = match request {
+        Request::DaemonReady => Some("Daemon running."),
+        Request::Shutdown => Some("Daemon stopped."),
+        _ => None,
+    };
     let command = execute(request);
     tokio::pin!(command);
     let progress = async {
@@ -169,7 +197,11 @@ async fn lifecycle(request: Request) -> Result<u8, String> {
     let code = tokio::select! {
         result = &mut command => {
             let status=result?;
-            println!("{}",terminal::summary(&status));
+            if let Some(message) = confirmation {
+                println!("{message}");
+            } else {
+                println!("{}", terminal::summary(&status));
+            }
             return Ok(0);
         }
         _ = progress => unreachable!(),
@@ -222,7 +254,20 @@ async fn run(command: Option<Command>) -> Result<u8, String> {
         }
         #[cfg(target_os = "macos")]
         Some(Command::TunnelWorker) => return Ok(moth_daemon::tunnel_worker().await),
-        Some(Command::Daemon) => {
+        Some(Command::Daemon { command }) => {
+            let request = match command {
+                DaemonCommand::Up => {
+                    eprintln!("Checking daemon readiness…");
+                    Request::DaemonReady
+                }
+                DaemonCommand::Down => {
+                    eprintln!("Stopping daemon…");
+                    Request::Shutdown
+                }
+            };
+            return lifecycle(request).await;
+        }
+        Some(Command::DaemonWorker) => {
             let log = Store::discover_existing()
                 .ok()
                 .map(|s| History::new(s.path().into()));
@@ -283,8 +328,10 @@ fn usage_error(error: &clap::Error) -> String {
     let command = command.as_deref().and_then(|arg| arg.to_str());
     let command = command
         .filter(|cmd| {
-            matches!(*cmd, "edit" | "up" | "down" | "ping" | "logs" | "status")
-                || (cfg!(target_os = "macos") && *cmd == "tunnel")
+            matches!(
+                *cmd,
+                "daemon" | "edit" | "up" | "down" | "ping" | "logs" | "status"
+            ) || (cfg!(target_os = "macos") && *cmd == "tunnel")
         })
         .unwrap_or("moth");
     let location = if command == "moth" {

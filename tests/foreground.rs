@@ -410,7 +410,16 @@ fn shutdown_retains_failed_file_cleanup_and_accepts_retry() {
         .path();
     fs::remove_file(&snapshot).unwrap();
     fs::create_dir(&snapshot).unwrap();
-    f.signal_daemon("-TERM").unwrap();
+    let failed = f.command().args(["daemon", "down"]).output().unwrap();
+    assert_eq!(failed.status.code(), Some(1));
+    assert!(
+        !f.command()
+            .args(["daemon", "up"])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
     let until = Instant::now() + Duration::from_secs(5);
     loop {
         let status = f.status();
@@ -436,7 +445,7 @@ fn shutdown_retains_failed_file_cleanup_and_accepts_retry() {
     let rejected = f.command().args(["up", "fixture"]).output().unwrap();
     assert!(!rejected.status.success());
     fs::remove_dir(snapshot).unwrap();
-    let retry = f.command().arg("down").output().unwrap();
+    let retry = f.command().args(["daemon", "down"]).output().unwrap();
     assert!(
         retry.status.success(),
         "{}",
@@ -491,6 +500,15 @@ fn unavailable_bootstrap_has_a_deadline_and_can_be_retried() {
         .open(runtime.join("daemon.lock"))
         .unwrap();
     lock.try_lock().unwrap();
+    assert_eq!(
+        f.command()
+            .args(["daemon", "down"])
+            .output()
+            .unwrap()
+            .status
+            .code(),
+        Some(1)
+    );
     let path = f.config(new_port());
     let mut blocked = start_session(&f, &path, "delay", false);
     let started = Instant::now();
@@ -703,4 +721,141 @@ fn named_profile_can_be_reconnected_and_removed_while_serving() {
         assert!(history.contains(expected), "{history}");
     }
     assert!(!history.contains("fixture-secret"));
+}
+
+#[test]
+fn explicit_daemon_preserves_then_drains_proxy_and_allows_restart() {
+    let f = Fixture::new();
+    let port = new_port();
+    let path = f.config(port);
+    let mut up = start_session(&f, &path, "delay", false);
+    assert!(wait(&mut up).success());
+    let generation = f.status()["generation"].clone();
+    assert!(
+        f.command()
+            .args(["daemon", "up"])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    assert_eq!(f.status()["generation"], generation);
+    assert!(
+        f.command()
+            .args(["daemon", "down"])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    assert!(!f.0.join("run/control.sock").exists());
+    drop(TcpListener::bind(("127.0.0.1", port)).unwrap());
+    assert!(
+        f.command()
+            .env("PATH", &f.0)
+            .env("TMPDIR", &f.0)
+            .args(["up", "fixture"])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    assert_eq!(f.status()["phase"], "connected");
+}
+
+#[test]
+fn shutdown_survives_interrupted_client_and_joins_waiters() {
+    let f = Fixture::new();
+    let path = f.config(new_port());
+    let mut up = start_session(&f, &path, "ignore", false);
+    assert!(wait(&mut up).success());
+    let stop = || {
+        f.command()
+            .args(["daemon", "down"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap()
+    };
+    let first = stop();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while f.status()["phase"] != "disconnecting" {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(
+        Command::new("/bin/kill")
+            .args(["-INT", &first.id().to_string()])
+            .status()
+            .unwrap()
+            .success()
+    );
+    assert_eq!(first.wait_with_output().unwrap().status.code(), Some(130));
+    assert!(
+        !f.command()
+            .args(["daemon", "up"])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    let second = stop();
+    let third = stop();
+    for child in [second, third] {
+        let out = child.wait_with_output().unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(!f.0.join("run/control.sock").exists());
+    }
+}
+
+#[test]
+fn daemon_started_before_first_profile_records_session_history() {
+    let f = Fixture::new();
+    assert!(
+        f.command()
+            .env("PATH", &f.0)
+            .env("TMPDIR", &f.0)
+            .args(["daemon", "up"])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    let path = f.config(new_port());
+    let mut up = start_session(&f, &path, "delay", false);
+    assert!(wait(&mut up).success());
+    assert!(
+        f.command()
+            .args(["daemon", "down"])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    let logs = f.command().args(["logs", "fixture"]).output().unwrap();
+    assert!(String::from_utf8_lossy(&logs.stdout).contains("Cleanup complete"));
+}
+
+#[test]
+fn explicit_control_preserves_socket_after_owner_crash() {
+    use std::os::unix::fs::MetadataExt;
+    let f = Fixture::new();
+    let socket = f.0.join("run/control.sock");
+    let mut daemon = f.command().arg("__daemon").spawn().unwrap();
+    wait_for(&socket);
+    assert_eq!(f.status()["phase"], "disconnected");
+    daemon.kill().unwrap();
+    daemon.wait().unwrap();
+    let original = fs::symlink_metadata(&socket).unwrap().ino();
+    for action in ["down", "up"] {
+        let out = f.command().args(["daemon", action]).output().unwrap();
+        assert_eq!(out.status.code(), Some(1));
+        assert!(String::from_utf8_lossy(&out.stderr).contains("socket is unreachable"));
+        assert_eq!(fs::symlink_metadata(&socket).unwrap().ino(), original);
+    }
+    fs::remove_file(socket).unwrap();
 }
