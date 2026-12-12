@@ -46,10 +46,20 @@ The daemon instance UUID identifies a process lifetime. It is visible to the own
 
 Acceptance of MB-005 and private transfer is tracked separately in [integrate-menu-bar-diagnostics](../../integrate-menu-bar-diagnostics/proposal.md).
 
+## Local Homebrew tap
+
+On 2026-12-12, Homebrew 7.0.20 ran in a disposable prefix on the same arm64 Mac. A temporary bare clone tagged `b9367f9` as `v0.1.0`. The public tag was absent. The unmodified formula resolved 19 dependencies in a dry run. The temporary prefix required building LLVM from source with only 9.5 GiB free. Skipping dependencies hid Cargo from the build environment.
+
+For the installation test, point the temporary formula at the local Git clone with `using: :git` and supply the installed Rust 1.99.0 toolchain as a local build dependency. Keep the repository formula unchanged. Run `brew tap nashabanov/moth file:///path/to/moth.git` and trust the menu, engine and local toolchain formulas in the isolated configuration. Run `brew install` and `brew test` first for `nashabanov/moth/moth-xray`, then for `nashabanov/moth/moth-menu`.
+
+Both tests passed. Homebrew downloaded Xray 26.11.9 and checked out the expected menu commit. The installed app passed strict signature and version checks. The Launch Services harness opened and terminated the installed accessory with private state. With the test Xray first on PATH, `tests/menu/workflow.py` exercised profile switching, loopback receipts, disconnect and listener and socket cleanup using the installed CLI. Homebrew removed all three test packages. The temporary prefix, clone and cache were removed. The original menu remained running.
+
+After the failed Safari trial, the operator selected Homebrew as the primary channel. A local simulation of the release command with both archive pairs confirmed that only the CLI archive and checksum reach the draft. The menu ZIP stays in CI.
+
 ## Unverified acceptance
 
-- **Published Homebrew tap.** The offline trial exercised the formula install methods and real keg operations. Fetching the published tag, automatic dependency installation and upgrade from an earlier public release require a published tap and tag.
-- **Browser download on a clean Mac.** Once a release is published, download both assets via a browser and follow docs/menu-bar.md. Record the OS build and verify checksum, signatures, version and architecture. Check Finder launch, any per-app approval prompt, accessory appearance, Xray discovery, loopback connectivity and Terminal consent. Keep quarantine and Gatekeeper in place. Quit, stop the test daemon, confirm listener and socket release and remove the test app. Local extraction alone does not establish downloaded-app behavior.
+- **Published Homebrew tap.** The local trial used a test tag and local Rust dependency. Fetching the public tag, installing the full dependency chain with the unmodified formula and upgrading from an earlier public release remain unverified.
+- **Browser download on a clean Mac.** Before reconsidering public ZIP distribution, download both candidate assets via a browser and follow docs/menu-bar.md. Record the OS build and verify checksum, signatures, version and architecture. Check Finder launch, any per-app approval prompt, accessory appearance, Xray discovery, loopback connectivity and Terminal consent. Keep quarantine and Gatekeeper in place. Quit, stop the test daemon, confirm listener and socket release and remove the test app. Local extraction alone does not establish downloaded-app behavior.
 - **Optional notarization.** Only this variant requires a Developer ID Application identity and notary profile. Verify the stapled ticket, final archive checksum and Gatekeeper assessment after extraction. Missing credentials leave this variant unverified and do not block standard distribution.
 
 ## Current Mac acceptance, 2026-12-12
@@ -72,4 +82,4 @@ The browser-downloaded copy did not pass first launch. A manual per-app consent 
 4. As a control, run `MOTH_TEST_HOMEBREW=1 MOTH_TEST_TERMINAL=1 scripts/test-macos-menu.sh target/menu-dist/Moth-0.1.0-macos-arm64.zip` on the original staged artifact. This passed Launch Services startup, Xray discovery with a system-only PATH, loopback receipt checks and the interactive Terminal harness. The fixture verified listener closure and socket removal. This control does not exercise first-time consent for the downloaded app.
 5. The HTTP server exited and port 57543 refused connections. The verified test downloads and extraction directories were moved to Trash. The source accessory was restored as the only MothMenu process. User status remained disconnected at generation 3. Gatekeeper stayed enabled and no quarantine attributes were removed.
 
-Keep first launch as a release check. Repeat the clean-Mac scenario above with published assets before declaring the ZIP channel verified.
+Repeat the clean-Mac scenario before offering a public ZIP. This check is independent of Homebrew installation.

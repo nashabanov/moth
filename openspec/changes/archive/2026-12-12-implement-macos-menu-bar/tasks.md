@@ -19,9 +19,9 @@ Items 3.1–3.3 moved to [integrate-menu-bar-diagnostics](../../integrate-menu-b
 
 ## 4. Distribution and integration
 
-- [x] 4.1 Add the primary Homebrew source formula for Moth.app with the qualified Xray dependency. Document and test install, launch, upgrade, rollback and removal alongside the existing CLI.
+- [x] 4.1 Add the primary Homebrew source formula for Moth.app with the qualified Xray dependency. Document and test install, launch, upgrade, rollback and removal alongside the existing CLI. See the [local tap trial](acceptance.md#local-homebrew-tap).
 - [x] 4.2 Run cargo fmt --check, cargo build --locked, cargo test --locked and python3 scripts/check-workspace.py. Review shared ownership and reconcile the product checklist against recorded macOS trials with environment, trigger, independent observation and cleanup.
-- [x] 4.3 Add the versioned ad hoc signed menu ZIP and matching SHA-256 file to the GitHub Releases workflow. Verify a release build without Apple credentials, reject a modified ZIP and check signatures, metadata, version and architecture after extraction.
+- [x] 4.3 Build the versioned ad hoc signed menu ZIP and matching SHA-256 file in CI. Limit the GitHub release draft to the CLI archive and its checksum. Verify a release build without Apple credentials, reject a modified ZIP and check signatures, metadata, version and architecture after extraction.
 - [x] 4.4 Document and test a downloaded ZIP on the operator-selected current Mac. Record checksum, Finder launch, Xray discovery, Terminal consent and cleanup. Document per-app approval for trusted downloads without disabling Gatekeeper or removing quarantine. Record untested cases as unverified. **Trial completed, ZIP acceptance failed at first launch.** See the [results and outstanding clean-Mac check](acceptance.md#downloaded-zip-retest).
 
 ### Optional notarized distribution

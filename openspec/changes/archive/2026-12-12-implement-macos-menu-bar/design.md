@@ -17,14 +17,14 @@ Keep effects in clients and existing resource owners. A pure Rust projection con
 | Native UI | Swift AppKit NSStatusItem and NSMenu with LSUIElement. Direct menu tracking and template drawing avoid a new Rust UI dependency. |
 | Terminal | Open a fresh Terminal.app session via a fixed AppleScript handler with separate arguments. Use the bundled executable so Finder launch requires no shell PATH lookup for Moth. |
 | Login | Manual launch only, consistent with the existing installation contract. |
-| Build and distribution | Prefer a separate Homebrew source formula for installation and upgrades. Also publish a versioned ZIP and SHA-256 file per supported architecture on GitHub Releases. Both channels use the same Swift build and locked release moth binary. |
+| Build and distribution | Prefer a separate Homebrew source formula for installation and upgrades. Retain the versioned menu ZIP and SHA-256 file in CI for internal testing. The formula and CI use the same Swift build and locked release moth binary. |
 | Signing | Sign the nested binary and app ad hoc by default. Keep Developer ID signing and notarization opt-in so releases can proceed without Apple credentials. |
 
 ### Distribution checks
 
 The proposed `moth-menu` formula builds Moth.app from the release tag, depends on the qualified `moth-xray` formula and keeps the bundled client private to the app. Document a stable launch path through the formula's opt prefix. Verify installation, upgrade and removal alongside the independent CLI formula. Preserve manual launch and the user's catalog.
 
-For GitHub Releases, compute the SHA-256 checksum over the final ZIP. Verify the checksum before extraction, then check the nested signatures, bundle metadata, version and architecture. Test a browser download on a clean Mac, including Finder launch, Xray discovery and Terminal consent. Explain that a checksum detects changed bytes but does not establish publisher identity. Document Apple's per-app approval flow for trusted downloads when available. Keep Gatekeeper and quarantine intact.
+For internal ZIP verification, compute the SHA-256 checksum over the final ZIP. Verify the checksum before extraction, then check the nested signatures, bundle metadata, version and architecture. Before any future public ZIP distribution, test a browser download on a clean Mac, including Finder launch, Xray discovery and Terminal consent. Explain that a checksum detects changed bytes but does not establish publisher identity. Document Apple's per-app approval flow for trusted downloads when available. Keep Gatekeeper and quarantine intact.
 
 Only an explicitly requested notarized build uses Developer ID. Sign nested code first and the app last with hardened runtime, timestamp and Apple Events entitlement and usage description. Notarize, staple, recreate the ZIP and compute its own checksum. Require ticket verification and Gatekeeper assessment for this variant. Never label an ad hoc artifact as notarized or silently substitute it after a signing failure. Keep credentials in release infrastructure.
 

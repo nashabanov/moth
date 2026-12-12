@@ -10,7 +10,7 @@ The planned macOS menu needs a native client that can recover the running profil
 - Add bounded private reads of retained latency. Keep raw configuration out of the menu.
 - Launch the interactive TUI in Terminal.app.
 - Make a Homebrew source formula the primary installation path for the manually launched app. Keep the existing CLI formula independent.
-- Offer an ad hoc signed ZIP and its SHA-256 checksum on GitHub Releases. Developer ID signing and notarization are optional.
+- Keep the ad hoc signed menu ZIP and its SHA-256 checksum as CI artifacts only. Publish only the CLI archive and checksum through GitHub Releases. Developer ID signing and notarization are optional.
 - Exclude profile management, login registration, a second engine supervisor, custom probes and changes to public CLI output.
 
 ## Capabilities
