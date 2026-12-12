@@ -10,7 +10,7 @@ Moth users should be able to see whether their proxy is connected and switch pro
 
 - Show connection state in the menu bar, with the active profile and last measured latency in the menu.
 - List saved profiles, activate or switch with one selection, and disconnect through the shared controller.
-- Open the interactive TUI or the detailed result of an isolated diagnostic session in the user's terminal.
+- Open the interactive TUI in the user's terminal.
 - Reflect changes made by other clients, including failures and loss of contact with the daemon. Closing the companion leaves the session running.
 
 ## Capabilities
@@ -23,4 +23,4 @@ Moth users should be able to see whether their proxy is connected and switch pro
 
 ## Impact
 
-The companion consumes the shared profile catalog, daemon lifecycle and verification results. Isolated diagnostics for the active revision need a shared entry point before the menu action can ship. The implementation proposal will settle platform integration and delivery choices. Product code and packaging are outside this planning change.
+The companion consumes the shared profile catalog, daemon lifecycle and verification results. MB-005 belongs to the separate follow-up [integrate-menu-bar-diagnostics](../../integrate-menu-bar-diagnostics/proposal.md). The base companion can ship independently. Product code and packaging are outside this planning change.

@@ -1,14 +1,14 @@
-# macOS Menu Bar Companion
+# macos-menu-bar Specification
 
 ## Purpose
 
 Give macOS users access to shared Moth session state and everyday connection controls from the system menu bar.
 
-## ADDED Requirements
+## Requirements
 
 ### Requirement: MB-001 Native status indicator
 
-The companion SHALL use a minimal monochrome Moth icon with visually distinguishable Disconnected, Connecting, Connected, Disconnecting, Error and Runtime unavailable states. It SHALL follow native menu bar conventions in light and dark appearances.
+The companion SHALL use a minimal Moth icon with visually distinguishable Disconnected, Connecting, Connected, Disconnecting, Error and Runtime unavailable states. The moth SHALL appear alone in system green when connected and alone in the native monochrome tint when disconnected. It SHALL follow native menu bar conventions in light and dark appearances.
 
 #### Scenario: Observe without opening the menu
 
@@ -42,15 +42,6 @@ Selecting a saved revision SHALL request activation through shared connection co
 - **WHEN** a user selects A while disconnected, then selects B after A connects, then selects B again after B connects
 - **THEN** independent status reads show A followed by B, and the final selection preserves B's generation without reconnecting.
 
-### Requirement: MB-005 Run diagnostics
-
-Run Diagnostics SHALL be available for a confirmed active profile, request an isolated diagnostic session for its captured revision through the shared diagnostic subsystem and open the detailed result in the user's terminal. The action SHALL be disabled without an active profile.
-
-#### Scenario: Diagnose a live connection
-
-- **WHEN** the user invokes diagnostics while the active proxy is serving traffic
-- **THEN** the isolated attempt produces its own terminal result, including any failure, while the original generation and listener continue serving.
-
 ### Requirement: MB-006 Open in terminal
 
 Open in Terminal SHALL launch the interactive Moth TUI in the user's terminal.
@@ -71,7 +62,7 @@ Disconnect SHALL submit the shared disconnect action for an active connection an
 
 ### Requirement: MB-008 Shared control and observations
 
-The companion SHALL use the same profile catalog, connection state, lifecycle operations, reachability results and diagnostic subsystem as CLI and TUI. It SHALL own neither a proxy runtime nor a network-check scheduler.
+The companion SHALL use the same profile catalog, connection state, lifecycle operations and reachability results as CLI and TUI. It SHALL own neither a proxy runtime nor a network-check scheduler.
 
 #### Scenario: Passive observation
 
@@ -98,7 +89,7 @@ Quitting the companion SHALL leave the daemon and active proxy running. Relaunch
 
 ### Requirement: MB-011 Error handling
 
-The companion SHALL reflect the actual session state and distinguish a reported connection error from unavailable control. It SHALL show a concise sanitized reason and direct detailed investigation to the CLI or diagnostics.
+The companion SHALL reflect the actual session state and distinguish a reported connection error from unavailable control. It SHALL show a concise sanitized reason and direct detailed investigation to the CLI.
 
 #### Scenario: Control becomes unreachable
 

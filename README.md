@@ -4,6 +4,8 @@
 
 Moth runs a user-owned local proxy or a system tunnel on macOS with external Xray 26.11.9. Run `moth` to open the terminal interface. The examples assume the CLI and the qualified Xray are on PATH.
 
+The optional [macOS menu bar companion](docs/menu-bar.md) switches profiles and shows recent ping results. [Homebrew](docs/menu-bar.md#homebrew-installation) is the primary installation method for the menu. Until the formula and matching tag are published, use the [local build](docs/menu-bar.md#local-build-and-installation).
+
 ### Installing the macOS CLI
 
 **Homebrew.** The formula builds the CLI and helper together and installs a separate, keg-only Xray 26.11.9 dependency. For the 0.1.0 release, once its tag is available, run:

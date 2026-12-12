@@ -859,3 +859,135 @@ fn explicit_control_preserves_socket_after_owner_crash() {
     }
     fs::remove_file(socket).unwrap();
 }
+
+#[test]
+fn menu_bridge_tracks_catalog_and_shared_session() {
+    use serde_json::{Value, json};
+    use std::io::{BufRead, BufReader};
+    use std::os::unix::fs::PermissionsExt;
+    let f = Fixture::new();
+    let store = moth_profiles::catalog::Store::open(f.0.join("catalog")).unwrap();
+    let mut doc = String::new();
+    for name in ["A", "B"] {
+        let path = store.path().join(format!("{name}.json"));
+        fs::rename(f.config(new_port()), &path).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+        doc.push_str(&format!("[profiles.{name}]\nfile='{name}.json'\n"));
+    }
+    let base = store.save(&store.named().unwrap(), &doc).unwrap();
+    fs::write(store.path().join("mode"), "trojan").unwrap();
+    std::os::unix::fs::symlink(
+        concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/xray.py"),
+        f.0.join("xray"),
+    )
+    .unwrap();
+    let launch = || {
+        f.command()
+            .env("PATH", &f.0)
+            .env("TMPDIR", &f.0)
+            .arg("__menu")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap()
+    };
+    let mut child = launch();
+    let mut input = child.stdin.take().unwrap();
+    let mut output = BufReader::new(child.stdout.take().unwrap());
+    let refresh = json!({"version":1,"action":"refresh"});
+    let mut send = |mut request: Value| {
+        let until = Instant::now() + Duration::from_secs(15);
+        loop {
+            writeln!(input, "{request}").unwrap();
+            let mut line = String::new();
+            assert!(output.read_line(&mut line).unwrap() > 0, "bridge closed");
+            assert!(!line.contains("fixture-secret") && !line.contains("input.json"));
+            let view: Value = serde_json::from_str(&line).unwrap();
+            if view["busy"] != true {
+                break view;
+            }
+            assert!(Instant::now() < until);
+            std::thread::sleep(Duration::from_millis(50));
+            request = refresh.clone();
+        }
+    };
+    let first = send(refresh.clone());
+    assert_eq!(first["state"], "Disconnected");
+    assert!(!f.0.join("run/control.sock").exists());
+    let select =
+        |i: usize| json!({"version":1,"action":"activate","profile":first["rows"][i]["profile"]});
+    for (i, name) in [(0, "A"), (1, "B")] {
+        let view = send(select(i));
+        assert_eq!(view["state"], "Connected", "{view}");
+        assert_eq!(f.status()["name"], name);
+    }
+    let generation = f.status()["generation"].clone();
+    assert_eq!(send(select(1))["active"]["name"], "B");
+    assert_eq!(f.status()["generation"], generation);
+    store.save(&base, "").unwrap();
+    let removed = send(select(0));
+    assert_eq!(removed["rows"], json!([]));
+    assert_eq!(removed["active"]["name"], "B");
+    assert!(removed["message"].as_str().unwrap().contains("changed"));
+    assert_eq!(f.status()["generation"], generation);
+    drop(input);
+    assert!(wait(&mut child).success());
+    assert_eq!(f.status()["generation"], generation);
+    let mut child = launch();
+    let mut input = child.stdin.take().unwrap();
+    let mut output = BufReader::new(child.stdout.take().unwrap());
+    for action in ["refresh", "down"] {
+        writeln!(input, "{}", json!({"version":1,"action":action})).unwrap();
+        loop {
+            let mut line = String::new();
+            assert!(output.read_line(&mut line).unwrap() > 0);
+            let view: Value = serde_json::from_str(&line).unwrap();
+            if view["busy"] != true {
+                assert_eq!(
+                    view["state"],
+                    if action == "down" {
+                        "Disconnected"
+                    } else {
+                        "Connected"
+                    }
+                );
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+            writeln!(input, "{refresh}").unwrap();
+        }
+    }
+    assert_eq!(f.status()["phase"], "disconnected");
+    drop(input);
+    assert!(wait(&mut child).success());
+}
+
+#[test]
+fn menu_limits_input_and_separates_catalog_errors_from_control() {
+    let f = Fixture::new();
+    fs::write(f.0.join("catalog"), "fixture-secret").unwrap();
+    let mut child = f
+        .command()
+        .arg("__menu")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    input
+        .write_all(b"{\"version\":1,\"action\":\"refresh\"}\n")
+        .unwrap();
+    input.write_all(&[b'x'; 1025]).unwrap();
+    assert!(!wait(&mut child).success());
+    let out = child.wait_with_output().unwrap();
+    let view: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(view["state"], "Disconnected");
+    assert_eq!(view["rows"], serde_json::json!([]));
+    assert!(view["message"].as_str().unwrap().contains("profiles"));
+    assert_eq!(
+        String::from_utf8(out.stderr).unwrap().trim(),
+        "Invalid menu request. Reopen Moth."
+    );
+    assert!(!f.0.join("run/control.sock").exists());
+}

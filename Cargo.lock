@@ -792,6 +792,7 @@ dependencies = [
  "moth-tui",
  "moth-user-paths",
  "moth-xray",
+ "serde",
  "serde_json",
  "shlex",
  "tempfile",

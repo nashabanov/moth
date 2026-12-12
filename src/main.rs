@@ -1,5 +1,6 @@
 mod editor;
 mod launcher;
+mod menu;
 #[cfg(target_os = "macos")]
 mod tunnel;
 #[cfg(all(test, target_os = "macos"))]
@@ -70,6 +71,8 @@ enum Command {
     TunnelWorker,
     #[command(name = "__daemon", hide = true)]
     DaemonWorker,
+    #[command(name = "__menu", hide = true)]
+    Menu,
 }
 #[derive(Subcommand)]
 enum DaemonCommand {
@@ -267,6 +270,7 @@ async fn run(command: Option<Command>) -> Result<u8, String> {
             };
             return lifecycle(request).await;
         }
+        Some(Command::Menu) => menu::run().await?,
         Some(Command::DaemonWorker) => {
             let log = Store::discover_existing()
                 .ok()

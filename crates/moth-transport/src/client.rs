@@ -76,6 +76,12 @@ async fn connect_inner(
 /// Inspect a running daemon without bootstrapping it. Only an absent endpoint
 /// means there is no session to inspect. A lost reply remains an error.
 pub async fn existing_status() -> Result<Option<Status>> {
+    inspect(Request::Status).await
+}
+pub async fn existing_menu() -> Result<Option<Status>> {
+    inspect(Request::Menu).await
+}
+async fn inspect(request: Request) -> Result<Option<Status>> {
     let endpoint = Endpoint::discover()?;
     let Some(mut stream) = timeout(FRAME_TIME, endpoint.connect())
         .await
@@ -83,7 +89,7 @@ pub async fn existing_status() -> Result<Option<Status>> {
     else {
         return Ok(None);
     };
-    exchange(&mut stream, &Request::Status).await.map(Some)
+    exchange(&mut stream, &request).await.map(Some)
 }
 
 /// A missing socket can also mean the current owner is still starting.
@@ -140,7 +146,9 @@ pub async fn execute(request: Request, launch: fn() -> Result<()>) -> Result<Sta
 }
 
 async fn exchange(stream: &mut UnixStream, request: &Request) -> Result<Status> {
-    let version = if matches!(
+    let version = if matches!(request, Request::Menu) {
+        8
+    } else if matches!(
         request,
         Request::Check(_) | Request::ProfileCheck { .. } | Request::Observe
     ) {
@@ -153,6 +161,7 @@ async fn exchange(stream: &mut UnixStream, request: &Request) -> Result<Status> 
         | Request::DaemonReady
         | Request::TunnelHello
         | Request::Hello
+        | Request::Menu
         | Request::Status
         | Request::Observe => Error::Unavailable,
         Request::TunnelUp(_) | Request::Activate(_) | Request::Up(_) => Error::StartOutcomeUnknown,

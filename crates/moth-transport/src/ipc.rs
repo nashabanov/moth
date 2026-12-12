@@ -85,6 +85,7 @@ pub enum Request {
         profile: ProfileRef,
         generation: Generation,
     },
+    Menu,
     Status,
     Down,
 }
@@ -98,7 +99,7 @@ impl Request {
             Self::Shutdown => 50,
             Self::DaemonHello | Self::DaemonReady => 2,
             Self::Down | Self::TunnelDown => 10,
-            Self::TunnelHello | Self::Hello | Self::Status | Self::Observe => 2,
+            Self::TunnelHello | Self::Hello | Self::Menu | Self::Status | Self::Observe => 2,
             Self::Check(_) | Self::ProfileCheck { .. } => 12,
         })
     }
@@ -192,7 +193,20 @@ pub struct Verification {
     pub failure: Option<Fault>,
 }
 #[derive(Debug, Serialize, Deserialize)]
+pub struct MenuData {
+    pub instance: uuid::Uuid,
+    pub measurements: Vec<Measurement>,
+}
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct Measurement {
+    pub profile: ProfileRef,
+    pub elapsed_ms: u64,
+    pub completed_at_ms: u64,
+}
+#[derive(Debug, Serialize, Deserialize)]
 pub struct Status {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub menu: Option<MenuData>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub tunnel: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -235,6 +249,7 @@ impl From<Snapshot> for Status {
             version: VERSION,
             tunnel: false,
             name: s.name,
+            menu: None,
             verification: None,
             history_unavailable: false,
             switching_to: None,
@@ -359,6 +374,7 @@ pub(crate) async fn read_request(r: &mut (impl AsyncRead + Unpin)) -> Result<Req
             });
         }
         Header::Observe { version: 3 } => return Ok(Request::Observe),
+        Header::Status { version: 8 } => return Ok(Request::Menu),
         Header::Status { version: VERSION } => return Ok(Request::Status),
         Header::Down { version: VERSION } => return Ok(Request::Down),
         Header::Up {
@@ -473,6 +489,7 @@ pub(crate) async fn write_request(
             profile: *profile,
             generation: *generation,
         },
+        Request::Menu => Header::Status { version: 8 },
         Request::Status => Header::Status { version: VERSION },
         Request::Down => Header::Down { version: VERSION },
         Request::Up(input) | Request::Switch(input)
@@ -640,7 +657,17 @@ pub(crate) async fn read_reply(
         Error::Lifecycle(fault) => Error::Lifecycle(restore(fault)),
         _ => err,
     })?;
-    if s.version != expected_version || (s.version == 3) != s.observations.is_some() {
+    if (s.version == 8) != s.menu.is_some()
+        || s.menu.as_ref().is_some_and(|m| {
+            m.instance.is_nil()
+                || m.measurements.len() > 32
+                || m.measurements
+                    .iter()
+                    .any(|v| v.profile.id.is_nil() || v.profile.revision == 0)
+        })
+        || s.version != expected_version
+        || (s.version == 3) != s.observations.is_some()
+    {
         return Err(Error::InvalidFrame);
     }
     if let Some(detail) = s.fault_detail {
@@ -1226,5 +1253,51 @@ pub async fn receive_tunnel_input(r: &mut (impl AsyncRead + Unpin)) -> Result<In
     match read_request(r).await? {
         Request::TunnelUp(input) => Ok(input),
         _ => Err(Error::InvalidFrame),
+    }
+}
+
+#[cfg(test)]
+mod menu_tests {
+    use super::*;
+    #[tokio::test]
+    async fn menu_read_rejects_legacy_and_malformed_replies() {
+        let mut frame = Vec::new();
+        write_request(&mut frame, &Request::Menu).await.unwrap();
+        assert!(matches!(
+            read_request(&mut frame.as_slice()).await,
+            Ok(Request::Menu)
+        ));
+        for version in [1, 8] {
+            let mut status = Status::from(Snapshot::default());
+            status.version = version;
+            let mut bytes = Vec::new();
+            write_reply(&mut bytes, Ok(status)).await.unwrap();
+            assert_eq!(
+                read_reply(&mut bytes.as_slice(), 8).await.unwrap_err(),
+                Error::InvalidFrame
+            );
+        }
+        let mut status = Status::from(Snapshot::default());
+        status.version = 8;
+        status.menu = Some(MenuData {
+            instance: uuid::Uuid::from_u128(1),
+            measurements: vec![
+                Measurement {
+                    profile: ProfileRef {
+                        id: uuid::Uuid::from_u128(2),
+                        revision: 1
+                    },
+                    elapsed_ms: 5,
+                    completed_at_ms: 1
+                };
+                33
+            ],
+        });
+        let mut bytes = Vec::new();
+        write_reply(&mut bytes, Ok(status)).await.unwrap();
+        assert_eq!(
+            read_reply(&mut bytes.as_slice(), 8).await.unwrap_err(),
+            Error::InvalidFrame
+        );
     }
 }

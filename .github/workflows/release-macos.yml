@@ -18,6 +18,10 @@ jobs:
         run: |
           test -f "dist/moth-${GITHUB_REF_NAME#v}-macos-arm64.tar.gz"
           sh tests/packaging/macos-archive.sh dist
+      - name: Build and verify the ad hoc signed menu ZIP and checksum
+        run: |
+          scripts/build-macos-menu.sh --dist dist
+          tests/packaging/menu-release.sh dist "${GITHUB_REF_NAME#v}"
       - uses: actions/upload-artifact@v4
         with:
           name: macos-arm64
@@ -33,7 +37,7 @@ jobs:
         with:
           name: macos-arm64
           path: dist
-      - name: Stage assets for release review
+      - name: Stage only the CLI archive and checksum for release review
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --draft --generate-notes dist/*
+        run: gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --draft --generate-notes "dist/moth-${GITHUB_REF_NAME#v}-macos-arm64.tar.gz"{,.sha256}

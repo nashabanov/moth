@@ -74,6 +74,7 @@ impl Admission {
     }
 }
 struct Host {
+    instance: uuid::Uuid,
     history: Option<history::History>,
     state: Mutex<Admission>,
 }
@@ -166,6 +167,7 @@ impl Host {
     }
     fn new(controller: Controller) -> Self {
         Self {
+            instance: uuid::Uuid::new_v4(),
             history: None,
             state: Mutex::new(Admission {
                 proxy_requests: 0,
@@ -455,6 +457,7 @@ async fn dispatch_inner(request: Request, host: Arc<Host>) -> ipc::Result<Status
                 .map_err(Error::Lifecycle);
         }
         Request::Status => return Ok(host.inspect()),
+        Request::Menu => return Ok(host.menu()),
         Request::Up(input) => {
             config::endpoint(&input.bytes).map_err(Error::Lifecycle)?;
             host.up(input)?
@@ -937,9 +940,41 @@ mod switch_tests {
         }
     }
     #[tokio::test]
+    async fn menu_distinguishes_reused_generations_without_disclosing_the_pin() {
+        let mut saved = profile();
+        saved.bytes = b"fixture-secret".as_slice().into();
+        saved.directory = "/fixture-directory".into();
+        saved.name = Some("office".into());
+        let mut first = None;
+        for _ in 0..2 {
+            let host = Arc::new(Host::new(Controller::with_runner(
+                |_, mut effects| async move {
+                    effects.report(Event::Spawned);
+                    effects.report(Event::Ready(Duration::ZERO));
+                    effects.stop.changed().await.unwrap();
+                    effects.report(Event::Released(Resource::Child));
+                },
+            )));
+            outcome(host.up(saved.clone()).unwrap()).await.unwrap();
+            let status = dispatch(Request::Menu, host.clone()).await.unwrap();
+            let frame = serde_json::to_string(&status).unwrap();
+            assert!(!frame.contains("fixture-secret") && !frame.contains("fixture-directory"));
+            assert_eq!(status.profile, saved.profile);
+            let instance = status.menu.unwrap().instance;
+            if let Some((old_generation, old_instance)) = first {
+                assert_eq!(status.generation, old_generation);
+                assert_ne!(instance, old_instance);
+            }
+            first = Some((status.generation, instance));
+            dispatch(Request::Down, host).await.unwrap();
+        }
+    }
+
+    #[tokio::test]
     async fn preflight_rejection_preserves_ready_profile() {
         let (host, _) = connected(false, None).await;
         let old = dispatch(Request::Status, host.clone()).await.unwrap();
+        let instance = host.menu().menu.unwrap().instance;
         let mut target = profile();
         target.profile.as_mut().unwrap().revision = 2;
         assert_ne!(old.profile.unwrap().id, target.profile.unwrap().id);
@@ -954,6 +989,10 @@ mod switch_tests {
         assert_eq!(outcome(replacement).await, Err(Fault::Validation));
         assert!(fixture.launches.borrow().is_none());
         let active = dispatch(Request::Status, host.clone()).await.unwrap();
+        let menu = dispatch(Request::Menu, host.clone()).await.unwrap();
+        assert_eq!(menu.menu.unwrap().instance, instance);
+        assert_eq!(menu.profile, active.profile);
+        assert_eq!(menu.generation, active.generation);
         assert_eq!(active.generation, old.generation);
         assert_eq!(active.profile, old.profile);
         assert_eq!(active.phase, Phase::Connected);

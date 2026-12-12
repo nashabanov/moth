@@ -252,8 +252,34 @@ impl Host {
         let verification = finished(waiting).await?;
         Ok(Status::from(self.status()).with_verification(verification))
     }
-    pub(super) fn inspect(&self) -> Status {
+    pub(super) fn menu(&self) -> Status {
         let state = self.state.lock().expect("daemon admission");
+        let mut status = self.inspect_locked(&state);
+        let mut measurements = Vec::<ipc::Measurement>::new();
+        for v in state.recent.iter().rev() {
+            if let Some(completed_at_ms) = v.completed_at_ms
+                && v.failure.is_none()
+                && v.outcome == Some(moth_core::observations::CheckOutcome::Reachable)
+                && !measurements.iter().any(|m| m.profile == v.profile)
+            {
+                measurements.push(ipc::Measurement {
+                    profile: v.profile,
+                    elapsed_ms: v.elapsed_ms,
+                    completed_at_ms,
+                });
+            }
+        }
+        status.version = 8;
+        status.menu = Some(ipc::MenuData {
+            instance: self.instance,
+            measurements,
+        });
+        status
+    }
+    pub(super) fn inspect(&self) -> Status {
+        self.inspect_locked(&self.state.lock().expect("daemon admission"))
+    }
+    fn inspect_locked(&self, state: &Admission) -> Status {
         let mut status: Status = state.snapshot().into();
         status.tunnel = state.tunnel.is_some();
         status.switching_to = state
@@ -270,5 +296,55 @@ impl Host {
             .map(|p| p.info.clone())
             .or_else(|| state.recent.back().cloned());
         status
+    }
+}
+
+#[cfg(test)]
+mod menu_tests {
+    use super::*;
+    use moth_core::{lifecycle::ProfileRef, observations::CheckOutcome};
+    #[tokio::test]
+    async fn passive_read_preserves_pending_check_and_retained_successes() {
+        let host = Host::new(Controller::with_runner(|_, _| async {}));
+        let mut v = Verification {
+            attempt: Uuid::new_v4(),
+            profile: ProfileRef {
+                id: Uuid::new_v4(),
+                revision: 1,
+            },
+            name: "A".into(),
+            elapsed_ms: 15,
+            completed_at_ms: Some(100),
+            outcome: Some(CheckOutcome::Reachable),
+            failure: None,
+        };
+        {
+            let mut state = host.state.lock().unwrap();
+            state.recent.push_back(v.clone());
+            v.profile.revision = 2;
+            state.recent.push_back(v.clone());
+            v.outcome = Some(CheckOutcome::Timeout);
+            state.recent.push_back(v.clone());
+            v.completed_at_ms = None;
+            v.outcome = None;
+            state.probe = Some(Probe {
+                info: v.clone(),
+                cancel: watch::channel(false).0,
+                result: watch::channel(None).1,
+                isolated: None,
+            });
+        }
+        let menu = host.menu().menu.unwrap();
+        assert_eq!(menu.measurements.len(), 2);
+        assert_eq!(menu.measurements[0].completed_at_ms, 100);
+        assert_eq!(host.menu().menu.unwrap().instance, menu.instance);
+        assert_eq!(host.inspect().verification.unwrap().attempt, v.attempt);
+        assert!(
+            !serde_json::to_string(&host.inspect())
+                .unwrap()
+                .contains("menu")
+        );
+        host.state.lock().unwrap().recent.pop_front();
+        assert_eq!(host.menu().menu.unwrap().measurements.len(), 1);
     }
 }

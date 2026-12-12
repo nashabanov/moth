@@ -265,3 +265,30 @@ fn fault_guidance_names_the_failed_stage_and_a_next_check() {
         );
     }
 }
+
+#[test]
+fn captured_input_lives_until_the_last_resource_is_released() {
+    let mut model = Model::default();
+    let mut saved = input(b"original", "/private-fixture");
+    let captured = std::sync::Arc::downgrade(&saved.bytes);
+    saved.name = Some("office".into());
+    saved.profile = Some(ProfileRef {
+        id: uuid::Uuid::from_u128(1),
+        revision: 1,
+    });
+    let mut replacement = saved.clone();
+    replacement.profile.as_mut().unwrap().revision = 2;
+    replacement.bytes = b"replacement".as_slice().into();
+    assert_eq!(model.up(saved), Up::Start);
+    let generation = model.status().generation;
+    model.observe(generation, Event::Spawned);
+    model.observe(generation, Event::Ready(Duration::ZERO));
+    assert_eq!(model.up(replacement), Up::Conflict);
+    assert_eq!(model.status().profile.unwrap().revision, 1);
+    assert_eq!(&*captured.upgrade().unwrap(), b"original");
+    assert_eq!(model.down(), Down::Drain { cancel_up: false });
+    model.observe(generation, Event::Released(Resource::Child));
+    assert!(captured.upgrade().is_some());
+    model.observe(generation, Event::Released(Resource::Worker));
+    assert!(captured.upgrade().is_none());
+}

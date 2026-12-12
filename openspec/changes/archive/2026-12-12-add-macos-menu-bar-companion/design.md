@@ -12,8 +12,8 @@ Keep routine interaction to a native status item and menu with direct actions an
 
 - Derive presentation from shared snapshots. Match active rows and observations by captured identity and revision. Show the observation time or age so a historical measurement remains recognizable without choosing a new freshness threshold.
 - Leave accepted work and resource cleanup with the daemon. Starting, refreshing or quitting the menu is a client operation. Keep clocks, control reads and terminal launching outside the presentation state model.
-- Delegate diagnostics for the captured active revision to a shared isolated operation. Ordinary active-profile ping reuses the live listener. The implementation proposal must identify or specify a shared isolated entry point and its terminal report before wiring the action. Keep deadlines, cancellation and partial cleanup with the diagnostic owner.
-- Keep macOS presentation dependencies outside the existing core and daemon boundaries in ADR 0005. Terminal handoff must pass profile identity safely even when names contain spaces or shell metacharacters.
+- The separate change [integrate-menu-bar-diagnostics](../../integrate-menu-bar-diagnostics/proposal.md) owns MB-005. Ordinary active-profile ping continues to use the live listener.
+- Keep macOS presentation dependencies outside the existing core and daemon boundaries in ADR 0005. Open the TUI without passing profile names to the shell.
 
 ## Risks / Trade-offs
 
