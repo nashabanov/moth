@@ -1,5 +1,7 @@
 # Moth
 
+[![codecov](https://codecov.io/github/nashabanov/moth/graph/badge.svg?branch=main)](https://codecov.io/github/nashabanov/moth)
+
 Moth runs a user-owned local proxy or a system tunnel on macOS with external Xray 26.11.9. Run `moth` to open the terminal interface. The examples assume the CLI and the qualified Xray are on PATH.
 
 ### Installing the macOS CLI
@@ -146,6 +148,18 @@ Update the CLI and daemon together before using mKCP. Session identity in `moth 
 ## Development and verification
 
 Run `cargo fmt --check`, `cargo build --locked`, `cargo test --locked` and `python3 scripts/check-workspace.py`. The routine tests use synthetic configurations, loopback services and a pseudo-terminal. On macOS, run `cargo test --locked -- --ignored` with Xray, OpenSSL, Node.js, Python 3.11+, curl and local port 1080 available. The installed-engine tests exercise the share-link matrix and named terminal workflows, including HTTPS delivery through two independent peers, cancellation, retained logs and listener cleanup.
+
+CI combines both test runs and requires at least 80% line coverage across the Rust workspace. Download `lcov.info` from the `rust-coverage` artifact or view the report on Codecov. To reproduce it locally with the same prerequisites, run
+
+```sh
+rustup component add llvm-tools-preview
+cargo install cargo-llvm-cov --version 0.9.4 --locked
+cargo llvm-cov clean --workspace
+cargo llvm-cov --workspace --locked --no-report
+cargo llvm-cov --workspace --locked --no-report -- --ignored
+cargo llvm-cov report --workspace --lcov --output-path target/lcov.info
+cargo llvm-cov report --workspace --fail-under-lines 80
+```
 
 ### macOS tunnel helper tests
 

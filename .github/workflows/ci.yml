@@ -15,7 +15,12 @@ jobs:
       - uses: actions/checkout@v6
 
       - name: Set up Rust
-        run: rustup toolchain install stable --profile minimal --component rustfmt --component clippy
+        run: rustup toolchain install stable --profile minimal --component rustfmt --component clippy --component llvm-tools-preview
+
+      - name: Install cargo-llvm-cov
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-llvm-cov@0.9.4
 
       - name: Check workspace dependency boundaries
         run: python3 scripts/check-workspace.py
@@ -36,7 +41,7 @@ jobs:
       - name: Run baseline tests
         run: |
           cargo test --locked
-          cargo test --workspace --locked
+          cargo llvm-cov --workspace --locked --no-report
           cargo test --workspace --locked -- --list
 
       - name: Test helper receipt validation
@@ -53,4 +58,24 @@ jobs:
           echo "$RUNNER_TEMP/xray-bin" >> "$GITHUB_PATH"
 
       - name: Run installed-engine contract tests
-        run: cargo test --workspace --locked -- --ignored
+        run: cargo llvm-cov --workspace --locked --no-report -- --ignored
+
+      - name: Export combined Rust coverage
+        run: cargo llvm-cov report --workspace --lcov --output-path target/lcov.info
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rust-coverage
+          path: target/lcov.info
+          if-no-files-found: error
+
+      - name: Upload coverage to Codecov
+        uses: codecov/codecov-action@v5
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          files: ./target/lcov.info
+          disable_search: true
+          fail_ci_if_error: false
+
+      - name: Require 80% workspace line coverage
+        run: cargo llvm-cov report --workspace --fail-under-lines 80
