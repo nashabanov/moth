@@ -227,7 +227,7 @@ pub enum Down {
     Join,
     Done,
 }
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub enum Event {
     Releasing,
     EngineRefusedConnection,

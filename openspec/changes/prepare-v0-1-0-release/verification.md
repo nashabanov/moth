@@ -1,0 +1,147 @@
+# Local stabilization results · 2026-12-17
+
+**NO-GO.** Uncommitted working tree based on `185cb07f459374c47c40014a9e13261441846f5c`. Repeat on the frozen commit and retain CI links. These hashes identify local samples only.
+
+macOS 27.0.1 (26A434), arm64, Rust and Cargo 1.99.0, Python 3.13.18. Homebrew xray 26.11.9 Custom (go1.27.3), SHA-256 `d078e3636899f76db97064d07fdc0f3f27450ed72bc3ccd44974e7d61989d4d4`. The pinned moth-xray keg remains unqualified. Cargo.lock SHA-256 `a6cae245747f52014719cbebdb820476dc9bd19e52c22cc85707edac423823f0`. Source installation warned about yanked pin-project-lite 0.2.18. Updating that lock entry to 0.2.19 cleared the warning.
+
+## Regressions
+
+| Failure reproduced before correction | Passing observation after correction |
+| --- | --- |
+| A6 proxy listener or snapshot survived daemon SIGKILL beyond six seconds | `cargo test --locked --test foreground daemon_crash` exercised validation, ready, switch candidate, isolated verification and interrupted drain with synthetic engines. Engine locks released, ports reusable, snapshots gone and unrelated entries preserved. |
+| A14 cleanup deleted a substitute at the snapshot path | `cleanup_preserves_a_replaced_snapshot_until_explicit_retry` preserved it and kept cleanup outstanding until operator intervention and retry. |
+| 07 dashboard offered ordinary disconnect during a tunnel | `tunnel_dashboard_directs_disconnect_to_cli` verified CLI guidance. Real concurrent clients remain open. |
+| 08 retired tunnel exposed older same-name proxy history | `tunnel_failure_remains_visible_after_retirement` verified the retained tunnel attempt with a synthetic controller. Repeat with the installed helper. |
+| CLI checker accepted a digest for an unrelated file and package lacked guides | Archive checks now require the expected digest target, paired helper and offline guides. Altered copies fail. |
+
+## Local runs
+
+All commands below passed. Loopback tests required an environment allowing local sockets. No privileged changes were made.
+
+```sh
+cargo fmt --check
+cargo fmt --all --check
+cargo build --locked
+cargo test --locked
+cargo test --locked -- --ignored --test-threads=1
+cargo clippy --workspace --all-targets --locked -- -D warnings
+python3 scripts/check-workspace.py
+python3 -B -m unittest discover -s crates/moth-tunnel-helper/tests/macos
+```
+
+The ignored suite used installed Xray for the peer matrix and named terminal workflow. The seven Python tests are unprivileged contracts.
+
+```sh
+out=target/qualification-0.1.0/licensed
+scripts/package-macos.sh "$out"
+sh tests/packaging/cli-release.sh "$out" 0.1.0
+scripts/build-macos-menu.sh --dist "$out"
+tests/packaging/menu-release.sh "$out" 0.1.0
+MOTH_TEST_HOMEBREW=1 scripts/test-macos-menu.sh "$out/Moth-0.1.0-macos-arm64.zip"
+tests/packaging/menu-formula.sh
+(cd "$out" && shasum -a 256 -c *.sha256)
+```
+
+| Local file | SHA-256 |
+| --- | --- |
+| moth-0.1.0-macos-arm64.tar.gz | `1253b0056c3ab0363c1e97364f0d6b00038ad92b626d51f9533ed2eea76ff2fe` |
+| Moth-0.1.0-macos-arm64.zip (internal) | `a17dd541ef9239dd28d32ce1837e4d267e358f1681f7643ff16b2aff40bb57f0` |
+| moth | `cf524616e044b4c65e710f4922f6fcac4122f7f092619a305ed1d5eeea2a1158` |
+| moth-tunnel-helper | `cf5667faaa4e3459ce41624bf40320b91fe0201505009c7607f9323e15d0cd64` |
+
+After the owner approved MIT, both old packages failed the license comparison. The rebuilt CLI archive and signed app contain byte-identical copies of [LICENSE](../../../LICENSE). Cargo metadata reports MIT across the workspace. The rebuilt CLI and helper matched the previously exercised binaries byte for byte. Source and crash results below refer to that earlier run.
+
+Both archive pairs passed version, architecture, integrity and tamper checks. The CLI matched the helper pin. The menu passed bundle signature checks, isolated Launch Services startup and sequential peer operations. The disposable Homebrew simulation used local sources and a replacement revision for upgrade, rollback and removal. Public URLs, real Terminal interaction and installed tunnel setup remain open.
+
+Use a fresh output and installation root for reproduction.
+
+```sh
+mkdir "$out/verified"
+tar -xzf "$out/moth-0.1.0-macos-arm64.tar.gz" -C "$out/verified"
+pair="$out/verified/moth-0.1.0-macos-arm64"
+root="$PWD/$out/source-final"
+CARGO_NET_OFFLINE=true scripts/install-macos-source.sh "$root"
+for bin in moth moth-tunnel-helper; do cmp "$root/bin/$bin" "$pair/$bin"; done
+python3 -B tests/fixtures/release_recovery.py "$pair/moth"
+python3 -B tests/fixtures/release_recovery.py "$root/bin/moth"
+cargo uninstall --root "$root" moth moth-tunnel-helper
+```
+
+D4/D5 partial. Both executables matched byte for byte. Installation refused an occupied root. After removal both were absent. A second install, version and byte comparison and removal passed.
+
+## Proxy observations on both installations
+
+- A11. For SOCKS5 and HTTP, three switching cycles each preserved generation on repeated selection and changed it on replacement. Independent peer receipts confirmed delivery. After each drain the daemon had 11 descriptors in each sample, no remaining children, snapshot or outstanding ownership and a reusable port. This short sample cannot establish long-term resource use.
+- A4. Stopping the controlled peer made verification fail without a new receipt. Local readiness remained connected. Restoring the peer produced a fresh receipt in the same generation.
+- A6/A14. After SIGKILL of the fixture daemon, process inspection found the worker and engine gone within six seconds. The listener could be rebound and the snapshot was gone. Status failed without a JSON success response. The refused socket retained its inode. Only the fixture owner removed that known private entry after checking cleanup. Explicit activation, delivery and shutdown then passed and the endpoint disappeared.
+
+No inference about simultaneous worker loss, privileged tunnel recovery, physical networks, reboot, daily use or hosted CI follows from these runs. See [remaining tasks](tasks.md).
+
+## Pinned-engine follow-up · 2026-12-17
+
+Same local machine, Homebrew 7.0.20. Downloaded the upstream arm64 ZIP specified in Formula/moth-xray.rb. SHA-256 matched `233f0c66681cd0726f81a6b2b6ed6a5710869e312047b522e46ed53035bebd26`. The executable reported Xray 26.11.9 676eaf6, SHA-256 `1b2d5ebe3a4c332203db24b81a052c6d6688a7f80705090f031b7416013ee1b2`. With that directory first on PATH the serial ignored suite passed, including the peer matrix.
+
+- A9/A10. `cargo test --locked --test foreground interrupted` passed three cases. SIGINT returned 130 to the waiter during validation, ordinary down and daemon shutdown. Explicit down cancelled the held start. Another waiter joined an ongoing stop. Only shutdown removed the control endpoint.
+- A12. `scripts/test-macos-menu.sh` with the licensed ZIP passed. The TUI staged a switch at a held validation barrier. A conflicting CLI activation failed. A same-target CLI request and a native Disconnect click overlapped. Both views converged on disconnected, the pending CLI failed, the listener could be rebound, no snapshot or outstanding work remained and daemon shutdown removed the endpoint.
+- A4/A5. The archive recovery fixture passed with the pinned engine on both protocols. Pausing the peer failed ping while a direct HTTPS control still succeeded. After peer restart the same generation delivered again. A held request failed on switch. Killing the identified live engine after a verified request revoked readiness, released the port and snapshot, left no worker and allowed explicit recovery. Negotiation-time exit remains synthetic.
+
+## First hosted candidate · 08014bacfc252726dead851e457ec65bea578559
+
+[Actions acceptance run](https://github.com/nashabanov/moth/actions/runs/49935482345), macOS 26.7.3 (25G342), arm64, pinned upstream engine. The single-route job passed the Xray termination and helper interruption cases, including a replaced route. Ordinary UDP receipts resumed after teardown. The installation job observed both route families and DNS, denied incompatible callers, restored interface inventory after interrupted handoff, engine, daemon and helper loss and active removal, rejected a mismatched helper, replaced the installed image and removed it twice. These outcomes alone cannot establish full forwarding under route replacement.
+
+Local Homebrew 7.0.20 with `MOTH_TEST_XRAY_ZIP` set to the verified upstream ZIP passed `tests/packaging/menu-formula.sh`. The staged CLI, menu-bundled CLI after separate CLI removal and reinstalled CLI after engine reinstall each passed SOCKS5 and HTTP recovery. Final removal left no tested executable or app. Only the staged source and local opt links were exercised. Repeating the licensed archive run also confirmed a late server write attempt did not replace the new generation's verification result.
+
+The first [dual-stack job](https://github.com/nashabanov/moth/actions/runs/49935482345/job/153909741191) passed down, engine and helper loss, engine stall, link loss, gateway replacement and carrier loss with restored delivery. **A14 failed.** After insertion of an unscoped physical host route, capture contained a fresh direct UDP label whose send completed before a subsequent connected sample. The positive control was present. Helper removal and final runner cleanup ran, but this case failed before its normal per-case delivery recheck. Keep finding 02 open.
+
+The helper previously waited for an external routing inventory even when the notification itself identified a conflicting host route. The new regression failed before the immediate revocation check and passed after it. This narrows the observation window. It cannot make route installation and readiness notification atomic. The rig now reports counts and checks post-drain restoration before applying the same zero-direct criterion.
+
+On the local Mac, the licensed archive passed the named workflow and all 127 cases of `python3 -B tests/fixtures/profile_peer.py PATH_TO_CLI`. A fresh extraction using a private catalog and loopback VLESS link passed the README edit, up, status, ping and TUI quit sequence. An incompatible PATH entry failed with version guidance. After active daemon shutdown and extraction into a second directory the catalog was byte-identical, fresh delivery worked and removal released the socket and port. A fresh locked source install at ab2c6cc matched both archive binaries, passed recovery on both protocols and uninstalled both executables. Cargo retained two metadata files and an empty bin directory.
+
+The [package rig](https://github.com/nashabanov/moth/actions/runs/49935487043/job/153909757841) used macOS 26.7.3 arm64, the candidate Git revision in a local tap, an internally built archive and a locked Cargo installation. Each passed helper enrollment, detached forwarding, capture, ordinary path restoration, interrupted service upgrade and removal. Cargo uninstall of the protected service reported uncertainty once. After the rig checked the partial installation, one explicit retry succeeded. The job, plist and protected directory were absent. The trace does not isolate which removal operation failed. The package job exercises down only.
+
+## Helper revision · da5c79da98aba0301febe36eaf45728a5cdec779
+
+[Installation trial](https://github.com/nashabanov/moth/actions/runs/49936566784/job/153913473354) passed, including the new interrupted tunnel waiters. After acquisition SIGINT returned 130 while the gated engine stayed alive. A second interrupt stopped waiting during drain. Another down completed and the engine and acquired interface disappeared. The host restored its interface inventory.
+
+Local rebuild using the same commands with output directory `target/qualification-0.1.0/da5c79d` passed checksum and tamper tests, matched source installation, removal, the menu and competing-client workflow, Quick Start, recovery with late reply and the installed 127-case matrix. These hashes identify this sample before any further documentation edits.
+
+| File | SHA-256 |
+| --- | --- |
+| CLI tarball | `ea3855ebbb1c226f3c8814ce74ef2f2f636ded8d75eca96a24c38d8670515973` |
+| Internal menu ZIP | `ecb624d4cd14461f3d8aa4fc487ff2624f8249be7d811285e7ed869686ea8ecc` |
+| moth | `e30cb2857345b198395b81051fe1a7dfb138b4dfadaba60d55c9c580e0269cd1` |
+| moth-tunnel-helper | `5909704edc3d1319c7391a5d7b02d77060625a706eb6df46627151812e1158d4` |
+
+The [expanded rig at ab2c6cc](https://github.com/nashabanov/moth/actions/runs/49935909406/job/153911213568) reproduced A14. Before that failure it verified CLI rejection, TUI tunnel guidance and disabled menu bridge actions with the same serving generation. The latest log retained engine and helper failures after cleanup despite a previous same-name proxy failure. Killing the serving daemon made control unavailable. Independent checks found both worker and engine gone, the endpoint preserved and delivery and network inventory restored.
+
+In a [separate interruption run](https://github.com/nashabanov/moth/actions/runs/49935909406/job/153911213424), down completed before the observer sampled disconnecting. The fixture now acknowledges TERM from its gated engine before SIGINT to the waiter. The first [da5c79d dual-stack controller](https://github.com/nashabanov/moth/actions/runs/49936566784) timed out while the Mac was queued. It produced no route verdict. The [ordinary CI](https://github.com/nashabanov/moth/actions/runs/49936509064) passed with 82.18% workspace line coverage.
+
+## Follow-up on P0 02
+
+On [04fb247](https://github.com/nashabanov/moth/actions/runs/49938452643/job/153919941305), the first change to host route handling **failed** the same criterion. Physical capture found 5 direct datagrams among 28 sends before the last of 37 confirmed ready samples. The direct positive control was captured. Ordinary delivery and the baseline inventory returned after drain.
+
+Local regressions then demonstrated that a queued conflict could wait behind a routing inventory, a gateway host event with no interface index fell through and the worker could still see an open lease as resolver teardown began. Each failed before the corresponding change. The helper now processes bounded batches, invalidates unconfirmed ownership of a new unscoped gateway host route and signals loss before releasing the resolver. These observations establish ordering defects without identifying which contributed to a specific packet. Each of three new route trials must independently restore its baseline and show zero direct labels before the last ready sample.
+
+## Hosted route retest
+
+**ae2e9dd12bebb9088153ccb00d111f35c90bbf8b** · macOS 26.7.3 (25G342), arm64, pinned Xray 26.11.9. [Full dual-stack job](https://github.com/nashabanov/moth/actions/runs/49939999560/job/153925265482). Reproduce with the dual_stack input of macos-utun.yml on this revision.
+
+| Independent session | Ready samples | UDP sends before final confirmed ready sample | Direct labels from those sends | Physical positive control after revocation | Baseline delivery and inventory |
+| --- | ---: | ---: | ---: | --- | --- |
+| 1 | 19 | 22 | 0 | Captured | Restored |
+| 2 | 23 | 26 | 0 | Captured | Restored |
+| 3 | 26 | 22 | 0 | Captured | Restored |
+
+A14 passed the predeclared sampling rule on this rig. No continuous packet-blocking guarantee follows. The same job passed down, engine and helper loss with retained history, loss of the forwarding daemon, stall, link, gateway and carrier changes. A live TUI directed disconnect to the tunnel CLI, proxy mutations failed and the menu bridge disabled the actions. Native proxy competition was tested separately. Physical Wi-Fi and reboot remain unverified.
+
+[Installation first attempt](https://github.com/nashabanov/moth/actions/runs/49939999560/job/153925264841) passed gated interruptions and active uninstall. The first uninstall after a replacement reported an uncertain outcome with the plist and both images still present. The cleanup handler reported success. Preserve the failure in the record even if a clean rerun passes.
+
+Local release builds from this revision passed the CLI and menu pair tests, native workflow, synthetic Quick Start, 127 installed CLI peer cases, source binary comparison, both proxy recovery runs and source uninstall. Executable SHA-256 values were `5fea65083f7c3f4b8830abd6a64cb0654658fa8130958d684a9600438f759a6c` (CLI) and `bdb1e4fb98a4a56d571d6b7888db2e01ebc8f6976e40ce4b34640c5902555dc7` (helper).
+
+[Package rig at ae2e9dd](https://github.com/nashabanov/moth/actions/runs/49940318861/job/153926364800), macOS 26.7.3 (25G342) arm64. Staged Homebrew CLI, archive and source observed 275, 188 and 189 outer TCP packets respectively, zero direct test DNS, HTTPS, echo or experimental protocol packets, restored delivery, interrupted upgrade recovery and verified removal. This run needed no explicit retry. Two earlier package rehearsals required intervention, once during uninstall and once during [Homebrew setup](https://github.com/nashabanov/moth/actions/runs/49938519328/job/153920174927). Their cause remains unconfirmed. The public tag, draft asset pair and live tap were never used.
+
+After revising operator guidance, the local CLI tarball SHA-256 was `71e51c6849d6c13c9f03b0a9ddcfc907fef8cacc9bb885f15f1c5d1492d5f103` and the internal menu ZIP SHA-256 was `d521b5b42f73912650bda7b4ee6a816316d1ee39b5848475fbad8fb8998adb69`. Both archive checks and native launch passed. The CLI and helper were byte-identical to ae2e9dd. No public checksum can be inferred.
+
+[Ordinary branch CI](https://github.com/nashabanov/moth/actions/runs/49939576940/job/153932754702) passed on ae2e9dd after a runner queue cancellation. The installed-engine suite passed and combined Rust line coverage was 82.31% against the existing 80% minimum. Local formatting, locked build and tests, workspace boundary check, strict Clippy, seven unprivileged Python tests and strict OpenSpec validation passed. Changes after this SHA were limited to documentation and evidence. Repeat CI on the squash commit before tagging.
+
+The [clean installation rerun](https://github.com/nashabanov/moth/actions/runs/49939999560/job/153939452725) on the same SHA passed interruption, active uninstall, image replacement, uninstall and repeated uninstall. The [complete helper workflow](https://github.com/nashabanov/moth/actions/runs/49939999560) finished green. The prior uncertain uninstall remains an intermittent observation with documented recovery, not a proven fix.

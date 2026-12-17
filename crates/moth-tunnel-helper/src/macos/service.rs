@@ -233,7 +233,12 @@ fn lease_commands<T>(
     let owned = commit(resolver, server)?;
     stream.write_all(b"+")?;
     // Kernel EOF ends an idle session. Bound completion of a started frame.
-    await_control(&owned, stream)?;
+    if let Err(error) = await_control(&owned, stream) {
+        // Revoke readiness before dropping the system resolver. Its release
+        // can block in the dynamic store while the old route is already gone.
+        let _ = stream.shutdown(std::net::Shutdown::Write);
+        return Err(error);
+    }
     stream.set_read_timeout(None)?;
     stream.read_exact(&mut command[..1])?;
     read_by(
@@ -372,6 +377,34 @@ mod tests {
         let mut ack = [0];
         worker.read_exact(&mut ack).unwrap();
         assert_eq!(ack, *b"+");
+    }
+
+    #[test]
+    fn route_loss_notifies_worker_before_resolver_teardown() {
+        struct ResolverGuard(UnixStream);
+        impl Drop for ResolverGuard {
+            fn drop(&mut self) {
+                self.0.set_nonblocking(true).unwrap();
+                let mut ack = [0];
+                self.0.read_exact(&mut ack).unwrap();
+                assert_eq!(ack, *b"+");
+                assert_eq!(self.0.read(&mut ack).ok(), Some(0));
+            }
+        }
+        let (mut helper, mut worker) = UnixStream::pair().unwrap();
+        let mut frame = vec![b'C'];
+        frame.extend([7; 16]);
+        frame.extend([4, 192, 0, 2, 1, 4, 192, 0, 2, 2]);
+        worker.write_all(&frame).unwrap();
+        assert!(
+            lease_commands(
+                &mut helper,
+                [7; 16],
+                |_, _| Ok(ResolverGuard(worker)),
+                |_, _| Err(io::ErrorKind::InvalidData.into()),
+            )
+            .is_err()
+        );
     }
 
     #[test]

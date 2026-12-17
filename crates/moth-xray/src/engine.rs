@@ -4,7 +4,7 @@ use std::{
     fs::OpenOptions,
     io::{self, Write},
     net::SocketAddr,
-    os::unix::fs::{OpenOptionsExt, PermissionsExt},
+    os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
     process::Stdio,
     sync::atomic::{AtomicU64, Ordering},
@@ -44,7 +44,7 @@ struct Session {
     stderr: Option<tokio::task::JoinHandle<EngineMessages>>,
     effects: Effects,
     directory: PathBuf,
-    file: Option<PathBuf>,
+    file: Option<(PathBuf, std::fs::File)>,
     helper: Option<Child>,
     helper_kind: Resource,
     child: Option<Child>,
@@ -81,6 +81,13 @@ fn engine_command(directory: &Path, path: &Path) -> Command {
         .stderr(Stdio::null())
         .kill_on_drop(true);
     c
+}
+
+/// The daemon keeps explicit HTTPS checks local to the admitted generation.
+pub fn install_checker(input: &Input, effects: &Effects) -> Result<(), Fault> {
+    let client = crate::observations::http_client(config::proxy_endpoint(&input.bytes)?);
+    effects.set_checker(move |origin| crate::observations::check(client.clone(), origin));
+    Ok(())
 }
 
 impl Session {
@@ -126,7 +133,7 @@ impl Session {
     fn snapshot(&mut self, bytes: &[u8]) -> Result<PathBuf, Fault> {
         let mut options = OpenOptions::new();
         options.write(true).create_new(true).mode(0o600);
-        let (path, mut file) = loop {
+        let (path, file) = loop {
             let id = NEXT_FILE.fetch_add(1, Ordering::Relaxed);
             let path =
                 std::env::temp_dir().join(format!("moth-config-{}-{id}.json", std::process::id()));
@@ -136,8 +143,8 @@ impl Session {
                 Err(_) => return Err(Fault::InvalidConfig),
             }
         };
-        self.file = Some(path.clone());
-        self.report(Event::Acquired(Resource::Snapshot));
+        let (_, file) = self.file.insert((path.clone(), file));
+        self.effects.report(Event::Acquired(Resource::Snapshot));
         file.write_all(bytes).map_err(|_| Fault::InvalidConfig)?;
         Ok(path)
     }
@@ -455,8 +462,17 @@ impl Session {
                 }
             }
         }
-        if let Some(path) = &self.file {
-            match std::fs::remove_file(path) {
+        if let Some((path, file)) = &self.file {
+            // Keep the original inode pinned until release. Never follow or
+            // remove an observed replacement at the temporary pathname.
+            let original = file.metadata()?;
+            let release = std::fs::symlink_metadata(path).and_then(|entry| {
+                if (entry.dev(), entry.ino()) != (original.dev(), original.ino()) {
+                    return Err(io::Error::other("snapshot identity changed"));
+                }
+                std::fs::remove_file(path)
+            });
+            match release {
                 Ok(()) => {}
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {}
                 Err(e) => return Err(e),
@@ -628,7 +644,7 @@ mod tests {
                     stderr: None,
                     effects,
                     directory: std::env::temp_dir(),
-                    file: Some(path),
+                    file: Some((path.clone(), std::fs::File::open(&path).unwrap())),
                     helper: None,
                     helper_kind: Resource::Helper,
                     child: None,

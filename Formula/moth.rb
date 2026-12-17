@@ -2,6 +2,7 @@ class Moth < Formula
   desc "Terminal client for local proxies and system tunnels on macOS"
   homepage "https://github.com/nashabanov/moth"
   url "https://github.com/nashabanov/moth.git", tag: "v0.1.0"
+  license "MIT"
   head "https://github.com/nashabanov/moth.git", branch: "main"
 
   depends_on "rust" => :build

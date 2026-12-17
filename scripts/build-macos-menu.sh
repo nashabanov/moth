@@ -16,7 +16,8 @@ stage=$(mktemp -d "$out/menu.XXXXXX")
 trap 'rm -rf "$stage"' EXIT
 app="$stage/Moth.app"
 bin="$app/Contents/MacOS"
-mkdir -p "$bin"
+mkdir -p "$bin" "$app/Contents/Resources"
+cp LICENSE "$app/Contents/Resources/"
 cp macos/MenuBar/Info.plist "$app/Contents/"
 plutil -insert CFBundleShortVersionString -string "$version" "$app/Contents/Info.plist"
 install -m 755 "$out/release/moth" "$bin/moth"

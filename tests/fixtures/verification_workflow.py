@@ -49,8 +49,11 @@ class Origin(http.server.BaseHTTPRequestHandler):
         self.server.receipts.append((self.command, self.path, self.headers.get("Host")))
         self.server.received.set()
         self.server.release.wait(timeout=14)
-        self.send_response(self.server.code)
-        self.end_headers()
+        try:
+            self.send_response(self.server.code)
+            self.end_headers()
+        finally:
+            self.server.reply_attempted.set()
 
     def log_message(self, *_args):
         pass
@@ -62,6 +65,7 @@ def peer(root, name, stack, local_port):
     context.load_cert_chain(root / "origin.pem", root / "origin.key")
     origin.socket = context.wrap_socket(origin.socket, server_side=True)
     origin.receipts, origin.received, origin.release = [], threading.Event(), threading.Event()
+    origin.reply_attempted = threading.Event()
     origin.release.set()
     origin.code = 204
     threading.Thread(target=origin.serve_forever, daemon=True).start()

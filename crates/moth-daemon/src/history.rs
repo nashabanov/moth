@@ -23,6 +23,7 @@ const UNAVAILABLE: &str =
 #[derive(Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 pub enum Kind {
     Connect,
+    Tunnel,
     Verify,
 }
 #[derive(Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -31,6 +32,8 @@ pub enum Stage {
     Preflight,
     Starting,
     Ready(std::net::SocketAddr),
+    TunnelReady,
+    TunnelCleanupFailed,
     Checking,
     Checked(CheckOutcome, u64),
     Finished(CheckOutcome),
@@ -62,6 +65,8 @@ impl Stage {
             Self::Validated => "Configuration accepted".into(),
             Self::Preflight => "Checking configuration with Xray".into(),
             Self::Starting => "Starting Xray".into(),
+            Self::TunnelReady => "System tunnel ready".into(),
+            Self::TunnelCleanupFailed => "Cleanup incomplete. Retry moth tunnel down.".into(),
             Self::Ready(address) => format!("Local proxy ready at {address}"),
             Self::Checking => format!("Checking {}", moth_core::observations::VERIFY_URL),
             Self::Finished(outcome) => format!("Verification complete · {}", outcome.description()),
@@ -275,6 +280,7 @@ impl History {
             }
             let kind = match group.kind {
                 Kind::Connect => "Connect",
+                Kind::Tunnel => "Tunnel",
                 Kind::Verify => "Verify",
             };
             text.push_str(&format!(

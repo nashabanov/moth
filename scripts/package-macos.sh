@@ -18,7 +18,15 @@ for binary in moth moth-tunnel-helper; do
     test "$(/usr/bin/lipo -archs "$directory/release/$binary")" = arm64
     install -m 755 "$directory/release/$binary" "$stage/$bundle/"
 done
-cp README.md "$stage/$bundle/"
+mkdir "$stage/$bundle/docs"
+for guide in installation usage troubleshooting profiles menu-bar; do
+    cp "docs/$guide.md" "$stage/$bundle/docs/"
+done
+cp LICENSE CHANGELOG.md "$stage/$bundle/"
+# Keep daily use and recovery offline. Point repository-only guides at the release.
+sed -e "s|(docs/development.md)|(https://github.com/nashabanov/moth/blob/v$version/docs/development.md)|g" \
+    -e "s|(docs/roadmap.md)|(https://github.com/nashabanov/moth/blob/v$version/docs/roadmap.md)|g" \
+    README.md > "$stage/$bundle/README.md"
 COPYFILE_DISABLE=1 tar -czf "$stage/$bundle.tar.gz" -C "$stage" "$bundle"
 (cd "$stage" && shasum -a 256 "$bundle.tar.gz" > "$bundle.tar.gz.sha256")
 mv "$stage/$bundle.tar.gz" "$stage/$bundle.tar.gz.sha256" "$out/"

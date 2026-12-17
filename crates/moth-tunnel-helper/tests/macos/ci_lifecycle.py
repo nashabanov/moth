@@ -51,16 +51,19 @@ def trial(root, case):
         os.close(slave)
         os.close(master)
     packet_pid = root / "packet.pid"
+    draining = root / "draining"
     engine = root / "xray"
     if case == "pinned":
         engine.symlink_to(XRAY)
     else:
         engine.write_text(f"""#!{sys.executable}
-import os, pathlib, sys, time
+import os, pathlib, signal, sys, time
 if sys.argv[1] == "version" or "-test" in sys.argv:
     os.execv({str(XRAY)!r}, [{str(XRAY)!r}, *sys.argv[1:]])
 assert os.environ["XRAY_TUN_FD"] == "0"
 os.fstat(0)
+if {case == "interrupt"!r}:
+    signal.signal(signal.SIGTERM, lambda *_: pathlib.Path({str(draining)!r}).touch())
 pathlib.Path({str(packet_pid)!r}).write_text(str(os.getpid()))
 time.sleep(60)
 """)
@@ -84,6 +87,17 @@ time.sleep(60)
             assert status()["tunnel"]
             if case == "down":
                 subprocess.run([CLI, "tunnel", "down"], env=env, check=True, timeout=15)
+            elif case == "interrupt":
+                start.send_signal(signal.SIGINT)
+                assert start.wait(timeout=4) == 130
+                assert status()["tunnel"] and alive(pid)
+                # Observe TERM in the gated engine before interrupting the waiter.
+                with subprocess.Popen([CLI, "tunnel", "down"], env=env) as first:
+                    wait(draining.exists, 4)
+                    assert status()["phase"] == "disconnecting" and alive(pid)
+                    first.send_signal(signal.SIGINT)
+                    assert first.wait(timeout=4) == 130
+                    subprocess.run([CLI, "tunnel", "down"], env=env, check=True, timeout=15)
             elif case == "uninstall":
                 subprocess.run([CLI, "tunnel", "uninstall"], env=env, check=True, timeout=30)
             elif case == "daemon-exit":
@@ -96,7 +110,7 @@ time.sleep(60)
                 os.kill(pid, signal.SIGKILL)
             wait(lambda: not alive(pid))
         _, errors = start.communicate(timeout=35)
-        assert start.returncode == 1, (case, start.returncode)
+        assert start.returncode == (130 if case == "interrupt" else 1), (case, start.returncode)
         if case == "pinned":
             assert b"reach the profile resolver through the selected server" in errors, errors.decode()
         wait(lambda: interfaces() == before)
@@ -148,6 +162,6 @@ except (ConnectionResetError, BrokenPipeError):
 
 
 check_denial()
-for scenario in ["pinned", "down", "engine-exit", "daemon-exit", "helper-exit", "uninstall"]:
+for scenario in ["pinned", "down", "interrupt", "engine-exit", "daemon-exit", "helper-exit", "uninstall"]:
     with tempfile.TemporaryDirectory(prefix="moth-life-", dir="/private/tmp") as tmp:
         trial(pathlib.Path(tmp), scenario)

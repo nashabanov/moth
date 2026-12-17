@@ -31,7 +31,7 @@ pub(super) async fn finished(
 impl Host {
     pub(super) fn verify(self: &Arc<Self>, input: Input) -> ipc::Result<Status> {
         self.verify_with(input, || {
-            Controller::with_runner(|input, effects| moth_xray::run(input, effects, None))
+            Controller::with_runner(|input, effects| proxy::run(input, effects, None))
         })
     }
     pub(super) fn verify_with(

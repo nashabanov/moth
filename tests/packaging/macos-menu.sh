@@ -21,6 +21,7 @@ ditto -x -k "$zip" "$stage"
 app="$stage/Moth.app"
 bin="$app/Contents/MacOS"
 plist="$app/Contents/Info.plist"
+cmp LICENSE "$app/Contents/Resources/LICENSE"
 test "$(plutil -extract LSUIElement raw "$plist")" = true
 test "$(plutil -extract CFBundleExecutable raw "$plist")" = MothMenu
 test -x "$bin/MothMenu"

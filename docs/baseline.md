@@ -23,14 +23,16 @@ Rust with Tokio owns the control plane. The official external Xray-core process 
 | Verify a profile | Explicit ping performs a bounded TLS-verified request through the selected revision, including an isolated check while another connection stays ready. Show timing and age. |
 | Understand a failure | Read private bounded attempt logs in CLI or TUI after startup failure or shutdown. Provide a safe next action. |
 
-The first release excludes subscription management, unsaved defaults, configurable dashboards and keys, traffic analysis, direct TCP/ICMP ping modes, automatic monitoring and latency-based selection. Preserve legacy data during migration. The [research plan](research.md) tracks separate macOS experiments for TUN, system routing and crash restoration.
+The release also includes the CLI-managed [system tunnel](usage.md#system-tunnel) and optional [menu bar](menu-bar.md). The daemon owns session decisions. A per-session worker owns the engine and cleans up when the daemon connection closes. The enrolled tunnel service owns privileged operations.
+
+The first release excludes subscription management, unsaved defaults, configurable dashboards and keys, traffic analysis, direct TCP/ICMP ping modes, scheduled profile checks and latency-based selection. Preserve legacy data during migration. The [research plan](research.md) tracks separate macOS experiments for TUN, system routing and crash restoration.
 
 ## Non-goals
 
-Developing protocols, forking Xray, embedding Go through FFI and designing a generic engine framework are outside the architecture. The MVP excludes privileged networking, automatic failover, managed engine downloads and GUI work.
+Developing protocols, forking Xray, embedding Go through FFI and designing a generic engine framework are outside the architecture. Automatic failover, managed engine downloads and a full desktop GUI remain out of scope.
 
 ## Assumptions, risks and open questions
 
 One trusted, self-contained profile provides a single loopback SOCKS5 or HTTP listener. A verified local listener can remain ready when the remote path fails. A profile check therefore needs independent HTTPS delivery evidence. Process attribution, orphan handling, engine CLI drift and connectivity to the chosen verification origin affect the claims the client can make.
 
-Release evidence must identify the macOS and Xray versions actually tested. Safe orphan reconciliation and privileged networking remain evidence-gated. The distribution license remains an owner decision. See the [research plan](research.md).
+Release evidence must identify the macOS and Xray versions actually tested. Safe orphan reconciliation and privileged networking remain evidence-gated. Moth is distributed under the [MIT License](../LICENSE). See the [research plan](research.md).

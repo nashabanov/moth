@@ -185,6 +185,10 @@ struct View {
     checks: Vec<(ProfileRef, CheckOutcome, u64)>,
 }
 impl View {
+    fn tunnel(&self) -> bool {
+        self.status.as_ref().is_some_and(|s| s.tunnel)
+    }
+
     fn draw(&self, frame: &mut Frame, mode: &Mode) {
         let area = frame.area();
         let mut header = self
@@ -220,7 +224,7 @@ impl View {
         {
             header.push_str("\nremoved from profiles");
         }
-        if self.status.as_ref().is_some_and(|s| s.cleanup_failed) {
+        if !self.tunnel() && self.status.as_ref().is_some_and(|s| s.cleanup_failed) {
             header.push_str(" · Retry disconnect");
         }
         if self.status.as_ref().is_some_and(|s| s.history_unavailable) {
@@ -230,7 +234,9 @@ impl View {
             let parts = Layout::vertical([Constraint::Min(0), Constraint::Length(1)]).split(area);
             frame.render_widget(Paragraph::new(header), parts[0]);
             frame.render_widget(
-                Paragraph::new(if matches!(mode, Mode::Dashboard) {
+                Paragraph::new(if self.tunnel() && matches!(mode, Mode::Dashboard) {
+                    "q Quit"
+                } else if matches!(mode, Mode::Dashboard) {
                     "d Stop q Quit"
                 } else {
                     "Esc Cancel"
@@ -239,7 +245,13 @@ impl View {
             );
             return;
         }
-        let hints = if self.logs.is_some() {
+        let hints = if self.tunnel() && matches!(mode, Mode::Dashboard) {
+            if self.logs.is_some() || self.searching {
+                "moth tunnel down   Esc Back"
+            } else {
+                "moth tunnel down   l Logs   q Quit"
+            }
+        } else if self.logs.is_some() {
             "↑/↓ Scroll   Esc Back   Ctrl-D Disconnect"
         } else if self.searching && !matches!(mode, Mode::Dashboard) {
             "Enter Apply   Esc Back"
@@ -565,7 +577,9 @@ async fn run_inner(mode: Mode, services: Services) -> io::Result<Exit> {
                 let control_down =
                     code == KeyCode::Char('d') && modifiers.contains(KeyModifiers::CONTROL);
                 if dashboard && (control_down || (!view.searching && code == KeyCode::Char('d'))) {
-                    if !view.stopping {
+                    if view.tunnel() {
+                        view.notice = "Use moth tunnel down in a terminal.".into();
+                    } else if !view.stopping {
                         view.stopping = true;
                         view.notice = "Disconnecting…".into();
                         jobs.spawn(async move {
@@ -648,6 +662,11 @@ async fn run_inner(mode: Mode, services: Services) -> io::Result<Exit> {
                     KeyCode::Enter | KeyCode::Char('p')
                         if !view.busy && (dashboard || code == KeyCode::Enter) =>
                     {
+                        if dashboard && view.tunnel() {
+                            view.notice =
+                                "Stop the system tunnel first with moth tunnel down.".into();
+                            continue;
+                        }
                         let input = match view.input() {
                             Ok(input) => input,
                             Err(e) => {
@@ -685,6 +704,32 @@ async fn run_inner(mode: Mode, services: Services) -> io::Result<Exit> {
 mod tests {
     use super::*;
     use ratatui::backend::TestBackend;
+    #[test]
+    fn tunnel_dashboard_directs_disconnect_to_cli() {
+        let mut status: Status = moth_core::lifecycle::Snapshot::default().into();
+        status.phase = Phase::Connected;
+        status.tunnel = true;
+        let mut view = View {
+            status: Some(status),
+            ..View::default()
+        };
+        for (searching, logs) in [(false, None), (true, None), (false, Some(String::new()))] {
+            view.searching = searching;
+            view.logs = logs;
+            let mut terminal = Terminal::new(TestBackend::new(40, 12)).unwrap();
+            terminal.draw(|f| view.draw(f, &Mode::Dashboard)).unwrap();
+            let text = terminal
+                .backend()
+                .buffer()
+                .content
+                .iter()
+                .map(|cell| cell.symbol())
+                .collect::<String>();
+            assert!(text.contains("moth tunnel down"), "{text}");
+            assert!(!text.contains("Disconnect") && !text.contains("Enter Connect"));
+        }
+    }
+
     #[test]
     fn compact_dashboard_preserves_the_complete_failure_guidance() {
         for fault in [

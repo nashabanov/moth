@@ -1,6 +1,6 @@
 # Research backlog
 
-Platform trials that require isolation are deferred and unverified. Their prerequisites and pass criteria are in the [macOS platform acceptance specification](../openspec/specs/macos-platform-acceptance/spec.md). Record OS build, architecture, engine version, exact fixture, observed results and restoration evidence. An inconclusive result keeps the capability outside the supported scope.
+The [isolated rig record](../crates/moth-tunnel-helper/tests/macos/RIG.md) covers later arm64 macOS 26.7.2 tunnel and package trials. Earlier studies below describe their own builds. Physical wake, Wi-Fi roaming and reboot remain unverified for release. Their prerequisites and pass criteria are in the [macOS platform acceptance specification](../openspec/specs/macos-platform-acceptance/spec.md). Record OS build, architecture, engine version, exact fixture, observed results and restoration evidence. An inconclusive result keeps the capability outside the supported scope.
 
 | Investigation | Evidence to collect | Decision gate |
 |---|---|---|

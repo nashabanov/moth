@@ -1,3 +1,5 @@
+require "digest"
+require "tmpdir"
 # Exercise the formula and Homebrew's keg operations against an offline checkout.
 require "formulary"
 require "keg"
@@ -31,6 +33,30 @@ def install_checkout(source, name, revision: false)
   keg
 end
 
+# Optional real upstream engine, installed only in the disposable prefix.
+def install_engine(source, archive)
+  path = source/"Formula/moth-xray.rb"
+  engine = Formulary.from_contents("moth-xray", path, path.read)
+  abort "Wrong Xray archive" unless Digest::SHA256.file(archive).hexdigest == engine.stable.checksum.hexdigest
+  Dir.mktmpdir do |stage|
+    Dir.chdir(stage) do
+      system("unzip", "-q", archive, "xray", exception: true)
+      File.chmod(0755, "xray")
+      engine.install
+    end
+  end
+  keg = Keg.new(engine.prefix.realpath)
+  keg.optlink
+  abort "Engine should be keg-only" unless engine.keg_only? && !(HOMEBREW_PREFIX/"bin/xray").exist?
+  abort "Unexpected Xray version" unless IO.popen([(engine.opt_bin/"xray").to_s, "version"], &:read).start_with?("Xray #{engine.version} ")
+  puts "Pinned Xray verified"
+  ENV["PATH"] = "#{engine.opt_bin}:#{ENV.fetch("PATH")}"
+  keg
+end
+
+archive = ARGV.fetch(2)
+archive = nil if archive.empty?
+engine = install_engine(source, File.expand_path(archive)) if archive
 cli = install_checkout(source, "moth")
 cli.link
 command = HOMEBREW_PREFIX/"bin/moth"
@@ -51,3 +77,29 @@ first.uninstall(raise_failures: true)
 abort "Uninstall failed" if app.exist?
 abort "CLI changed" unless command.realpath == original
 system(command.to_s, "--version", exception: true)
+
+if engine
+  def qualify(binary)
+    system("python3", "-B", "tests/fixtures/release_recovery.py", binary.to_s, exception: true)
+  end
+
+  qualify(command)
+  restored = install_checkout(source, "moth-menu")
+  cli.unlink
+  cli.uninstall(raise_failures: true)
+  abort "CLI survived removal" if command.exist? || command.symlink?
+  system(root.join("launch").to_s, app.to_s, exception: true)
+  qualify(app/"Contents/MacOS/moth")
+  restored.uninstall(raise_failures: true)
+  engine.uninstall(raise_failures: true)
+  replacement = install_engine(source, File.expand_path(archive))
+  again = install_checkout(source, "moth")
+  again.link
+  qualify(command)
+  again.unlink
+  again.uninstall(raise_failures: true)
+  replacement.uninstall(raise_failures: true)
+  [command, app, HOMEBREW_PREFIX/"opt/moth-xray/bin/xray"].each do |entry|
+    abort "A package survived removal" if entry.exist? || entry.symlink?
+  end
+end

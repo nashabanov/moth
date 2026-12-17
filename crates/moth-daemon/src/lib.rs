@@ -1,4 +1,6 @@
 pub mod history;
+mod proxy;
+pub use proxy::worker as proxy_worker;
 #[cfg(target_os = "macos")]
 mod tunnel;
 #[cfg(target_os = "macos")]
@@ -101,11 +103,14 @@ impl Host {
         Ok(ProxyRequest(self.clone()))
     }
     #[cfg(target_os = "macos")]
-    fn start_tunnel_with(
+    fn start_tunnel_with<F>(
         self: &Arc<Self>,
         input: Input,
-        runner: Controller,
-    ) -> ipc::Result<Pending> {
+        runner: impl FnOnce(Input, moth_core::controller::Effects) -> F + Send + 'static,
+    ) -> ipc::Result<Pending>
+    where
+        F: Future<Output = ()> + Send + 'static,
+    {
         let mut state = self.state.lock().expect("daemon admission");
         if state.tunnel.is_some()
             || state.proxy_requests != 0
@@ -117,7 +122,24 @@ impl Host {
         {
             return Err(Error::Lifecycle(Fault::Conflict));
         }
-        let controller = Arc::new(runner);
+        let history = self.history.clone();
+        let mut runner = Some(runner);
+        let controller = Arc::new(Controller::with_runner(move |input, mut effects| {
+            let runner = runner.take().expect("one tunnel generation");
+            let history = history.clone();
+            async move {
+                let log = record_connection(
+                    &input,
+                    &mut effects,
+                    history.as_ref(),
+                    history::Kind::Tunnel,
+                );
+                runner(input, effects).await;
+                if let Some(log) = log {
+                    let _ = log.record(history::Stage::Released);
+                }
+            }
+        }));
         let pending = controller.start(input);
         state.tunnel = Some(controller.clone());
         Ok(self.track_tunnel(controller, pending, true))
@@ -411,7 +433,7 @@ async fn dispatch_inner(request: Request, host: Arc<Host>) -> ipc::Result<Status
         #[cfg(target_os = "macos")]
         Request::TunnelUp(input) => {
             config::tunnel::prepare(&input).map_err(Error::Lifecycle)?;
-            let pending = host.start_tunnel_with(input, Controller::with_runner(tunnel::run))?;
+            let pending = host.start_tunnel_with(input, tunnel::run)?;
             return outcome(pending)
                 .await
                 .map(Status::from)
@@ -481,15 +503,32 @@ async fn run_session(
     gate: Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>,
     history: Option<history::History>,
 ) {
+    let recorder = record_connection(
+        &input,
+        &mut effects,
+        history.as_ref(),
+        history::Kind::Connect,
+    );
+    proxy::run(input, effects, gate).await;
+    if let Some(log) = recorder {
+        let _ = log.record(history::Stage::Released);
+    }
+}
+
+fn record_connection(
+    input: &Input,
+    effects: &mut moth_core::controller::Effects,
+    history: Option<&history::History>,
+    kind: history::Kind,
+) -> Option<Arc<history::Recorder>> {
     use history::{Kind, Stage};
     use moth_core::lifecycle::{Event, Resource};
     let recorder = input
         .name
         .as_ref()
         .and_then(|name| {
-            history
-                .as_ref()?
-                .begin(name, input.profile, Kind::Connect, Stage::Validated)
+            history?
+                .begin(name, input.profile, kind, Stage::Validated)
                 .ok()
         })
         .map(Arc::new);
@@ -499,20 +538,19 @@ async fn run_session(
                 Event::Acquired(Resource::Snapshot) => Stage::Preflight,
                 Event::Acquired(Resource::Spawn) => Stage::Starting,
                 Event::Listener(address) => Stage::Ready(address),
+                Event::Ready(_) if kind == Kind::Tunnel => Stage::TunnelReady,
                 Event::Failure(fault) => Stage::Failed(fault),
                 Event::Releasing => Stage::Stopping,
                 Event::EngineRefusedConnection => Stage::EngineRefusedConnection,
                 Event::EngineBindConflict => Stage::EngineBindConflict,
+                Event::CleanupFailed if kind == Kind::Tunnel => Stage::TunnelCleanupFailed,
                 Event::CleanupFailed => Stage::CleanupFailed,
                 _ => return,
             };
             let _ = log.record(stage);
         });
     }
-    moth_xray::run(input, effects, gate).await;
-    if let Some(log) = recorder {
-        let _ = log.record(Stage::Released);
-    }
+    recorder
 }
 
 fn staged(
@@ -1196,22 +1234,53 @@ mod tunnel_admission_tests {
     use moth_core::lifecycle::{Event, Phase};
 
     #[tokio::test]
+    async fn tunnel_failure_remains_visible_after_retirement() {
+        let root = tempfile::tempdir().unwrap();
+        let log = history::History::new(root.path().into());
+        log.begin(
+            "lab",
+            None,
+            history::Kind::Connect,
+            history::Stage::Released,
+        )
+        .unwrap();
+        let mut host = Host::new(Controller::with_runner(|_, _| async {}));
+        host.history = Some(log.clone());
+        let host = Arc::new(host);
+        let mut input = Input::new(b"fixture-secret".to_vec(), "/".into());
+        input.name = Some("lab".into());
+        let runner = |_, effects: moth_core::controller::Effects| async move {
+            effects.report(Event::Failure(Fault::TunnelHelperLost));
+        };
+        let result = host
+            .start_tunnel_with(input, runner)
+            .unwrap()
+            .await
+            .unwrap();
+        assert_eq!(result, Err(Fault::TunnelHelperLost));
+        assert!(!host.inspect().tunnel);
+        let latest = log.render(None).unwrap();
+        assert!(
+            latest.contains("Tunnel") && latest.contains(Fault::TunnelHelperLost.guidance()),
+            "{latest}"
+        );
+        assert!(latest.contains("Cleanup complete") && !latest.contains("fixture-secret"));
+    }
+
+    #[tokio::test]
     async fn shutdown_cancels_pending_tunnel_and_fences_reentry() {
         let host = Arc::new(Host::new(Controller::with_runner(|_, _| async {})));
         let input = Input::new(vec![1], "/".into());
-        let runner = Controller::with_runner(|_, mut effects| async move {
+        let runner = |_, mut effects: moth_core::controller::Effects| async move {
             effects.stop.changed().await.unwrap();
             effects.report(Event::Releasing);
-        });
+        };
         let start = host.start_tunnel_with(input.clone(), runner).unwrap();
         let stop = host.terminate();
         assert!(outcome(stop).await.unwrap().owned.is_empty());
         assert!(outcome(start).await.is_err());
         assert!(!host.inspect().tunnel);
-        assert!(
-            host.start_tunnel_with(input, Controller::with_runner(|_, _| async {}))
-                .is_err()
-        );
+        assert!(host.start_tunnel_with(input, |_, _| async {}).is_err());
     }
     #[tokio::test]
     async fn concurrent_proxy_and_tunnel_cannot_steal_each_others_generation() {
@@ -1219,14 +1288,14 @@ mod tunnel_admission_tests {
         let input = Input::new(vec![1], "/".into());
         let proxy = host.reserve_proxy().unwrap();
         assert!(
-            host.start_tunnel_with(input.clone(), Controller::with_runner(|_, _| async {}))
+            host.start_tunnel_with(input.clone(), |_, _| async {})
                 .is_err()
         );
         drop(proxy);
-        let runner = Controller::with_runner(|_, mut effects| async move {
+        let runner = |_, mut effects: moth_core::controller::Effects| async move {
             effects.stop.changed().await.unwrap();
             effects.report(Event::Releasing);
-        });
+        };
         let start = host.start_tunnel_with(input, runner).unwrap();
         assert!(host.reserve_proxy().is_err());
         assert!(host.inspect().tunnel);
@@ -1240,13 +1309,13 @@ mod tunnel_admission_tests {
         let host = Arc::new(Host::new(Controller::with_runner(|_, _| async {})));
         let (tx, rx) = oneshot::channel();
         let mut rx = Some(rx);
-        let runner = Controller::with_runner(move |_, effects| {
+        let runner = move |_, effects: moth_core::controller::Effects| {
             let rx = rx.take().unwrap();
             async move {
                 effects.report(Event::CleanupFailed);
                 rx.await.unwrap();
             }
-        });
+        };
         let start = host
             .start_tunnel_with(Input::new(vec![1], "/".into()), runner)
             .unwrap();

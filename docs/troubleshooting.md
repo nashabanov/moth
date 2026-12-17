@@ -1,0 +1,41 @@
+# Troubleshooting
+
+## Recovering after an interrupted daemon
+
+If the control socket is unreachable, Moth cannot report the proxy state. Inspect the private runtime directory, using the configured `MOTH_RUNTIME_DIR` when set.
+
+```sh
+runtime_dir=${MOTH_RUNTIME_DIR:-"$(getconf DARWIN_USER_TEMP_DIR)moth"}
+ls -ld "$runtime_dir" "$runtime_dir/control.sock"
+lsof -nP -a -U -- "$runtime_dir/control.sock"
+```
+
+Check the directory and socket types, owners and permissions. Compare any live socket holder with the Moth daemon you started or with the service owner's records. A filename, executable name, PID or free advisory lock alone cannot establish ownership. If evidence remains inconclusive, leave the entry in place and contact the operator responsible for the service. Once that operator resolves the verified conflict, explicitly retry the original `moth up` command.
+
+If startup reports an occupied proxy port or cannot verify its listener, inspect TCP listeners on the configured port. Substitute your local inbound port for 1080.
+
+```sh
+lsof -nP -a -iTCP:1080 -sTCP:LISTEN
+```
+
+Compare the loopback address and port with your inbound configuration and confirm which service owns the listener. If ownership is unclear, leave it running and consult the responsible operator. After the owner resolves the conflict, run `moth up NAME` again. From a second shell, run `moth status --json` and confirm that `phase` is `connected` and `ready_at_unix_ms` has a value.
+
+## Common problems
+
+| Symptom | Next check |
+| --- | --- |
+| Connected but requests fail | Confirm the app uses the reported endpoint. Run `moth ping NAME` for a fresh HTTPS check. Compare the timestamp with `moth logs NAME`. A failed check can also mean the check destination is inaccessible. |
+| Missing or incompatible Xray | Check `command -v xray` and `xray version`. Put the qualified keg first on PATH. Stop the previous daemon and start from that shell. |
+| Older daemon or menu | Use the matching client to drain the old session before restarting. Do not replace files under a live daemon. |
+| Cleanup incomplete | Read `moth status --json` and inspect outstanding resources. Once the conflict is resolved, retry `moth down` for a proxy, `moth tunnel down` for a tunnel or `moth daemon down` for shutdown. A successful status read can still report a failed session. |
+| Tunnel setup or uninstall outcome unknown | Keep the CLI and helper together. Inspect `launchctl print system/org.moth.tunnel`, the job plist and protected directory. Have the administrator match any registered image to the known installation. Only after confirming ownership, retry the same operation once with the matching CLI. Stop on ambiguity or repeated failure. |
+
+After uninstall, check that the launchd job, `/Library/LaunchDaemons/org.moth.tunnel.plist` and `/Library/PrivilegedHelperTools/org.moth.tunnel` are absent. Verify ordinary connectivity before removing the package. Do not delete privileged files manually.
+
+## Known limitations
+
+**Tunnel route changes.** Moth watches for changes that can divert traffic. Three route replacement trials on macOS 26.7.3 passed after a fix. Monitoring cannot guarantee that every packet is blocked during concurrent changes. Avoid competing VPNs. Stop sensitive traffic before changing routes. Check tunnel status and ordinary connectivity after disconnecting. Do not rely on continuous traffic isolation during a route change.
+
+The [dual-stack trials](https://github.com/nashabanov/moth/blob/main/crates/moth-tunnel-helper/tests/macos/RIG.md) cover macOS 26.7.2 and 26.7.3 on Apple silicon with Xray 26.11.9. Tests on macOS 27.0.1 cover local workflows. Full routing on that build, Intel, physical Wi-Fi roaming, sleep, reboot and competing VPNs remain unverified for this release.
+
+Moth does not automatically reconnect. A daemon crash can leave an unreachable control socket. The proxy worker requests cleanup on loss of its daemon. Simultaneous loss of both processes may require operator intervention. Never identify a survivor by PID or filename alone.

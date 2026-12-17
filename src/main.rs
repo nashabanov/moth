@@ -69,6 +69,8 @@ enum Command {
     #[cfg(target_os = "macos")]
     #[command(name = "__tunnel-worker", hide = true)]
     TunnelWorker,
+    #[command(name = "__proxy-worker", hide = true)]
+    ProxyWorker,
     #[command(name = "__daemon", hide = true)]
     DaemonWorker,
     #[command(name = "__menu", hide = true)]
@@ -257,6 +259,8 @@ async fn run(command: Option<Command>) -> Result<u8, String> {
         }
         #[cfg(target_os = "macos")]
         Some(Command::TunnelWorker) => return Ok(moth_daemon::tunnel_worker().await),
+        Some(Command::ProxyWorker) if moth_user_paths::uid() == 0 => return Ok(77),
+        Some(Command::ProxyWorker) => return Ok(moth_daemon::proxy_worker().await),
         Some(Command::Daemon { command }) => {
             let request = match command {
                 DaemonCommand::Up => {

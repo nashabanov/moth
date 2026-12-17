@@ -17,7 +17,7 @@ jobs:
       - name: Verify the tagged package and helper pin
         run: |
           test -f "dist/moth-${GITHUB_REF_NAME#v}-macos-arm64.tar.gz"
-          sh tests/packaging/macos-archive.sh dist
+          sh tests/packaging/cli-release.sh dist "${GITHUB_REF_NAME#v}"
       - name: Build and verify the ad hoc signed menu ZIP and checksum
         run: |
           scripts/build-macos-menu.sh --dist dist

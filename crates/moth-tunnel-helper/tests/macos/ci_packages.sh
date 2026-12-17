@@ -9,10 +9,21 @@ cd "$repo"
 export HOMEBREW_NO_AUTO_UPDATE=1
 # Exercise the stable formula against this candidate before its public tag exists.
 git clone -q --no-local "$repo" "$work/source"
-git -C "$work/source" tag -f v0.1.0
+candidate=$(git rev-parse HEAD)
+test "$(git -C "$work/source" rev-parse HEAD)" = "$candidate"
 git clone -q --no-local "$repo" "$work/tap"
-sed -i '' -e "s|https://github.com/nashabanov/moth.git|file://$work/source|" \
-    -e 's/, tag: /, using: :git, tag: /' "$work/tap/Formula/moth.rb"
+python3 - "$work/tap/Formula/moth.rb" "$work/source" "$candidate" <<'PYTHON'
+from pathlib import Path
+import sys
+
+formula, source, revision = sys.argv[1:]
+path = Path(formula)
+text = path.read_text()
+stable = '  url "https://github.com/nashabanov/moth.git", tag: "v0.1.0"'
+assert text.count(stable) == 1
+url = f'  url "{Path(source).as_uri()}", using: :git, revision: "{revision}"'
+path.write_text(text.replace(stable, url + '\n  version "0.1.0"'))
+PYTHON
 git -C "$work/tap" -c user.name=fixture -c user.email=fixture@example.invalid commit -qam 'Use local release candidate'
 brew tap nashabanov/moth "$work/tap"
 brew trust --formula nashabanov/moth/moth nashabanov/moth/moth-xray

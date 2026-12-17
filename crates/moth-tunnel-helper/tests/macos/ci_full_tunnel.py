@@ -202,9 +202,11 @@ def route_replacement(directory, interface, status):
     packets = subprocess.check_output(["/usr/sbin/tcpdump", "-r", str(trace), "-w", "-",
                                       f"udp and dst host {V4} and dst port 40771"], timeout=4)
     assert control in packets, "physical capture missed the direct positive control"
-    assert not any(packet in packets for sent, packet in sends if sent <= connected_samples[-1]), (
-        "direct datagram preceded a confirmed connected status")
-    print("route replacement: checked direct packets against confirmed readiness", flush=True)
+    prior = [packet for sent, packet in sends if sent <= connected_samples[-1]]
+    direct = sum(packet in packets for packet in prior)
+    print(f"route replacement: {len(connected_samples)} ready samples, {len(prior)} sends "
+          f"before last confirmed readiness, {direct} direct, positive control captured", flush=True)
+    return direct
 
 
 def profile_environment(directory):
@@ -230,6 +232,32 @@ def proxy_without_helper(directory):
         finally:
             daemon.terminate()
             daemon.wait(timeout=15)
+
+
+def competing_clients(env, cli, status):
+    sys.path.insert(0, str(Path(os.environ["GITHUB_WORKSPACE"]) / "tests/fixtures"))
+    from verification_workflow import Terminal
+
+    serving = status()
+    dashboard = Terminal(CLI, [], env)
+    try:
+        dashboard.expect(b"moth tunnel down")
+        dashboard.send(b"d")
+        dashboard.expect(b"Use moth tunnel down")
+        for args in (("down",), ("up", "lab")):
+            assert cli(*args, check=False).returncode == 1
+        menu = subprocess.run([CLI, "__menu"], env=env, input='{"version":1,"action":"refresh"}\n',
+                              capture_output=True, text=True, check=True, timeout=8)
+        view = json.loads(menu.stdout)
+        assert view["state"] == "Connected" and not view["disconnect"] and not view["selectable"]
+        dashboard.send(b"q")
+        assert dashboard.child.wait(timeout=5) == 0
+    finally:
+        dashboard.close()
+    current = status()
+    assert current["tunnel"] and current["phase"] == "connected"
+    assert current["generation"] == serving["generation"]
+    print("proxy commands denied, tunnel guidance and menu controls verified", flush=True)
 
 
 def trial(directory, scenario):
@@ -261,6 +289,13 @@ def trial(directory, scenario):
                    "198.51.100.44/31", value, "-ifp", interface)
     try:
         wait(status)
+        if scenario in ("engine", "helper"):
+            # Distinguish the retired tunnel from an older same-name failure.
+            with socket.socket() as occupied:
+                occupied.bind(("127.0.0.1", 1080))
+                occupied.listen()
+                assert cli("up", "lab", check=False).returncode == 1
+                assert "lab · Connect ·" in cli("logs").stdout
         finished = threading.Event()
         observed_inventory = []
         def observe_start():
@@ -296,6 +331,8 @@ def trial(directory, scenario):
             commit_trial(dns=ipaddress.ip_address(DNS), peer=PEER)
         assert up.returncode == 0, up.stderr
         assert status()["phase"] == "connected"
+        if scenario == "down" and "MOTH_RIG_CLI" not in env:
+            competing_clients(env, cli, status)
         trace = directory / "link.pcap"
         observer = capture(trace, interface)
         try:
@@ -341,8 +378,27 @@ def trial(directory, scenario):
         finally:
             stop_capture(observer)
         assert_capture(trace)
+        if scenario == "daemon":
+            worker = int(run("pgrep", "-P", str(daemon.pid)))
+            engine = int(run("pgrep", "-P", str(worker), "-x", "xray"))
+            endpoint = directory / "run/control.sock"
+            inode = endpoint.stat().st_ino
+            daemon.kill()
+            daemon.wait(timeout=5)
+            unavailable = cli("status", "--json", check=False)
+            assert unavailable.returncode != 0 and not unavailable.stdout
+            def gone():
+                result = subprocess.run(["ps", "-p", f"{worker},{engine}", "-o", "pid="],
+                                        capture_output=True, timeout=3)
+                return result.returncode == 1 and not result.stdout.strip() and snapshot() == baseline
+            wait(gone, 45)
+            assert endpoint.stat().st_ino == inode
+            exchanges(False)
+            print("daemon loss: control unavailable, worker and engine gone, delivery and inventory restored",
+                  flush=True)
+            return
         if scenario == "route-replacement":
-            route_replacement(directory, interface, status)
+            direct = route_replacement(directory, interface, status)
         elif scenario == "down":
             cli("tunnel", "down")
         elif scenario == "engine":
@@ -382,9 +438,20 @@ def trial(directory, scenario):
             assert route(PEER)["gateway"] == "192.168.247.3", "helper overwrote the new gateway"
             gateway("192.168.247.2")
             gateway_changed = False
+        if scenario in ("engine", "helper"):
+            latest = cli("logs").stdout
+            assert latest.startswith("lab · Tunnel ·") and "System tunnel ready" in latest
+            assert "Cleanup complete" in latest
+            assert any(message in latest for message in (
+                "Xray stopped unexpectedly", "Lost the tunnel helper connection",
+                "Could not verify dual-stack forwarding"))
+            print(f"{scenario}: latest tunnel failure and cleanup retained", flush=True)
         cli("tunnel", "down")
         wait(lambda: snapshot() == baseline)
         exchanges(False)
+        if scenario == "route-replacement":
+            print("route replacement: ordinary delivery and baseline inventory restored", flush=True)
+            assert direct == 0, "direct datagram preceded a confirmed connected status"
         print(f"{scenario}: detached CLI, forwarding, capture and restoration verified", flush=True)
     finally:
         if carrier_removed:
@@ -393,8 +460,9 @@ def trial(directory, scenario):
             gateway("192.168.247.2")
         if scenario == "link":
             qmp("set_link", name="peer", up=True)
-        cli("tunnel", "down", check=False)
-        daemon.terminate()
+        if daemon.poll() is None:
+            cli("tunnel", "down", check=False)
+            daemon.terminate()
         daemon.wait(timeout=15)
 
 
@@ -425,7 +493,9 @@ if __name__ == "__main__":
             cases = ("down",)
             if not package:
                 characterize_host_routes()
-                cases += ("engine", "helper", "stall", "link", "gateway", "carrier", "route-replacement")
+                cases += ("engine", "helper", "daemon", "stall", "link", "gateway", "carrier")
+                # Each insertion starts with fresh ownership, labels and baseline inventory.
+                cases += ("route-replacement",) * 3
             for case in cases:
                 with tempfile.TemporaryDirectory(dir="/private/tmp") as tmp:
                     trial(Path(tmp), case)

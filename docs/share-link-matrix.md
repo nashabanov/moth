@@ -1,6 +1,6 @@
 # Share-link compatibility evidence
 
-Moth imports one named, self-contained VLESS or Trojan client. This inventory applies to Xray 26.11.9, revision [676eaf6](https://github.com/XTLS/Xray-core/tree/676eaf66f8f05d4d558ee7a74b4736623d3feeb9). The initial release covered 28 transport, security, mode and flow combinations. The fixture retains those cases and exercises the additions through the same editor.
+Moth imports one named, self-contained VLESS or Trojan client. This inventory applies to Xray 26.11.9, revision [676eaf6](https://github.com/XTLS/Xray-core/tree/676eaf66f8f05d4d558ee7a74b4736623d3feeb9). The original test fixture covered 28 transport, security, mode and flow combinations. The fixture retains those cases and exercises the additions through the same editor.
 
 ## Reference mappings
 

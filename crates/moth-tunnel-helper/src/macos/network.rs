@@ -42,6 +42,7 @@ pub(super) struct ActiveNetwork {
     _resolver: Resolver,
     notifications: OwnedFd,
     interface: String,
+    index: i32,
 }
 
 fn route_notifications() -> io::Result<OwnedFd> {
@@ -58,6 +59,75 @@ fn route_notifications() -> io::Result<OwnedFd> {
         return Err(io::Error::last_os_error());
     }
     Ok(socket)
+}
+
+// A successful unscoped gateway host route has no more-specific tunnel
+// override. Revoke immediately. Scoped routes can carry the outer connection.
+fn foreign_host_route(message: &[u8], tunnel: i32) -> bool {
+    use std::mem::{offset_of, size_of};
+    if message.len() < size_of::<libc::rt_msghdr>()
+        || !matches!(i32::from(message[3]), libc::RTM_ADD | libc::RTM_CHANGE)
+    {
+        return false;
+    }
+    // Read native fields without casting the potentially unaligned socket buffer.
+    let field = |start: usize| i32::from_ne_bytes(message[start..start + 4].try_into().unwrap());
+    let offset = offset_of!(libc::rt_msghdr, rtm_index);
+    let index = u16::from_ne_bytes([message[offset], message[offset + 1]]);
+    let flags = field(offset_of!(libc::rt_msghdr, rtm_flags));
+    let required = libc::RTF_UP | libc::RTF_HOST | libc::RTF_GATEWAY;
+    let excluded = libc::RTF_IFSCOPE
+        | libc::RTF_WASCLONED
+        | libc::RTF_LOCAL
+        | libc::RTF_BROADCAST
+        | libc::RTF_MULTICAST;
+    i32::from(index) != tunnel
+        && field(offset_of!(libc::rt_msghdr, rtm_errno)) == 0
+        && flags & required == required
+        && flags & excluded == 0
+}
+
+// Process already queued route events together. Starting a separate netstat
+// for every earlier notification can delay revocation behind stale events.
+fn needs_inventory(notifications: &OwnedFd, index: i32) -> io::Result<bool> {
+    let mut changed = false;
+    // Bound the batch so a busy routing socket cannot starve a stop request.
+    for _ in 0..64 {
+        let mut header = [0u8; size_of::<libc::rt_msghdr>()];
+        // SAFETY: recv writes at most header.len() bytes into the live buffer.
+        // PF_ROUTE discards the unused remainder of this one message.
+        let n = unsafe {
+            libc::recv(
+                notifications.as_raw_fd(),
+                header.as_mut_ptr().cast(),
+                header.len(),
+                libc::MSG_DONTWAIT,
+            )
+        };
+        if n < 0 {
+            let error = io::Error::last_os_error();
+            if error.kind() == io::ErrorKind::WouldBlock {
+                break;
+            }
+            return Err(error);
+        }
+        if n < 4
+            || i32::from(header[2]) != libc::RTM_VERSION
+            || foreign_host_route(&header[..n as usize], index)
+        {
+            return Err(super::invalid());
+        }
+        changed |= matches!(
+            i32::from(header[3]),
+            libc::RTM_ADD
+                | libc::RTM_CHANGE
+                | libc::RTM_DELETE
+                | libc::RTM_NEWADDR
+                | libc::RTM_DELADDR
+                | libc::RTM_IFINFO
+        );
+    }
+    Ok(changed)
 }
 
 impl ActiveNetwork {
@@ -87,25 +157,7 @@ impl ActiveNetwork {
             if fds[0].revents != 0 {
                 return Ok(());
             }
-            let mut prefix = [0u8; 4];
-            // SAFETY: recv writes at most four bytes. PF_ROUTE is a message
-            // socket; the remainder is discarded. Only the common header
-            // version and type are needed to trigger a fresh kernel inventory.
-            if unsafe { libc::recv(fds[1].fd, prefix.as_mut_ptr().cast(), prefix.len(), 0) } != 4 {
-                return Err(super::invalid());
-            }
-            if i32::from(prefix[2]) != libc::RTM_VERSION {
-                return Err(super::invalid());
-            }
-            if matches!(
-                i32::from(prefix[3]),
-                libc::RTM_ADD
-                    | libc::RTM_CHANGE
-                    | libc::RTM_DELETE
-                    | libc::RTM_NEWADDR
-                    | libc::RTM_DELADDR
-                    | libc::RTM_IFINFO
-            ) {
+            if needs_inventory(&self.notifications, self.index)? {
                 verify_coverage(&self.interface, Instant::now() + Duration::from_secs(2))?;
             }
         }
@@ -428,6 +480,7 @@ pub(super) fn commit(
         _resolver: resolver,
         notifications,
         interface: name.to_owned(),
+        index,
     })
 }
 
@@ -437,6 +490,56 @@ mod tests {
 
     fn missing(inventory: &str) -> io::Result<std::collections::BTreeSet<ipnet::IpNet>> {
         uncovered(&routing_table(inventory)?, "utun4")
+    }
+
+    #[test]
+    fn a_confirmed_foreign_host_route_revokes_without_waiting_for_inventory() {
+        use std::mem::{offset_of, size_of};
+        let mut message = [0u8; size_of::<libc::rt_msghdr>()];
+        message[2] = libc::RTM_VERSION as u8;
+        message[3] = libc::RTM_ADD as u8;
+        let index = offset_of!(libc::rt_msghdr, rtm_index);
+        message[index..index + 2].copy_from_slice(&4u16.to_ne_bytes());
+        let flags = offset_of!(libc::rt_msghdr, rtm_flags);
+        let host = libc::RTF_UP | libc::RTF_HOST | libc::RTF_GATEWAY;
+        for (bits, conflict) in [
+            (host, true),
+            (host | libc::RTF_IFSCOPE, false),
+            (host | libc::RTF_WASCLONED, false),
+            (host & !libc::RTF_HOST, false),
+        ] {
+            message[flags..flags + 4].copy_from_slice(&bits.to_ne_bytes());
+            assert_eq!(foreign_host_route(&message, 7), conflict);
+            assert!(!foreign_host_route(&message, 4));
+        }
+        message[flags..flags + 4].copy_from_slice(&host.to_ne_bytes());
+        message[3] = libc::RTM_CHANGE as u8;
+        assert!(foreign_host_route(&message, 7));
+        let (sender, listener) = std::os::unix::net::UnixDatagram::pair().unwrap();
+        let listener = OwnedFd::from(listener);
+        sender
+            .send(&[4, 0, message[2], libc::RTM_IFINFO as u8])
+            .unwrap();
+        sender.send(&message).unwrap();
+        assert!(
+            needs_inventory(&listener, 7).is_err(),
+            "queued host conflict delayed behind inventory"
+        );
+        assert!(!needs_inventory(&listener, 7).unwrap());
+        sender
+            .send(&[4, 0, message[2], libc::RTM_IFINFO as u8])
+            .unwrap();
+        assert!(needs_inventory(&listener, 7).unwrap());
+        // An unscoped host gateway without an interface attribution
+        // cannot establish that the route belongs to the tunnel.
+        message[index..index + 2].fill(0);
+        assert!(foreign_host_route(&message, 7));
+        message[3] = libc::RTM_DELETE as u8;
+        assert!(!foreign_host_route(&message, 7));
+        message[3] = libc::RTM_ADD as u8;
+        message[offset_of!(libc::rt_msghdr, rtm_errno)] = 1;
+        assert!(!foreign_host_route(&message, 7));
+        assert!(!foreign_host_route(&message[..4], 7));
     }
 
     #[test]

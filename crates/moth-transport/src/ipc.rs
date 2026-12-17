@@ -1245,6 +1245,36 @@ mod tunnel_protocol_tests {
     }
 }
 
+/// Only exchanged over a private socketpair with the session's own worker.
+#[derive(Serialize, Deserialize)]
+pub enum ProxyUpdate {
+    Preflight,
+    Event(moth_core::lifecycle::Event),
+    Drained,
+}
+
+pub async fn send_proxy_input(w: &mut (impl AsyncWrite + Unpin), input: Input) -> Result<()> {
+    write_request(w, &Request::Up(input)).await
+}
+
+pub async fn receive_proxy_input(r: &mut (impl AsyncRead + Unpin)) -> Result<Input> {
+    match read_request(r).await? {
+        Request::Up(input) => Ok(input),
+        _ => Err(Error::InvalidFrame),
+    }
+}
+
+pub async fn send_proxy_update(
+    w: &mut (impl AsyncWrite + Unpin),
+    update: ProxyUpdate,
+) -> Result<()> {
+    write_json(w, &update).await
+}
+
+pub async fn receive_proxy_update(r: &mut (impl AsyncRead + Unpin)) -> Result<ProxyUpdate> {
+    read_json(r).await
+}
+
 /// Private worker socketpair. The pinned input uses the same bounds and checks as client IPC.
 pub async fn send_tunnel_input(w: &mut (impl AsyncWrite + Unpin), input: Input) -> Result<()> {
     write_request(w, &Request::TunnelUp(input)).await

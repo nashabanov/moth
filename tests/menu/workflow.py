@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import select
 import shlex
+import shutil
 import socket
 import subprocess
 import sys
@@ -14,7 +15,8 @@ import time
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "fixtures"))
 from terminal import trial
-from verification_workflow import Terminal, credentials, peer, port, run
+from verification_workflow import Terminal, credentials, peer, port, process, process_with_env, run
+from release_recovery import drained
 
 
 def exercise(root, stack):
@@ -101,6 +103,47 @@ touch "$0.closed"
     with socket.socket() as check:
         assert check.connect_ex(("127.0.0.1", shared)) != 0
     cli("daemon", "down")
+    assert not (root / "run/control.sock").exists()
+    # Hold the TUI candidate before handoff while a native click drains both owners.
+    gate = root / "hold"
+    wrapper = root / "xray"
+    wrapper.write_text(f"""#!/bin/sh
+if [ "$2" = "-test" ] && [ -f "{gate}" ]; then
+    touch "{root}/validating"
+    exec sleep 8
+fi
+exec {shlex.quote(shutil.which("xray"))} "$@"
+""")
+    wrapper.chmod(0o700)
+    with process_with_env(binary, dict(env, PATH=str(root) + ":" + env["PATH"])) as daemon:
+        cli("up", "office")
+        serving = status()["generation"]
+        race = Terminal(binary, [], env)
+        stack.callback(race.close)
+        race.expect(b"Connected to office")
+        gate.touch()
+        race.send(b"/home\r")
+        race.expect(b"> home")
+        race.send(b"\r")
+        race.expect(b"Switching to home")
+        limit = time.monotonic() + 3
+        while not (root / "validating").exists():
+            assert time.monotonic() < limit
+            time.sleep(.02)
+        assert run(binary, "up", "office", env=env).returncode == 1
+        assert status()["generation"] == serving
+        with process(binary, "up", "home", env=env) as joined:
+            assert launch("disconnect").wait(timeout=8) == 0
+            assert joined.wait(timeout=5) == 1
+        race.expect(b"Disconnected")
+        race.send(b"q")
+        assert race.child.wait(timeout=5) == 0
+        final = status()
+        assert final["phase"] == "disconnected" and not final["outstanding"]
+        drained(root, shared)
+        cli("daemon", "down")
+        assert daemon.wait(timeout=5) == 0
+    gate.unlink()
     assert not (root / "run/control.sock").exists()
     if os.environ.get("MOTH_TEST_HOMEBREW") == "1":
         assert launch("activate").wait(timeout=20) == 0

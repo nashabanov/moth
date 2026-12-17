@@ -35,12 +35,17 @@ The companion SHALL list every saved profile by name, mark the active revision a
 
 ### Requirement: MB-004 Profile selection
 
-Selecting a saved revision SHALL request activation through shared connection control if disconnected, switch if another revision is active and preserve an identical ready session.
+In proxy mode, selecting a saved revision SHALL request activation through shared connection control if disconnected, switch if another revision is active and preserve an identical ready session.
 
 #### Scenario: Connect, switch and select again
 
 - **WHEN** a user selects A while disconnected, then selects B after A connects, then selects B again after B connects
 - **THEN** independent status reads show A followed by B, and the final selection preserves B's generation without reconnecting.
+
+#### Scenario: Observe a tunnel
+
+- **WHEN** a system tunnel owns the daemon
+- **THEN** keep proxy selection disabled and direct tunnel management to the CLI.
 
 ### Requirement: MB-006 Open in terminal
 
@@ -53,7 +58,7 @@ Open in Terminal SHALL launch the interactive Moth TUI in the user's terminal.
 
 ### Requirement: MB-007 Disconnect
 
-Disconnect SHALL submit the shared disconnect action for an active connection and SHALL be disabled when disconnected.
+Disconnect SHALL submit the shared disconnect action for a ready proxy and SHALL be disabled when disconnected or when a tunnel owns the session.
 
 #### Scenario: Disconnect a ready session
 

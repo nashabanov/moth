@@ -255,6 +255,7 @@ fn failure(mode: &str, stage: &str) {
         let log = f.command().args(["logs", "fixture"]).output().unwrap();
         assert!(log.status.success());
         let history = String::from_utf8(log.stdout).unwrap();
+        assert_eq!(history.matches(expected).count(), 1);
         for message in [&text, &history] {
             assert!(message.contains(expected), "{message}");
             assert!(
@@ -763,6 +764,60 @@ fn explicit_daemon_preserves_then_drains_proxy_and_allows_restart() {
     assert_eq!(f.status()["phase"], "connected");
 }
 
+fn interrupt_waiter(client: Child) {
+    assert!(
+        Command::new("/bin/kill")
+            .args(["-INT", &client.id().to_string()])
+            .status()
+            .unwrap()
+            .success()
+    );
+    assert_eq!(client.wait_with_output().unwrap().status.code(), Some(130));
+}
+
+#[test]
+fn interrupted_up_waiter_leaves_validation_under_daemon_control() {
+    let f = Fixture::new();
+    let port = new_port();
+    let up = start_session(&f, &f.config(port), "paused", false);
+    wait_for(&f.0.join("validating"));
+    let generation = f.status()["generation"].clone();
+    interrupt_waiter(up);
+    assert_eq!(f.status()["phase"], "connecting");
+    assert!(f.command().arg("down").output().unwrap().status.success());
+    fs::write(f.0.join("resume"), b"").unwrap();
+    let status = f.status();
+    assert_eq!(status["generation"], generation);
+    assert_eq!(status["phase"], "disconnected");
+    assert_eq!(status["outstanding"], serde_json::json!([]));
+    assert!(!f.0.join("launches").exists());
+    assert!(TcpListener::bind(("127.0.0.1", port)).is_ok());
+}
+
+#[test]
+fn interrupted_down_waiter_leaves_drain_joinable() {
+    let f = Fixture::new();
+    let port = new_port();
+    let mut up = start_session(&f, &f.config(port), "owner-loss-drain", false);
+    assert!(wait(&mut up).success());
+    let first = f
+        .command()
+        .arg("down")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    wait_for(&f.0.join("draining"));
+    assert_eq!(f.status()["phase"], "disconnecting");
+    interrupt_waiter(first);
+    assert!(f.command().arg("down").output().unwrap().status.success());
+    let status = f.status();
+    assert_eq!(status["phase"], "disconnected");
+    assert_eq!(status["outstanding"], serde_json::json!([]));
+    assert!(f.0.join("run/control.sock").exists());
+    assert!(TcpListener::bind(("127.0.0.1", port)).is_ok());
+}
+
 #[test]
 fn shutdown_survives_interrupted_client_and_joins_waiters() {
     let f = Fixture::new();
@@ -783,14 +838,7 @@ fn shutdown_survives_interrupted_client_and_joins_waiters() {
         assert!(Instant::now() < deadline);
         std::thread::sleep(Duration::from_millis(10));
     }
-    assert!(
-        Command::new("/bin/kill")
-            .args(["-INT", &first.id().to_string()])
-            .status()
-            .unwrap()
-            .success()
-    );
-    assert_eq!(first.wait_with_output().unwrap().status.code(), Some(130));
+    interrupt_waiter(first);
     assert!(
         !f.command()
             .args(["daemon", "up"])
@@ -990,4 +1038,132 @@ fn menu_limits_input_and_separates_catalog_errors_from_control() {
         "Invalid menu request. Reopen Moth."
     );
     assert!(!f.0.join("run/control.sock").exists());
+}
+
+#[test]
+fn active_daemon_crash_releases_only_its_proxy() {
+    crash_at("owner-loss");
+}
+
+#[test]
+fn daemon_crash_during_validation_reaps_the_validator() {
+    crash_at("owner-loss-validation");
+}
+
+#[test]
+fn daemon_crash_during_drain_still_reaps_an_unresponsive_child() {
+    crash_at("owner-loss-drain");
+}
+
+#[test]
+fn daemon_crash_releases_serving_and_staged_proxy_owners() {
+    crash_at("owner-loss-switch");
+    crash_at("owner-loss-ping");
+}
+
+fn crash_at(mode: &str) {
+    let f = Fixture::new();
+    let decoy = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = new_port();
+    let mut client = start_session(&f, &f.config(port), mode, false);
+    if mode == "owner-loss-validation" {
+        wait_for(&f.0.join("validating"));
+    } else {
+        assert!(wait(&mut client).success());
+        assert_eq!(f.status()["phase"], "connected");
+        if matches!(mode, "owner-loss-switch" | "owner-loss-ping") {
+            let store = moth_profiles::catalog::Store::open(f.0.join("catalog")).unwrap();
+            let path = toml::Value::String(f.0.join("input.json").to_str().unwrap().into());
+            let document =
+                format!("[profiles.fixture]\nfile={path}\n[profiles.second]\nfile={path}\n");
+            store.save(&store.named().unwrap(), &document).unwrap();
+            fs::write(f.0.join("mode"), "owner-loss-candidate").unwrap();
+            let operation = if mode == "owner-loss-switch" {
+                "up"
+            } else {
+                "ping"
+            };
+            client = f
+                .command()
+                .args([operation, "second"])
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap();
+            wait_for(&f.0.join("validating"));
+            assert_eq!(f.status()["name"], "fixture");
+        }
+        if mode == "owner-loss-drain" {
+            client = f
+                .command()
+                .arg("down")
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap();
+            wait_for(&f.0.join("draining"));
+        }
+    }
+    let socket = f.0.join("run/control.sock");
+    let mut leases = vec![fs::File::open(f.0.join("engine.lease")).unwrap()];
+    if matches!(mode, "owner-loss-switch" | "owner-loss-ping") {
+        leases.push(fs::File::open(f.0.join("candidate.lease")).unwrap());
+    }
+    for lease in &leases {
+        assert!(matches!(
+            lease.try_lock(),
+            Err(fs::TryLockError::WouldBlock)
+        ));
+    }
+    f.signal_daemon("-KILL").unwrap();
+    assert_eq!(wait(&mut client).success(), mode == "owner-loss");
+    let deadline = Instant::now() + Duration::from_secs(6);
+    let mut released = false;
+    while Instant::now() < deadline {
+        if TcpListener::bind(("127.0.0.1", port)).is_ok()
+            && !fs::read_dir(&f.0)
+                .unwrap()
+                .flatten()
+                .any(|e| e.file_name().to_string_lossy().starts_with("moth-config-"))
+            && leases.iter().all(|lease| lease.try_lock().is_ok())
+        {
+            released = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let status = f.command().args(["status", "--json"]).output().unwrap();
+    assert!(!status.status.success() && status.stdout.is_empty());
+    assert!(std::net::TcpStream::connect(decoy.local_addr().unwrap()).is_ok());
+    // This test owns the private runtime. The client must preserve the refused socket.
+    fs::remove_file(socket).unwrap();
+    assert!(
+        released,
+        "proxy listener or private snapshot survived daemon loss"
+    );
+}
+
+#[test]
+fn cleanup_preserves_a_replaced_snapshot_until_explicit_retry() {
+    let f = Fixture::new();
+    let mut up = start_session(&f, &f.config(new_port()), "trojan", false);
+    assert!(wait(&mut up).success());
+    let path = fs::read_dir(&f.0)
+        .unwrap()
+        .flatten()
+        .find(|e| e.file_name().to_string_lossy().starts_with("moth-config-"))
+        .unwrap()
+        .path();
+    let other = f.0.join("unrelated");
+    fs::write(&other, "independent").unwrap();
+    fs::rename(other, &path).unwrap();
+    let result = f.command().arg("down").output().unwrap();
+    assert_eq!(
+        fs::read_to_string(&path).as_deref().ok(),
+        Some("independent")
+    );
+    assert_eq!(result.status.code(), Some(1));
+    assert_eq!(f.status()["cleanup_failed"], true);
+    fs::remove_file(path).unwrap();
+    assert!(f.command().arg("down").output().unwrap().status.success());
+    assert_eq!(f.status()["outstanding"], serde_json::json!([]));
+    assert!(f.stop_daemon("-TERM"));
 }

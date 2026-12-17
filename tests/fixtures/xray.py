@@ -1,5 +1,6 @@
 #!/usr/bin/python3
 """Synthetic engine for daemon lifecycle tests."""
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -10,6 +11,11 @@ import time
 
 root = Path.cwd()
 mode = (root / "mode").read_text()
+if mode.startswith("owner-loss"):
+    # A broken supervisor must not leave the fixture running after the test.
+    signal.alarm(12)
+    lease = (root / ("candidate.lease" if mode == "owner-loss-candidate" else "engine.lease")).open("a")
+    fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
 
 def exit_after_closing(connection):
@@ -24,7 +30,7 @@ if sys.argv[1] == "version":
     sys.exit(0)
 config = json.loads(Path(sys.argv[-1]).read_bytes())
 if "-test" in sys.argv:
-    if mode == "paused":
+    if mode in ("paused", "owner-loss-validation", "owner-loss-candidate"):
         (root / "validating").touch()
         while not (root / "resume").exists():
             time.sleep(0.01)
@@ -51,6 +57,8 @@ if mode in ("foreign", "foreign-after-launch"):
     time.sleep(30)
 if mode == "delay":
     time.sleep(0.15)
+if mode == "owner-loss-drain":
+    signal.signal(signal.SIGTERM, lambda *_: (root / "draining").touch())
 if mode == "ignore":
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
     sys.stderr.write("fixture-secret" * 100000)
