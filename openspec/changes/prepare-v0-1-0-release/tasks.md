@@ -9,12 +9,12 @@ See [local and hosted results](verification.md) for partial evidence on open tas
 - [x] 1.1 Record candidate identity and fixture baselines. Reproduce A6/A10/A14 proxy crashes and retries using current CLI barriers. Account for each survivor and verify decoys untouched.
 - [x] 1.2 Run isolated installation and full dual-stack cases A5–A7/A14 including route replacement. Attach ordered capture, status and restored inventory for 02 and 08.
 - [ ] 1.3 Run A1/A2/A8 on controlled hardware. Record power, association, boot and independent recovery evidence per mode.
-- [ ] 1.4 Run A3/A4/A9/A10 with peer and acquisition barriers. Verify cancellation, time bounds, late responses and resource release.
+- [x] 1.4 Run A3/A4/A9/A10 with peer and acquisition barriers. Verify cancellation, time bounds, late responses and resource release.
 - [x] 1.5 Exercise A11/A12 across all clients. Verify generation ordering, drain counts and tunnel guidance for 07. Document observed limitations.
 
 ## 2. Verify candidate distribution
 
-- [ ] 2.1 Exercise A13 and pre-tag D1–D5 on clean targets. Record substitutions, reinstall, uncertain setup recovery, dependency selection and final removal evidence for 04 and 09.
+- [ ] 2.1 Exercise A13 and pre-tag D1–D5 on clean targets. Record substitutions, reinstall, uncertain setup recovery, dependency selection and final removal evidence for 04 and 09. The staged cycles passed. Finish saved-profile continuity, interactive setup and fresh-user menu checks.
 - [x] 2.2 Check both candidate archive pairs and rejection of altered copies. Attach version, helper pin, signature and menu workflow results.
 
 ## 3. Prepare public material and pre-tag decision

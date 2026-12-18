@@ -12,7 +12,8 @@ git clone -q --no-local "$repo" "$work/source"
 candidate=$(git rev-parse HEAD)
 test "$(git -C "$work/source" rev-parse HEAD)" = "$candidate"
 git clone -q --no-local "$repo" "$work/tap"
-python3 - "$work/tap/Formula/moth.rb" "$work/source" "$candidate" <<'PYTHON'
+for formula in moth moth-menu; do
+python3 - "$work/tap/Formula/$formula.rb" "$work/source" "$candidate" <<'PYTHON'
 from pathlib import Path
 import sys
 
@@ -24,9 +25,10 @@ assert text.count(stable) == 1
 url = f'  url "{Path(source).as_uri()}", using: :git, revision: "{revision}"'
 path.write_text(text.replace(stable, url + '\n  version "0.1.0"'))
 PYTHON
+done
 git -C "$work/tap" -c user.name=fixture -c user.email=fixture@example.invalid commit -qam 'Use local release candidate'
 brew tap nashabanov/moth "$work/tap"
-brew trust --formula nashabanov/moth/moth nashabanov/moth/moth-xray
+brew trust --formula nashabanov/moth/moth-menu nashabanov/moth/moth nashabanov/moth/moth-xray
 scripts/build-macos-tunnel.sh debug
 old_cli="$repo/target/debug/moth"
 directory=/Library/PrivilegedHelperTools/org.moth.tunnel
@@ -34,6 +36,28 @@ plist=/Library/LaunchDaemons/org.moth.tunnel.plist
 absent() {
     test ! -e "$directory" && test ! -e "$plist" && ! launchctl print system/org.moth.tunnel >/dev/null 2>&1
 }
+menu=nashabanov/moth/moth-menu
+prefix=$(brew --prefix)
+app="$prefix/opt/moth-menu/libexec/Moth.app"
+swiftc -parse-as-library tests/menu/Package.swift -o "$work/launch"
+menu_only() {
+    test ! -e "$prefix/bin/moth" && test ! -L "$prefix/bin/moth" || return 1
+    brew test "$menu"
+    "$work/launch" "$app"
+    absent
+}
+brew install "$menu"
+menu_only
+brew reinstall "$menu"
+menu_only
+echo "Menu-only installation, launch and reinstall verified"
+
+qualify() {
+    absent
+    (cd "$rig" && MOTH_RIG_CLI="$cli" MOTH_RIG_ENGINE_DIR="$engine" python3 ci_full_tunnel.py)
+    absent
+}
+
 for channel in homebrew archive cargo; do
     absent
     case "$channel" in
@@ -56,8 +80,7 @@ for channel in homebrew archive cargo; do
     esac
     absent
     echo "$channel: fresh user package installed"
-    (cd "$rig" && MOTH_RIG_CLI="$cli" MOTH_RIG_ENGINE_DIR="$engine" python3 ci_full_tunnel.py)
-    absent
+    qualify
     # Keep both candidate images for independent inspection across retries.
     # A reported partial activation or release may require an explicit retry.
     manage() {
@@ -102,11 +125,43 @@ for channel in homebrew archive cargo; do
     installed_matches "$cli"
     manage "$cli" uninstall
     absent
+    manage "$cli" uninstall
+    absent
     trap - EXIT
     case "$channel" in
-        homebrew) brew uninstall nashabanov/moth/moth nashabanov/moth/moth-xray ;;
+        homebrew)
+            brew reinstall nashabanov/moth/moth-xray
+            brew test nashabanov/moth/moth-xray
+            brew reinstall nashabanov/moth/moth
+            brew test nashabanov/moth/moth
+            "$work/launch" "$app" ;;
+        archive)
+            rm -r "$work/moth-0.1.0-macos-arm64"
+            tar -xzf "$work/assets/moth-0.1.0-macos-arm64.tar.gz" -C "$work" ;;
+        cargo)
+            if scripts/install-macos-source.sh "$work/cargo"; then exit 1; fi
+            cargo uninstall --root "$work/cargo" moth moth-tunnel-helper
+            scripts/install-macos-source.sh "$work/reinstall"
+            cli="$work/reinstall/bin/moth" ;;
+    esac
+    qualify
+    echo "$channel: proxy and tunnel after reinstall verified"
+    case "$channel" in
+        homebrew)
+            brew uninstall nashabanov/moth/moth
+            menu_only
+            brew uninstall "$menu"
+            test ! -e "$prefix/opt/moth-menu"
+            test ! -L "$prefix/opt/moth-menu"
+            # Homebrew may autoremove the dependency with the last client.
+            if test -e "$engine/xray"; then
+                brew uninstall nashabanov/moth/moth-xray
+            fi
+            test ! -e "$prefix/opt/moth-xray"
+            test ! -L "$prefix/opt/moth-xray"
+            test ! -e "$prefix/Cellar/moth-xray" ;;
         archive) rm -r "$work/moth-0.1.0-macos-arm64" ;;
-        cargo) cargo uninstall --root "$work/cargo" moth moth-tunnel-helper ;;
+        cargo) cargo uninstall --root "$work/reinstall" moth moth-tunnel-helper ;;
     esac
     test ! -e "$cli"
     echo "$channel: interrupted service upgrade reconciled and removal verified"

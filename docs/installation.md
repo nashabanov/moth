@@ -58,6 +58,6 @@ With the standalone CLI, run `moth daemon down`. If you enrolled the privileged 
 | CLI archive | Remove the extracted version directory and its PATH entry. |
 | Source | Run `cargo uninstall --root "$HOME/.local/opt/moth-0.1.0" moth moth-tunnel-helper` for the example root. Remove the PATH entry. Cargo can leave metadata and an empty bin directory. Remove the dedicated root only after checking its contents. |
 
-Remove the keg-only engine with `brew uninstall nashabanov/moth/moth-xray` only after all dependents are gone. Remove its PATH entry and any app-specific proxy settings. If no other formula uses the tap, run `brew untap nashabanov/moth`.
+Homebrew may remove the engine with the last client. If `brew list --formula` still lists `moth-xray` and no other application needs it, run `brew uninstall nashabanov/moth/moth-xray`. Remove its PATH entry and any app-specific proxy settings. If no other formula uses the tap, run `brew untap nashabanov/moth`.
 
 Package removal preserves credentials and history. For a full data reset, first back up what you need, review `~/Library/Application Support/Moth` (or your custom catalog directory) and remove only confirmed Moth data. External JSON files remain yours. Leave ambiguous runtime files untouched.

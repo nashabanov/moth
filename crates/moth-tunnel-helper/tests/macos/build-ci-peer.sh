@@ -10,9 +10,10 @@ unzip -p /tmp/xray.zip xray > /usr/bin/xray
 chmod 755 /usr/bin/xray
 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 2 -subj '/CN=Moth isolated fixture CA' -keyout /tmp/ca.key -out /out/fixture-ca.pem
 openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -subj '/CN=connectivitycheck.gstatic.com' -keyout /fixture.key -out /tmp/leaf.csr
-echo 'subjectAltName=DNS:connectivitycheck.gstatic.com' >/tmp/extensions
+echo 'subjectAltName=DNS:connectivitycheck.gstatic.com,IP:203.0.113.45' >/tmp/extensions
 openssl x509 -req -in /tmp/leaf.csr -CA /out/fixture-ca.pem -CAkey /tmp/ca.key -CAcreateserial -out /fixture.pem -days 2 -extfile /tmp/extensions
 openssl x509 -in /fixture.pem -outform DER | sha256sum | cut -d" " -f1 > /out/fixture-leaf.sha256
+cp /out/fixture-ca.pem /fixture-ca.pem
 chown nobody /fixture.key
 chmod 600 /fixture.key
 cat > /peer.json <<'PEER'
@@ -39,11 +40,10 @@ ip -6 addr add 2001:db8:4078::45/128 dev lo
 ip addr show dev eth0
 echo 53 > /proc/sys/net/ipv4/ip_unprivileged_port_start
 python3 -Bu /full_peer.py observe-ip &
-su nobody -s /bin/sh -c 'exec /usr/bin/xray run -c /peer.json' &
 exec su nobody -s /bin/sh -c 'exec python3 -Bu /full_peer.py'
 INIT
 chmod 755 /init
 cd /
-{ find bin etc lib sbin usr init rig.py ci_single_route.py full_peer.py peer.json fixture.key fixture.pem; echo proc; echo sys; echo dev; echo tmp; } > /tmp/entries
+{ find bin etc lib sbin usr init rig.py ci_single_route.py full_peer.py peer.json fixture.key fixture.pem fixture-ca.pem; echo proc; echo sys; echo dev; echo tmp; } > /tmp/entries
 cpio -o -H newc < /tmp/entries > /tmp/peer.cpio
 gzip -1c /tmp/peer.cpio > /out/peer.gz

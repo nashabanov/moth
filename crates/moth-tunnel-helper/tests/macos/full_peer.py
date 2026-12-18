@@ -1,6 +1,11 @@
 """Services for the disposable Linux guest's full-tunnel qualification."""
 import ipaddress
 import os
+import re
+import queue
+import signal
+import subprocess
+import time
 import socket
 import socketserver
 import ssl
@@ -53,6 +58,56 @@ def answer(query, source):
     return None
 
 
+# Only the dedicated guest owns this child. No caller supplies a PID or command.
+events = queue.SimpleQueue()
+peer = ("198.51.100.45", 40770)
+
+
+def start_peer():
+    child = subprocess.Popen(["/usr/bin/xray", "run", "-c", "/peer.json"],
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    for _ in range(100):
+        assert child.poll() is None
+        try:
+            with socket.create_connection(peer, timeout=1):
+                return child
+        except ConnectionRefusedError:
+            time.sleep(.05)
+    raise TimeoutError("peer startup")
+
+
+def supervise():
+    child = start_peer()
+    record("peer ready on both families")
+    while True:
+        packet = events.get()
+        stopped = packet.startswith(b"MOTHSTOP")
+        if stopped:
+            child.terminate()
+            child.wait(timeout=4)
+            try:
+                with socket.create_connection(peer, timeout=1):
+                    raise AssertionError("peer still accepting")
+            except ConnectionRefusedError:
+                pass
+        else:
+            child.send_signal(signal.SIGSTOP)
+            assert os.WIFSTOPPED(os.waitpid(child.pid, os.WUNTRACED)[1])
+        context = ssl.create_default_context(cafile="/fixture-ca.pem")
+        with socket.create_connection((V4, 443), timeout=3) as conn:
+            with context.wrap_socket(conn, server_hostname=V4) as tls:
+                tls.sendall(b"GET /generate_204 HTTP/1.0\r\n\r\n")
+                assert tls.recv(128).startswith(b"HTTP/1.1 204 ")
+        record(f"offline origin-204 {packet.hex()}")
+        restore = events.get(timeout=90)
+        assert restore == b"MOTHBACK" + packet[8:]
+        if stopped:
+            child = start_peer()
+        else:
+            child.send_signal(signal.SIGCONT)
+        record(f"restored {restore.hex()}")
+
+
 class Handler(socketserver.BaseRequestHandler):
     def handle(self):
         port = self.server.server_address[1]
@@ -63,6 +118,9 @@ class Handler(socketserver.BaseRequestHandler):
                 result = answer(packet, source)
             elif len(packet) == 16:
                 record(f"received UDP {self.server.address_family.name} {packet.hex()} {source}")
+                if (source == peer[0] and packet[:8] in (b"MOTHSTOP", b"MOTHHOLD")
+                        or source == "192.168.247.1" and packet.startswith(b"MOTHBACK")):
+                    events.put(packet)
                 result = receipt(self.server.address_family, packet)
             else:
                 return
@@ -73,7 +131,15 @@ class Handler(socketserver.BaseRequestHandler):
         if port == 443:
             with self.server.tls.wrap_socket(self.request, server_side=True) as conn:
                 with conn.makefile("rb") as stream:
-                    if stream.readline(2048).split()[:2] != [b"GET", b"/generate_204"]:
+                    request = stream.readline(2048).split()
+                    if len(request) < 2 or request[0] != b"GET":
+                        return
+                    match = re.fullmatch(rb"/(pending|probe)/([a-f0-9]{16})", request[1])
+                    if match:
+                        record(f"origin {match[2].decode()} {source}")
+                        if match[1] == b"pending":
+                            time.sleep(1)
+                    elif request[1] != b"/generate_204":
                         return
                     while stream.readline(2048) not in (b"\r\n", b""):
                         pass
@@ -107,8 +173,7 @@ def main():
                 listener = servers.enter_context(server_type((host, port), Handler))
                 listener.tls = tls
                 threading.Thread(target=listener.serve_forever, daemon=True).start()
-        record("peer ready on both families")
-        threading.Event().wait()
+        supervise()
 
 
 def observe_experimental_ip():

@@ -57,15 +57,16 @@ end
 archive = ARGV.fetch(2)
 archive = nil if archive.empty?
 engine = install_engine(source, File.expand_path(archive)) if archive
-cli = install_checkout(source, "moth")
-cli.link
 command = HOMEBREW_PREFIX/"bin/moth"
-original = command.realpath
+abort "Expected menu-only prefix" if command.exist? || command.symlink?
 first = install_checkout(source, "moth-menu")
 first_path = Pathname(first.to_s)
 app = HOMEBREW_PREFIX/"opt/moth-menu/libexec/Moth.app"
 abort "Wrong app" unless app.realpath == first_path/"libexec/Moth.app"
 system(root.join("launch").to_s, app.to_s, exception: true)
+cli = install_checkout(source, "moth")
+cli.link
+original = command.realpath
 second = install_checkout(source, "moth-menu", revision: true)
 second_path = Pathname(second.to_s)
 abort "Upgrade failed" unless first_path != second_path && app.realpath == second_path/"libexec/Moth.app"

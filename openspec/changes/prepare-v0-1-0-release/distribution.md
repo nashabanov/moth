@@ -1,6 +1,6 @@
-# Distribution qualification · partial local evidence
+# Distribution qualification · staged and hosted evidence
 
-See [local sample hashes, commands and limits](verification.md) for the menu simulation, archive and source runs. All public and privileged cycles remain pending.
+See [local sample hashes, commands and limits](verification.md) for the menu simulation, archive and source runs. The [hosted repeat](verification.md#candidate-follow-up--2026-12-18) passed staged D1–D5 installation, replacement and removal, including six tunnel cycles. Finish the saved-profile upgrade, interactive authorization and fresh GUI checks before Gate A. Public sources and exact draft downloads remain pending.
 
 Record each D row by stage, candidate SHA, OS build, arch, toolchain, Homebrew version, source URL/ref, resolved binary and SHA-256, substitutions, command, exit, independent evidence and final inventory. Use disposable clean arm64 environments, a GUI login for the menu and the [qualified rig](../../../crates/moth-tunnel-helper/tests/macos/RIG.md) for T. The package rig substitutes a local Git URL pinned to the candidate commit and sets the formula version explicitly. It creates no tag.
 

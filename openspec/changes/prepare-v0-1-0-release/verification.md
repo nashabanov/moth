@@ -1,6 +1,48 @@
-# Local stabilization results · 2026-12-17
+# Release qualification results
 
-**NO-GO.** Uncommitted working tree based on `185cb07f459374c47c40014a9e13261441846f5c`. Repeat on the frozen commit and retain CI links. These hashes identify local samples only.
+**NO-GO.** See the [decision record](release.md) for outstanding checks.
+
+## Candidate follow-up · 2026-12-18
+
+The previous squash `697cc66` passed [ordinary CI](https://github.com/nashabanov/moth/actions/runs/49944735026) and [helper acceptance](https://github.com/nashabanov/moth/actions/runs/49944734985). The following runs change only test fixtures and documentation. Recheck CI for the final SHA.
+
+On macOS 27.0.1 (26A434) arm64 with Homebrew 7.0.20, the internal ZIP with SHA-256 `d521b5b42f73912650bda7b4ee6a816316d1ee39b5848475fbad8fb8998adb69` passed `MOTH_TEST_HOMEBREW=1 MOTH_TEST_TERMINAL=1 scripts/test-macos-menu.sh path/to/Moth-0.1.0-macos-arm64.zip`. The native harness launched a real Terminal dashboard, observed terminal mode change and restoration on termination, checked the original session generation and received a second ping. Restricted-PATH activation, daemon shutdown, socket removal and listener release passed. This exercises the granted path in the harness. Consent from a fresh user and manual interaction with the installed menu remain separate.
+
+The private prefix run at `47247ba` passed `MOTH_TEST_XRAY_ZIP="$PWD/target/qualification-0.1.0/pinned/xray.zip" tests/packaging/menu-formula.sh`. It launched the menu before linking any CLI into that prefix, replaced and rolled back the menu, exercised both removal orders and reinstalled the pinned engine and CLI. Each of three recovery runs per protocol completed three switches with daemon FD counts of 11, 11, 11, peer interruption, engine and daemon loss, recovery and final teardown. This uses local checkouts and synthetic revisions.
+
+D3 used the extracted CLI with one saved synthetic office profile, the HTTPS peer and cleanup probes from tests/fixtures/release_recovery.py. Restart the private daemon between PATH choices and run `moth up office`, `moth status --json` and `moth daemon down` each time. With an empty search directory the CLI exited 1 with `missing_binary`. With a stub reporting Xray 1.0.0 before the genuine pin it exited 1 with `unsupported_version`. Both reported failed, no outstanding work and no private path in the CLI error. Putting the pin first (executable SHA-256 `1b2d5ebe3a4c332203db24b81a052c6d6688a7f80705090f031b7416013ee1b2`) gave connected, one `moth ping office` receipt and successful down. Every shutdown released the socket, snapshots and listener.
+
+[Full trial at 47247ba](https://github.com/nashabanov/moth/actions/runs/50186626789/job/154772948707), macOS 26.7.3 (25G342) arm64, pinned Xray 26.11.9. Dispatch macos-utun.yml with dual_stack=true. The guest stopped the remote Xray and confirmed connection refusal, then in a separate session suspended it and observed the stopped process. The HTTPS origin returned 204 during each outage. Captures through fault injection saw 356 and 188 outer TCP packets respectively and zero direct DNS, HTTPS, echo or protocol 253 packets. Both sessions drained within the 45-second observation budget. Direct receipts and baseline inventory returned before restoring the guest engine. Explicit tunnel up restored labelled TCP and UDP on both families. Link, gateway and carrier loss, three host route replacements and daemon, helper and engine loss passed again.
+
+On that same isolated link, SOCKS5 and HTTP each admitted a local session with the guest NIC down. Both families failed independent probes. A proxied request failed without an origin receipt. Link restoration delivered a fresh HTTPS 204. After the origin logged a second request the fixture disabled the link before its delayed response. Curl timed out, independent probes failed again and a fresh 204 arrived after restoration. Both trials ended with daemon shutdown, restored inventory and ordinary receipts. These synthetic transitions do not reproduce physical roaming.
+
+[Installation at 5d39992](https://github.com/nashabanov/moth/actions/runs/50187744332/job/154776803429) passed all eight lifecycle cases. With the packet FD acquired, interrupting the up waiter returned 130 and ownership continued. At observed engine TERM, interrupting the first down waiter also returned 130. A second down succeeded, the child exited and the interface list returned to baseline. Ordinary tunnel down retained control. Repeating with daemon down removed the control socket and the daemon exited zero. Separate cancellation, engine, helper and daemon exits, pinned failure and active uninstall passed.
+
+[Dual-stack repeat at 5d39992](https://github.com/nashabanov/moth/actions/runs/50187744332/job/154776804065) and [ordinary CI](https://github.com/nashabanov/moth/actions/runs/50187739762) passed. With the guest NIC disabled and both families independently unreachable, tunnel up exited 1 within the 35-second command limit, with no connected state at completion or outstanding ownership. Restoring the link recovered direct delivery and allowed an explicit up. During peer refusal and suspension the Mac sent a fresh datagram while the tunnel was still owned. Neither label reached the guest before restoration or by the end of fresh exchanges after explicit restart. The capture windows contained 432 and 243 outer TCP packets respectively and no direct test traffic. Both proxy link trials and all three route replacements passed again. Task 1.4 covers the tested barriers. Physical power and network changes and cross-client review on the final build remain separate checks.
+
+[First expanded package trial at e22bbd1](https://github.com/nashabanov/moth/actions/runs/50186847431/job/154773707797) passed menu-only install, launch and reinstall, CLI and engine reinstall, proxy and tunnel use, and menu launch after CLI removal. Removing the last client automatically removed moth-xray. A second unconditional uninstall failed, so this run provides no archive or source result. The fixture now checks whether the engine remains before requesting removal and checks for a leftover opt link or Cellar directory. The installation guide reflects the same dependency behavior.
+
+After the installation guide change at e2ed049, `scripts/package-macos.sh` produced local CLI archive SHA-256 `911aee385808107d7e3b0dee453afbd366e400ef65bc5c92d08af03c969629c9`. The extracted guide matched the checkout. Both executables matched the previous local squash byte for byte. Both archive checks passed and rejected altered copies. The internal menu ZIP was unchanged.
+
+[Package repeat at e2ed049](https://github.com/nashabanov/moth/actions/runs/50188506110/job/154779432992) passed on macOS 26.7.3 (25G342) arm64. Dispatch macos-utun.yml with packages=true. The private tap used file URLs and the candidate commit for both client formulas. The engine came from its pinned upstream archive. The menu passed brew test and passive launch alone, after reinstall and after removing the CLI. Homebrew removed the engine with the last client. The opt links and engine Cellar directory were absent. The source installer rejected its occupied root.
+
+| CLI channel | Outer TCP packets on first install | After reinstall |
+| --- | ---: | ---: |
+| Homebrew | 264 | 182 |
+| Local CLI archive | 227 | 177 |
+| Source | 238 | 187 |
+
+All six cycles passed proxy startup before setup, tunnel forwarding, teardown and inventory comparison. Captures contained zero direct test DNS, HTTPS, echo or protocol 253 packets. Each channel recovered from interruption after launchd unload, verified the matching image, repeated uninstall and removed its CLI. No explicit management retry was needed. The earlier uncertainty remains unexplained. Each cycle used a fresh catalog. Retained data across Homebrew and source replacement, interactive consent and final GUI checks remain open. No public tap or draft download was tested.
+
+A separate local D4 trial used a single private catalog and loopback HTTPS peer across three fresh extractions, first the local squash archive, then the updated archive twice. Only the first cycle ran edit. Every cycle passed up, one fresh ping receipt and daemon down while serving. Each released the socket, listener and snapshot. Removing each extracted bundle left profiles-v1.toml byte-identical. The builds share the same executable bytes, so this checks reinstall continuity only.
+
+[Ordinary CI at e2ed049](https://github.com/nashabanov/moth/actions/runs/50188499615/job/154779403494) passed the installed-engine suite and measured 82.30% workspace line coverage against the existing 80% gate. The subsequent local evidence edits and squash have a different commit identity.
+
+Local `cargo fmt --check`, `cargo build --locked`, `cargo test --locked`, `python3 scripts/check-workspace.py` and strict OpenSpec validation passed. No sleep, radio changes, reboot or privileged networking ran on the workstation. A1/A2/A8 need a Mac with independent console access, controlled Wi-Fi and a recoverable dual-stack network.
+
+## Local stabilization results · 2026-12-17
+
+**Historical baseline.** Uncommitted working tree based on `185cb07f459374c47c40014a9e13261441846f5c`. Repeat on the frozen commit and retain CI links. These hashes identify local samples only.
 
 macOS 27.0.1 (26A434), arm64, Rust and Cargo 1.99.0, Python 3.13.18. Homebrew xray 26.11.9 Custom (go1.27.3), SHA-256 `d078e3636899f76db97064d07fdc0f3f27450ed72bc3ccd44974e7d61989d4d4`. The pinned moth-xray keg remains unqualified. Cargo.lock SHA-256 `a6cae245747f52014719cbebdb820476dc9bd19e52c22cc85707edac423823f0`. Source installation warned about yanked pin-project-lite 0.2.18. Updating that lock entry to 0.2.19 cleared the warning.
 

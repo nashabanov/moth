@@ -12,7 +12,7 @@ import sys
 import tempfile
 import time
 
-from ci_link import V4 as PEER, V6 as DNS, qmp, snapshot
+from ci_link import V4 as PEER, V6 as DNS, both_down, qmp, snapshot
 from ci_single_route import route, run
 from rig import exchange
 
@@ -31,8 +31,8 @@ def wait(check, timeout=12):
     raise RuntimeError(f"deadline exceeded: {check.__name__}")
 
 
-def transcript(line):
-    wait(lambda: line in Path("peer.log").read_text(errors="replace").splitlines(), 3)
+def transcript(line, timeout=3):
+    wait(lambda: line in Path("peer.log").read_text(errors="replace").splitlines(), timeout)
 
 
 def exchanges(tunneled):
@@ -234,6 +234,67 @@ def proxy_without_helper(directory):
             daemon.wait(timeout=15)
 
 
+def proxy_link(directory, protocol):
+    env = profile_environment(directory)
+    if protocol == "http":
+        import tomllib
+        sys.path.insert(0, str(Path(env["GITHUB_WORKSPACE"], "tests/fixtures")))
+        from profile_peer import edit_document
+        profiles = tomllib.loads((directory / "catalog/profiles-v1.toml").read_text())["profiles"]
+        config = json.loads(next(iter(profiles.values()))["config"])
+        inbound, = config["inbounds"]
+        inbound["protocol"] = "http"
+        inbound.pop("settings", None)
+        path = directory / "http.json"
+        path.write_text(json.dumps(config))
+        path.chmod(0o600)
+        assert edit_document('[profiles.lab]\nfile=' + json.dumps(str(path)), env, directory, CLI) == 0
+
+    def cli(*args):
+        return subprocess.run([CLI, *args], env=env, capture_output=True, timeout=35)
+
+    def request(kind, timeout):
+        label = secrets.token_hex(8)
+        cmd = ["curl", "-q", "-fs", "--max-time", str(timeout), "--proxy",
+               f"{protocol}://127.0.0.1:1080", "--noproxy", "", "--cacert", "fixture-ca.pem",
+               "-w", "%{http_code}", f"https://{V4}/{kind}/{label}"]
+        return label, subprocess.Popen(cmd, stdout=subprocess.PIPE)
+
+    def delivery():
+        label, child = request("probe", 8)
+        assert child.communicate(timeout=10)[0] == b"204" and child.returncode == 0
+        transcript(f"origin {label} {V4}")
+
+    baseline = snapshot()
+    with subprocess.Popen([CLI, "__daemon"], env=env) as daemon:
+        try:
+            wait(lambda: cli("status", "--json").returncode == 0)
+            qmp("set_link", name="peer", up=False)
+            both_down()
+            cli("up", "lab").check_returncode()
+            label, child = request("probe", 3)
+            assert child.wait(timeout=5) != 0
+            assert label not in Path("peer.log").read_text(errors="replace")
+            qmp("set_link", name="peer", up=True)
+            delivery()
+            label, child = request("pending", 3)
+            transcript(f"origin {label} {V4}")
+            qmp("set_link", name="peer", up=False)
+            assert child.wait(timeout=5) == 28
+            both_down()
+            qmp("set_link", name="peer", up=True)
+            delivery()
+            assert json.loads(cli("status", "--json").stdout)["phase"] == "connected"
+            cli("down").check_returncode()
+        finally:
+            qmp("set_link", name="peer", up=True)
+            daemon.terminate()
+            daemon.wait(timeout=15)
+    wait(lambda: snapshot() == baseline)
+    exchanges(False)
+    print(protocol, "link loss at startup and pending request, restored delivery and inventory", flush=True)
+
+
 def competing_clients(env, cli, status):
     sys.path.insert(0, str(Path(os.environ["GITHUB_WORKSPACE"]) / "tests/fixtures"))
     from verification_workflow import Terminal
@@ -258,6 +319,13 @@ def competing_clients(env, cli, status):
     assert current["tunnel"] and current["phase"] == "connected"
     assert current["generation"] == serving["generation"]
     print("proxy commands denied, tunnel guidance and menu controls verified", flush=True)
+
+
+def peer_event(action, token, expected):
+    packet = action + token
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as client:
+        client.sendto(packet, (PEER, 40771))
+    transcript(f"{expected} {packet.hex()}", 10)
 
 
 def trial(directory, scenario):
@@ -296,6 +364,17 @@ def trial(directory, scenario):
                 occupied.listen()
                 assert cli("up", "lab", check=False).returncode == 1
                 assert "lab · Connect ·" in cli("logs").stdout
+        if scenario == "link":
+            qmp("set_link", name="peer", up=False)
+            both_down()
+            attempt = cli("tunnel", "up", "lab", check=False)
+            assert attempt.returncode == 1
+            wait(lambda: (s := status()) and not s.get("tunnel") and not s["outstanding"])
+            assert status()["phase"] != "connected"
+            qmp("set_link", name="peer", up=True)
+            wait(lambda: snapshot() == baseline)
+            exchanges(False)
+            print("tunnel startup offline: failure, release and restored direct delivery", flush=True)
         finished = threading.Event()
         observed_inventory = []
         def observe_start():
@@ -355,6 +434,17 @@ def trial(directory, scenario):
                 stop_capture(tun_observer)
             assert labelled_packet(tun_trace, challenge), "unsupported packet did not enter the tunnel"
             assert challenge not in Path("peer.log").read_text(errors="replace"), "unsupported packet reached peer"
+            if scenario.startswith("remote-"):
+                token = secrets.token_bytes(8)
+                action = b"MOTHSTOP" if scenario == "remote-stop" else b"MOTHHOLD"
+                peer_event(action, token, "offline origin-204")
+                # The guest origin is still reachable locally. Check a fresh
+                # application datagram while the Mac still owns the tunnel.
+                assert status().get("tunnel")
+                missed = secrets.token_bytes(16)
+                with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+                    probe.sendto(missed, (PEER, 40771))
+                print(scenario, "guest confirmed outage and origin 204", flush=True)
             if scenario == "stall":
                 pid = int(run("pgrep", "-x", "xray").strip())
                 os.kill(pid, signal.SIGSTOP)
@@ -438,6 +528,18 @@ def trial(directory, scenario):
             assert route(PEER)["gateway"] == "192.168.247.3", "helper overwrote the new gateway"
             gateway("192.168.247.2")
             gateway_changed = False
+        if scenario.startswith("remote-"):
+            assert status()["phase"] != "connected"
+            wait(lambda: snapshot() == baseline)
+            exchanges(False)
+            assert missed.hex() not in Path("peer.log").read_text(errors="replace")
+            peer_event(b"MOTHBACK", token, "restored")
+            assert released() and status()["phase"] != "connected"
+            cli("tunnel", "up", "lab")
+            assert status()["phase"] == "connected"
+            exchanges(True)
+            assert missed.hex() not in Path("peer.log").read_text(errors="replace")
+            print(scenario, "no late label, explicit restart and fresh dual-stack receipts", flush=True)
         if scenario in ("engine", "helper"):
             latest = cli("logs").stdout
             assert latest.startswith("lab · Tunnel ·") and "System tunnel ready" in latest
@@ -493,11 +595,15 @@ if __name__ == "__main__":
             cases = ("down",)
             if not package:
                 characterize_host_routes()
-                cases += ("engine", "helper", "daemon", "stall", "link", "gateway", "carrier")
+                cases += ("remote-stop", "remote-stall", "engine", "helper", "daemon", "stall", "link", "gateway", "carrier")
                 # Each insertion starts with fresh ownership, labels and baseline inventory.
                 cases += ("route-replacement",) * 3
             for case in cases:
                 with tempfile.TemporaryDirectory(dir="/private/tmp") as tmp:
                     trial(Path(tmp), case)
+            if not package:
+                for protocol in ("socks5h", "http"):
+                    with tempfile.TemporaryDirectory(dir="/private/tmp") as tmp:
+                        proxy_link(Path(tmp), protocol)
     finally:
         run(CLI, "tunnel", "uninstall")
