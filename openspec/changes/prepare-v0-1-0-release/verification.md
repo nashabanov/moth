@@ -2,6 +2,32 @@
 
 **NO-GO.** See the [decision record](release.md) for outstanding checks.
 
+## A8 · local SOCKS5 and HTTP reboot rehearsals · 2026-12-21
+
+Partial on da71bab, macOS 27.0.1 (26A434) arm64, pinned Xray 26.11.9. In the SOCKS5 trial the physical Mac restarted after seven loopback HEAD receipts with an active synthetic profile. This fixture used persistent private directories for TMPDIR, MOTH_RUNTIME_DIR and MOTH_CATALOG_DIR. After login the boot identity had changed. The listener port was reusable. One mode-0600 configuration snapshot and the control socket remained. The first inventory assertion stopped on the snapshot. The follow-up measured each resource independently.
+
+With the original runtime, connection was refused, the lock was free and its record matched the socket. `moth status --json` exited 1 with no JSON and reported daemon unavailability. `moth daemon up` exited 1 with unknown state and preserved the socket. After restoring the loopback peer and HTTPS origin, `moth up office` replaced the recorded socket. `moth ping office` verified one new HEAD in 9 ms. Two snapshots existed while connected. `moth down` and `moth daemon down` cleared outstanding work, released the ports and socket and removed only the new snapshot. The pre-boot snapshot retained its original inode.
+
+The HTTP trial restarted the same Mac after five HEAD receipts. At 73 seconds from arming, the boot identity had changed, the port was reusable and one snapshot and socket remained. The socket refused connection and the lock was free. Comparing the four fields in `crates/moth-transport/src/endpoint.rs` against the socket metadata showed a device number mismatch only. The inode and both ctime fields matched. The device number in the earlier SOCKS5 lock also differed from its filesystem after this second reboot. The observations do not establish a protocol-specific failure.
+
+In the original HTTP runtime, `moth status --json`, `moth daemon up` and `moth up office` each exited 1 with unreachable socket and unknown state guidance. The socket was preserved. With the original catalog, port, TMPDIR and restored local peer, changing only MOTH_RUNTIME_DIR to a fresh private directory allowed explicit startup and a verified HEAD in 17 ms. Shutdown cleared outstanding work, released both proxy ports and the new socket and left the pre-boot socket and snapshot intact. Recovery in the original runtime remains blocked. Preserve the ownership checks when investigating recovery.
+
+Keep A8 open. Investigate snapshot retention separately from socket recovery. Persistence in the default macOS temporary directory, pre-login state, off-host delivery and tunnel recovery remain unverified.
+
+### Local regression checks after the A8 changes
+
+Working tree based on da71bab, same Mac and engine. Release CLI SHA-256 `09b0241bfc24963388691f9395bbcf81b3d8e95684799459743b6059f45a8369`. Run `scripts/build-macos-tunnel.sh` then `python3 tests/fixtures/release_recovery.py "$PWD/target/release/moth"` with the pinned engine first on PATH. SOCKS5 and HTTP each completed three switch cycles (11 daemon descriptors after each drain). The origin received new HEAD requests, no named configuration remained at readiness, and explicit up recovered the original runtime after daemon loss without fixture unlink. The socket and listener were released after shutdown.
+
+A separate local daemon kill with restored loopback peers verified original-runtime recovery. Fresh HEAD checks took 13 ms (HTTP) and 15 ms (SOCKS5). Both had zero snapshots while ready and after drain. These timings measure the verification request only. The lock tests reject a copied record on a different lock inode and a legacy record with a different device number. Repeat both physical reboots on the final candidate and inspect the old runtime before any new activation. The startup window before config release and physical tunnel behavior remain unverified.
+
+### Physical HTTP and SOCKS5 retries on the patched working tree
+
+On the same Mac and release binary above, run `python3 target/a8/run.py reboot http`, restart manually and run `python3 target/a8/run.py resume http` after login. Local trial `reboot-http-vpg0c1hd` recorded six HEAD receipts before restart. The boot identity changed. At 119 seconds from arming the original port was reusable, no snapshot remained and the refused socket matched the unlocked record. Explicit `moth up office` replaced the socket in the original runtime. A new local HEAD verified in 14 ms. Shutdown released the ports and socket with zero snapshots. A separate fresh runtime also drained cleanly. The harness did not record the pre-boot device number, so a change of mount number cannot be confirmed for this trial.
+
+Run `python3 target/a8/run.py reboot socks`, restart manually and run `python3 target/a8/run.py resume socks` after login. Trial `reboot-socks-dxky0sld` used the same binary and recorded five local HEAD receipts before restart. The boot identity and the device number of the lock file both changed. At 80 seconds from arming, the original listener port was free and no configuration snapshot remained. The socket refused connections, the lock was free and the record matched. Explicit daemon startup preserved the socket. Explicit `moth up office` replaced it in the original runtime. The origin received one fresh HEAD and verification took 16 ms. Both ports were released, the socket was gone and zero snapshots remained after shutdown. The separate fresh runtime also drained cleanly.
+
+Both local proxy retries passed, including recovery across a confirmed device number change for SOCKS5. Keep A8 open for pre-login observations, independent delivery and system tunnel recovery on the final candidate.
+
 ## Candidate follow-up · 2026-12-18
 
 The previous squash `697cc66` passed [ordinary CI](https://github.com/nashabanov/moth/actions/runs/49944735026) and [helper acceptance](https://github.com/nashabanov/moth/actions/runs/49944734985). The following runs change only test fixtures and documentation. Recheck CI for the final SHA.

@@ -63,6 +63,7 @@ def trial(binary, root, stack, protocol):
         before = len(peers[name].receipts)
         cli("ping", name)
         assert len(peers[name].receipts) == before + 1
+        assert not list(root.glob("moth-config-*.json")), "ready proxy retained its config"
 
     daemon = stack.enter_context(process_with_env(binary, env))
     counts = []
@@ -151,10 +152,11 @@ def trial(binary, root, stack, protocol):
     drained(root, listener)
     assert not cli("status", "--json", code=1)
     assert endpoint.stat().st_ino == original
-    endpoint.unlink()  # Exact fixture entry after verified owner and descendant exit.
-    with process_with_env(binary, env):
+    # Exercise explicit recovery in the original runtime without fixture cleanup.
+    try:
         cli("up", "office")
         verify("office")
+    finally:
         cli("daemon", "down")
     assert not endpoint.exists()
     drained(root, listener)

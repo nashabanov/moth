@@ -11,6 +11,7 @@
 
 ### Fixed during stabilization
 
+- Moth releases temporary Xray configurations before reporting readiness. New socket records let an explicit `moth up` recover a verified abandoned endpoint even if the mount number changes.
 - A proxy worker drains Xray when its daemon connection closes. Cleanup preserves detected replacements of private snapshots.
 - The dashboard directs tunnel shutdown to the CLI. Admitted tunnel attempts are recorded separately from proxy connections.
 - CLI archive verification checks the exact filename and SHA-256 before extraction.

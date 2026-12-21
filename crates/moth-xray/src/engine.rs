@@ -227,6 +227,8 @@ impl Session {
         self.effects.budget_until(deadline, Fault::ReadinessTimeout);
         self.start_proxy(&exe, &snapshot, endpoint, deadline)
             .await?;
+        // Xray has consumed the config. A reboot can bypass all shutdown hooks.
+        self.release_snapshot().map_err(|_| Fault::Cleanup)?;
         let at = SystemTime::now()
             .duration_since(SystemTime::UNIX_EPOCH)
             .map_err(|_| Fault::ReadinessTimeout)?;
@@ -462,6 +464,10 @@ impl Session {
                 }
             }
         }
+        self.release_snapshot()
+    }
+
+    fn release_snapshot(&mut self) -> io::Result<()> {
         if let Some((path, file)) = &self.file {
             // Keep the original inode pinned until release. Never follow or
             // remove an observed replacement at the temporary pathname.
@@ -769,6 +775,7 @@ pub async fn run_tunnel<C: Future<Output = Result<(), Fault>>>(
         timeout(PREFLIGHT, tunnel_probe::outer_dns(&probe))
             .await
             .map_err(|_| Fault::TunnelOuterPath)??;
+        session.release_snapshot().map_err(|_| Fault::Cleanup)?;
         commit(address).await?;
         session.effects.budget(READINESS, fault);
         timeout(READINESS, async {

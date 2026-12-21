@@ -167,6 +167,8 @@ async fn gated_owned_readiness_waits_for_the_expected_protocol_response() {
         std::fs::write(fixture.0.join("reply"), []).unwrap();
         let ready = timeout(WAIT, up).await.unwrap().unwrap().unwrap();
         assert_eq!(ready.phase, Phase::Connected);
+        assert!(!snapshot.exists(), "ready engine still has a named config");
+        assert!(!ready.owned.contains(&Resource::Snapshot));
         assert_eq!(ready.observations.protocol, Some(protocol));
         assert!(ready.observations.check.is_none());
         let down = timeout(WAIT, controller.stop())

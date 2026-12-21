@@ -2,6 +2,8 @@
 
 ## Recovering after an interrupted daemon
 
+After an interrupted session, `moth daemon up` preserves an unreachable socket. An explicit `moth up NAME` can replace it when Moth verifies the socket against its private lock record and acquires the lock. Older records require an exact device number match, which can fail after a reboot. If Moth reports unknown state, inspect the endpoint before retrying. Do not remove files by name alone.
+
 If the control socket is unreachable, Moth cannot report the proxy state. Inspect the private runtime directory, using the configured `MOTH_RUNTIME_DIR` when set.
 
 ```sh

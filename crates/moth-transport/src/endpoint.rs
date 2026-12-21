@@ -142,16 +142,20 @@ impl Endpoint {
         if !m.file_type().is_socket() || m.uid() != uid() || m.mode() & 0o777 != 0o600 {
             return Ok(false);
         }
-        let expected = socket_record(&m);
-        let mut bytes = [0; 32];
-        Ok(
-            lock.metadata().map_err(|_| Error::UnsafeEndpoint)?.len() == 32
-                && lock
-                    .read_at(&mut bytes, 0)
-                    .map_err(|_| Error::UnsafeEndpoint)?
-                    == 32
-                && bytes == expected,
-        )
+        let owner = lock.metadata().map_err(|_| Error::UnsafeEndpoint)?;
+        if owner.dev() != m.dev() {
+            return Ok(false);
+        }
+        let mut bytes = [0; 40];
+        let n = lock
+            .read_at(&mut bytes, 0)
+            .map_err(|_| Error::UnsafeEndpoint)?;
+        Ok(match (owner.len(), n) {
+            // Legacy records have no lock identity. Require the exact original device.
+            (32, 32) => bytes[..32] == identity_record(m.dev(), &m),
+            (40, 40) => bytes == socket_record(&owner, &m),
+            _ => false,
+        })
     }
 
     /// Confirm absence under the same lock used to publish the listener.
@@ -216,19 +220,29 @@ impl Endpoint {
         fs::set_permissions(&self.socket, fs::Permissions::from_mode(0o600))
             .map_err(|_| Error::UnsafeEndpoint)?;
         let m = fs::symlink_metadata(&self.socket).map_err(|_| Error::UnsafeEndpoint)?;
+        let owner = bound.lock.metadata().map_err(|_| Error::UnsafeEndpoint)?;
         bound
             .lock
             .set_len(0)
-            .and_then(|_| bound.lock.write_all(&socket_record(&m)))
+            .and_then(|_| bound.lock.write_all(&socket_record(&owner, &m)))
             .and_then(|_| bound.lock.sync_all())
             .map_err(|_| Error::UnsafeEndpoint)?;
         Ok(Some(bound))
     }
 }
 
-fn socket_record(metadata: &fs::Metadata) -> [u8; 32] {
+// Mount numbers can change across boots. Anchor both inodes to the same
+// filesystem at verification time and reject records copied to a new lock.
+fn socket_record(owner: &fs::Metadata, socket: &fs::Metadata) -> [u8; 40] {
+    let mut record = [0; 40];
+    record[..8].copy_from_slice(b"MOTHSK02");
+    record[8..].copy_from_slice(&identity_record(owner.ino(), socket));
+    record
+}
+
+fn identity_record(anchor: u64, metadata: &fs::Metadata) -> [u8; 32] {
     let mut record = [0; 32];
-    record[..8].copy_from_slice(&metadata.dev().to_be_bytes());
+    record[..8].copy_from_slice(&anchor.to_be_bytes());
     record[8..16].copy_from_slice(&metadata.ino().to_be_bytes());
     record[16..24].copy_from_slice(&metadata.ctime().to_be_bytes());
     record[24..].copy_from_slice(&metadata.ctime_nsec().to_be_bytes());
@@ -304,6 +318,49 @@ mod tests {
         assert!(ep.bind().is_err());
         fs::remove_dir_all(root).unwrap();
     }
+    #[tokio::test]
+    async fn restart_record_is_bound_to_lock_inode_instead_of_mount_number() {
+        let root = tempfile::tempdir().unwrap();
+        let ep = Endpoint::at(root.path().join("run")).unwrap();
+        let mut original = ep.bind().unwrap().unwrap();
+        original.identity = None;
+        drop(original);
+        let lock = ep.directory.join("daemon.lock");
+        let bytes = fs::read(&lock).unwrap();
+        assert_eq!(bytes.len(), 40);
+        assert_eq!(
+            &bytes[8..16],
+            &fs::metadata(&lock).unwrap().ino().to_be_bytes()
+        );
+
+        let saved = ep.directory.join("saved");
+        fs::rename(&lock, &saved).unwrap();
+        fs::copy(&saved, &lock).unwrap();
+        assert!(matches!(ep.connect().await, Err(Error::EndpointOccupied)));
+        assert!(ep.bind().is_err());
+        assert!(ep.socket.exists());
+        fs::rename(saved, lock).unwrap();
+        assert!(ep.bind().unwrap().is_some());
+    }
+
+    #[tokio::test]
+    async fn legacy_record_requires_exact_device_and_socket_identity() {
+        let root = tempfile::tempdir().unwrap();
+        let ep = Endpoint::at(root.path().join("run")).unwrap();
+        let mut original = ep.bind().unwrap().unwrap();
+        original.identity = None;
+        drop(original);
+        let lock = ep.directory.join("daemon.lock");
+        let socket = fs::symlink_metadata(&ep.socket).unwrap();
+        fs::write(&lock, identity_record(socket.dev() ^ 1, &socket)).unwrap();
+        assert!(matches!(ep.connect().await, Err(Error::EndpointOccupied)));
+        assert!(ep.bind().is_err());
+        assert!(ep.socket.exists());
+        fs::write(&lock, identity_record(socket.dev(), &socket)).unwrap();
+        let next = ep.bind().unwrap().unwrap();
+        assert_eq!(next.lock.metadata().unwrap().len(), 40);
+    }
+
     #[tokio::test]
     async fn successor_rebinds_recorded_endpoint_after_owner_loss() {
         let root = tempfile::tempdir().unwrap();

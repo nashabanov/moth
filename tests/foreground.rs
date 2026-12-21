@@ -395,9 +395,8 @@ fn simultaneous_first_clients_survive_disconnect_and_share_one_child() {
 #[test]
 fn shutdown_retains_failed_file_cleanup_and_accepts_retry() {
     let f = Fixture::new();
-    let path = f.config(new_port());
-    let mut up = start_session(&f, &path, "delay", false);
-    assert!(wait(&mut up).success());
+    let mut up = start_session(&f, &http_config(&f, new_port()), "http-pause", false);
+    wait_for(&f.0.join("probe-started"));
     let snapshot = fs::read_dir(&f.0)
         .unwrap()
         .flatten()
@@ -412,6 +411,7 @@ fn shutdown_retains_failed_file_cleanup_and_accepts_retry() {
     fs::remove_file(&snapshot).unwrap();
     fs::create_dir(&snapshot).unwrap();
     let failed = f.command().args(["daemon", "down"]).output().unwrap();
+    assert!(!wait(&mut up).success());
     assert_eq!(failed.status.code(), Some(1));
     assert!(
         !f.command()
@@ -1144,8 +1144,8 @@ fn crash_at(mode: &str) {
 #[test]
 fn cleanup_preserves_a_replaced_snapshot_until_explicit_retry() {
     let f = Fixture::new();
-    let mut up = start_session(&f, &f.config(new_port()), "trojan", false);
-    assert!(wait(&mut up).success());
+    let mut up = start_session(&f, &http_config(&f, new_port()), "http-pause", false);
+    wait_for(&f.0.join("probe-started"));
     let path = fs::read_dir(&f.0)
         .unwrap()
         .flatten()
@@ -1156,6 +1156,7 @@ fn cleanup_preserves_a_replaced_snapshot_until_explicit_retry() {
     fs::write(&other, "independent").unwrap();
     fs::rename(other, &path).unwrap();
     let result = f.command().arg("down").output().unwrap();
+    assert!(!wait(&mut up).success());
     assert_eq!(
         fs::read_to_string(&path).as_deref().ok(),
         Some("independent")
