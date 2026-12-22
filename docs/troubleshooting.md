@@ -1,5 +1,7 @@
 # Troubleshooting
 
+Start with [status, ping and logs](diagnostics.md). If the daemon is unreachable, use the inspection steps below. For a known failure, go to [common problems](#common-problems).
+
 ## Recovering after an interrupted daemon
 
 After an interrupted session, `moth daemon up` preserves an unreachable socket. An explicit `moth up NAME` can replace it when Moth verifies the socket against its private lock record and acquires the lock. Older records require an exact device number match, which can fail after a reboot. If Moth reports unknown state, inspect the endpoint before retrying. Do not remove files by name alone.

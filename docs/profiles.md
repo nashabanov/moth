@@ -10,7 +10,11 @@ url = "trojan://synthetic@proxy.example.invalid:443"
 file = "home.json"
 ```
 
-Save and close the editor to validate the entire document. Invalid changes can be corrected in the same editor transaction. Reopening after another writer saved starts from the latest publication. `moth up office` connects or switches through the daemon and prints the verified endpoint. In a terminal, run `moth up` to choose beneath the command. Use ↑/↓ to move or `/` to filter by name. Enter applies the filter, then Enter on the highlighted row confirms it. The `>` marks your selection and `[active]` marks the connected revision. Esc or Ctrl-C cancels. Use `moth up PROFILE` in scripts or with redirected streams. Editing a table or deleting it leaves the running session intact. To reconnect after changing a profile, run `moth up NAME` explicitly.
+Save and close the editor to validate the entire document. Invalid changes can be corrected in the same editor transaction. Reopening after another writer saved starts from the latest publication.
+
+Editing a table or deleting it leaves the running session intact. To reconnect after changing a profile, use [`moth up NAME`](commands.md#connect-or-switch).
+
+## Migration and storage
 
 On first edit with a legacy catalog, review the generated static JSON references before saving. Source URLs stay in the old catalog. A previously configured default link can be copied into a named table manually. The default data directory is `~/Library/Application Support/Moth`. It holds plaintext credentials in owner-only files. Keep the original catalog and settings for rollback. An ungraceful editor or client termination can leave a private draft or staged JSON directory there. Inspect it before removing anything. The accepted configuration may still reference imported JSON files. To return to the previous binary, disconnect explicitly, shut down the daemon, then use the preserved catalog. Subsequent named-profile edits live in the separate private snapshot.
 
@@ -35,7 +39,7 @@ This synthetic Trojan configuration exercises local readiness. Replace the outbo
 }
 ```
 
-For VLESS, use protocol `vless` with server settings such as `{"address":"example.invalid","port":443,"id":"f39b56aa-a622-4a84-8ef0-05d857928227","encryption":"none"}`. Validation and launch use the same private copy of the original bytes and the input file's parent directory. Moth removes the copy during shutdown.
+For VLESS, use protocol `vless` with server settings such as `{"address":"example.invalid","port":443,"id":"f39b56aa-a622-4a84-8ef0-05d857928227","encryption":"none"}`. Validation and launch use the same private copy of the original bytes and the input file's parent directory. Moth releases the temporary launch copy before reporting proxy readiness. The accepted profile stays available for later connections.
 
 ## Share-link compatibility
 

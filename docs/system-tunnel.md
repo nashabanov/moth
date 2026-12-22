@@ -1,0 +1,37 @@
+# System tunnel
+
+Use this mode for system traffic and DNS. For a single application, start with
+the [local proxy](getting-started.md). Use the standalone CLI and its matching
+helper. Disconnect an active proxy with `moth down` before switching modes.
+
+## Setup
+
+Run `moth tunnel setup` as the user who will connect. Setup requests administrator approval, verifies the staged helper against the build digest and registers `org.moth.tunnel` with system launchd. Repeating setup reconciles the installation or upgrades it to the matching package. Run `moth tunnel uninstall` before removing the package.
+
+## Readiness
+
+Use a [saved profile](profiles.md) on a network with working IPv4 and IPv6.
+The profile's `tunnel_dns` selects the resolver.
+
+```sh
+moth tunnel up office
+moth status --json
+```
+
+`moth tunnel up NAME` starts the pinned Xray 26.11.9 profile, verifies its outbound connection to the profile resolver and requests both IPv4 and IPv6 routes. Moth checks the system resolver, route ownership and HTTPS delivery to `connectivitycheck.gstatic.com/generate_204` over both address families before reporting readiness. These checks repeat during a session. Look for
+`"tunnel": true` to identify a tunnel session. Check the phase separately.
+
+## Disconnect and remove
+
+`moth tunnel down` cancels startup or disconnects and waits for cleanup.
+Check ordinary connectivity afterwards. The helper stays installed across
+sessions. Before [removing the package](installation.md#removal), stop the
+daemon and uninstall the helper. If the outcome is uncertain, follow the
+[recovery steps](troubleshooting.md#common-problems).
+
+## Limits
+
+The dual-stack rig exercised macOS 26.7.2 (25G332) and 26.7.3 (25G342), arm64, with Xray 26.11.9. Other OS builds, Intel Macs and physical Wi-Fi roaming remain unverified.
+
+Review [route change limitations](troubleshooting.md#known-limitations)
+before running another VPN or changing networks.

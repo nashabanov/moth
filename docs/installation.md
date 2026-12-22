@@ -1,5 +1,7 @@
 # Installation and removal
 
+For Apple silicon Macs, use Xray 26.11.9. Before the v0.1.0 tag, use the [source build](#source). After installation, [connect your first app](getting-started.md).
+
 ## Homebrew
 
 The formula builds the CLI and helper together and installs a separate, keg-only Xray 26.11.9 dependency. For the 0.1.0 release, once its tag is available, run:

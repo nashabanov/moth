@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Help users locate and correct a failure, or determine what to check next from the evidence Moth can safely expose.
+Define what a failure message explains, which details are safe to display and how to guide recovery when the outcome is uncertain. [Connection logs](../connection-logs/spec.md) covers retained evidence.
 
 ## Requirements
 

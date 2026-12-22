@@ -19,12 +19,13 @@ for binary in moth moth-tunnel-helper; do
     install -m 755 "$directory/release/$binary" "$stage/$bundle/"
 done
 mkdir "$stage/$bundle/docs"
-for guide in installation usage troubleshooting profiles menu-bar; do
+for guide in installation getting-started usage commands terminal-dashboard diagnostics system-tunnel troubleshooting profiles menu-bar; do
     cp "docs/$guide.md" "$stage/$bundle/docs/"
 done
 cp LICENSE CHANGELOG.md "$stage/$bundle/"
 # Keep daily use and recovery offline. Point repository-only guides at the release.
-sed -e "s|(docs/development.md)|(https://github.com/nashabanov/moth/blob/v$version/docs/development.md)|g" \
+sed -e "s|(docs/README.md)|(https://github.com/nashabanov/moth/blob/v$version/docs/README.md)|g" \
+    -e "s|(docs/development.md)|(https://github.com/nashabanov/moth/blob/v$version/docs/development.md)|g" \
     -e "s|(docs/roadmap.md)|(https://github.com/nashabanov/moth/blob/v$version/docs/roadmap.md)|g" \
     README.md > "$stage/$bundle/README.md"
 COPYFILE_DISABLE=1 tar -czf "$stage/$bundle.tar.gz" -C "$stage" "$bundle"

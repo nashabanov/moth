@@ -32,6 +32,6 @@ test "$("$bundle/moth" --version)" = "moth $version"
 for binary in moth moth-tunnel-helper; do
     test "$(lipo -archs "$bundle/$binary")" = arm64
 done
-for guide in installation usage troubleshooting profiles menu-bar; do
+for guide in installation getting-started usage commands terminal-dashboard diagnostics system-tunnel troubleshooting profiles menu-bar; do
     test -s "$bundle/docs/$guide.md" || { echo "Missing offline guide: $guide" >&2; exit 1; }
 done

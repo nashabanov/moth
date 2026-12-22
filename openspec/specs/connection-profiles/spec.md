@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Let a terminal user retain reproducible local connection inputs and move a running session to a chosen server.
+Define how named profiles are validated, saved and selected. A saved revision pins the input for [startup](../connection-lifecycle/spec.md) and [verification](../profile-latency/spec.md).
 
 ## Requirements
 
@@ -11,44 +11,55 @@ Let a terminal user retain reproducible local connection inputs and move a runni
 Moth SHALL publish valid named profiles as one private editor transaction. Each profile supplies one compatible URL or one reference to supported local Xray JSON. The accepted revision pins validated bytes and execution context. A failed or conflicting save SHALL preserve the last accepted snapshot.
 
 #### Scenario: Source file goes away
+
 - **WHEN** accepted JSON later disappears
 - **THEN** the saved revision remains usable and the next edit reports any unresolved reference before publication.
 
 #### Scenario: Remove active entry
+
 - **WHEN** the user changes, renames or deletes the active entry
 - **THEN** the captured name, input, endpoint and ownership of the running session persist until explicit activation or down.
 
 #### Scenario: First edit
+
 - **WHEN** the user opens edit with no prior configuration
 - **THEN** open a minimal commented TOML template in VISUAL or EDITOR, and allow adding, renaming, changing and deleting named tables without exposing internal metadata.
 
 #### Scenario: Reject the complete edit
+
 - **WHEN** a duplicate name, unsupported link, invalid reference, insecure file, editor failure or concurrent publication prevents a save
 - **THEN** identify the cause and corrective action without secret values, publish no part of the edit and keep status, down and logs usable even with malformed local configuration.
 
 ### Requirement: Checked VLESS import
+
 Moth SHALL parse the supported VLESS URI fields, generate a self-contained Xray configuration with one loopback SOCKS inbound and reject unsupported transport combinations or ambiguous parameters before persisting a profile.
 
-#### Scenario: Supported link
+#### Scenario: Supported VLESS link
+
 - **WHEN** a user saves a supported link through the editor
 - **THEN** the profile becomes selectable by name and subsequent activation passes the generated configuration through checked Xray startup.
 
 #### Scenario: Ambiguous input
+
 - **WHEN** a link contains duplicate security parameters or unsupported transport settings
 - **THEN** import returns a sanitized failure, preserves the catalog and omits the link and credentials from output.
 
 ### Requirement: Explicit serialized switch
+
 The daemon SHALL serialize switching against lifecycle mutations, pin the target revision and preflight it before stopping the current session. It SHALL wait for confirmed release before launching the candidate and report success only after verified local readiness.
 
 #### Scenario: Target fails preflight
+
 - **WHEN** the target is missing or fails config or engine preflight
 - **THEN** the switch fails and the current ready generation continues.
 
 #### Scenario: Target fails after the old session stops
+
 - **WHEN** the old session is fully released but the target fails to become ready
 - **THEN** status reports the target generation's actual failure and outstanding cleanup. A new start or switch requires an explicit command.
 
 #### Scenario: Stop races a switch
+
 - **WHEN** down is accepted while the switch is pending
 - **THEN** the switch is cancelled, the daemon settles any accepted acquisitions and a delayed completion cannot start the target after down succeeds.
 
@@ -73,27 +84,28 @@ Moth SHALL accept VLESS and Trojan URIs in the supported matrix, preserve the me
 
 ### Requirement: Versioned import matrix
 
-Moth SHALL implement the following URI matrix for the supported engine baseline. Each advertised combination requires a successful checked launch and loopback forwarding fixture.
+Moth SHALL implement the following URI matrix for Xray 26.11.9. The [compatibility inventory](../../../docs/share-link-matrix.md) records field mappings and exclusions. Each advertised combination requires a successful checked launch and loopback forwarding fixture.
 
 #### Scenario: Transport compatibility
 
 - **WHEN** a syntactically valid share link uses a combination listed below
 - **THEN** import preserves its protocol, transport, security and applicable settings.
 
-| Transport | VLESS | Trojan | URI settings in scope |
-| --- | --- | --- | --- |
-| tcp / raw | TLS, REALITY | TLS, REALITY | headerType=none |
-| ws | TLS | TLS | host, path |
-| httpupgrade | TLS | TLS | host, path |
-| grpc | TLS | TLS | serviceName, authority |
-| xhttp | TLS, REALITY | TLS, REALITY | host, path, mode=auto/packet-up/stream-up/stream-one |
+| Transport | Security for VLESS and Trojan | URI settings in scope |
+| --- | --- | --- |
+| tcp / raw | TLS, REALITY, none | Default headerType=none or HTTP header with host and path lists |
+| ws / websocket | TLS, none | host, path and early data |
+| httpupgrade | TLS, none | host and path |
+| grpc / gun | TLS, REALITY, none | serviceName, authority and mode=gun/multi |
+| xhttp / splithttp | TLS, REALITY, none | host, path, mode=auto/packet-up/stream-up/stream-one and inline extra |
+| kcp / mkcp | TLS, none | mtu and tti |
 
 TLS rows include sni, fp, alpn and pcs. REALITY rows include sni, fp, pbk, sid and spx. VLESS accepts encryption=none and optional Vision flow on raw TLS/REALITY. Trojan defaults to TLS when security is omitted. TLS verification stays enabled. Check each combination against a compatible peer before marking it supported. Document engine rejection separately from unknown query keys.
 
-#### Scenario: Previously supported profile
+#### Scenario: Preserve raw REALITY and packet-up TLS settings
 
 - **WHEN** an existing raw REALITY or packet-up TLS VLESS link is saved in the editor
-- **THEN** the resulting connection preserves its connection semantics and remains usable.
+- **THEN** the generated outbound retains the selected transport and security mode, and a request reaches the controlled origin through the matching peer.
 
 #### Scenario: Import a client-exported option
 
@@ -104,9 +116,9 @@ TLS rows include sni, fp, alpn and pcs. REALITY rows include sni, fp, pbk, sid a
 | Extension family | Target settings and applicability |
 | --- | --- |
 | VLESS identity and encryption | Xray-compatible custom user IDs and client-side VLESS Encryption strings alongside UUID and `none`. Reject these fields on Trojan. |
-| gRPC | Both protocols with TLS or REALITY. Cover explicit `gun`, `multi`, upstream `guna`, service name and authority wherever the pinned engine implements the requested mode. An omitted or empty `serviceName` selects the default gRPC service. |
-| WebSocket | Both protocols over TLS. Cover exporter forms for early-data length and header, including encoded path conventions where equivalent. Preserve literal path queries on existing links. |
-| XHTTP | Both protocols across existing modes and security rows. Cover inline `extra` for headers, padding ranges, upload size/interval, multiplexing and split download settings. Validate each nested key and endpoint. |
+| gRPC | Cover `gun` and `multi`, service name and authority. The pinned engine has no `guna` codec selection. An omitted or empty `serviceName` selects the default gRPC service. |
+| WebSocket | Cover exporter forms for early-data length and header, including encoded path conventions where equivalent. Preserve literal path queries on existing links. |
+| XHTTP | Cover inline `extra` for headers, padding ranges, upload size/interval, multiplexing and split download settings. Validate each nested key and endpoint. |
 | TLS and REALITY | Both protocols on compatible transports. Cover additional engine fingerprints, explicit ALPN lists, TLS `vcn`, inline `ech` and REALITY `pqv`. Maintain certificate and peer verification. |
 | Additional transports and security | Cover explicit `security=none` on compatible transports, raw HTTP headers, mKCP `mtu` and `tti`, and applicable inline FinalMask `fm` settings. Record legacy KCP seed/header encodings separately. Preserve Trojan's default TLS and the requirement for explicit VLESS security. |
 
@@ -133,14 +145,17 @@ For each extension Moth SHALL support the combinations exported by the reference
 CLI and TUI SHALL allow keyboard navigation, search and explicit confirmation by unique saved name. Highlight and active identity SHALL have distinct indicators. Removal SHALL occur only through the editor.
 
 #### Scenario: Select or cancel
+
 - **WHEN** a user filters, highlights, then cancels
 - **THEN** no activation or verification is submitted.
 
 #### Scenario: Switch from the selector
+
 - **WHEN** office is ready, the user opens unnamed up, navigates to home and presses Enter
 - **THEN** the daemon keeps office serving until home passes preflight, confirms release before replacement and returns the verified home endpoint. Cancelling before Enter keeps office serving.
 
 #### Scenario: Confirm a changed selection
+
 - **WHEN** another client changes or removes the highlighted revision before confirmation
 - **THEN** refresh the list and require a fresh selection.
 
@@ -149,6 +164,7 @@ CLI and TUI SHALL allow keyboard navigation, search and explicit confirmation by
 The daemon SHALL resolve an admitted pinned activation against current state, joining equivalent starts, reusing the identical ready profile revision and serializing a switch for a different ready target.
 
 #### Scenario: Explicit reconnect
+
 - **WHEN** the saved active profile changed and the user explicitly submits up by name or confirms Enter
 - **THEN** preflight its new revision and switch using the usual cleanup contract. A repeat against the ready unchanged revision starts no child.
 
@@ -157,6 +173,7 @@ The daemon SHALL resolve an admitted pinned activation against current state, jo
 Migration SHALL preserve original catalog and preference files and publish only on explicit editor save.
 
 #### Scenario: Legacy catalog contains duplicate names and managed entries
+
 - **WHEN** edit prepares the first named configuration
 - **THEN** it offers distinct names for stored manual and managed inputs, identifies managed entries as static copies, excludes source URLs, and leaves legacy data recoverable after success, failure or interruption.
 

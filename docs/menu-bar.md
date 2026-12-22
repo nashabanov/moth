@@ -1,6 +1,6 @@
 # Menu bar
 
-The accessory reads the named catalog and the existing user daemon once per second and when the menu opens. Opening it does not start the daemon. Select a saved profile to activate it and use Disconnect to stop the session. Quit leaves accepted work running. Manage system tunnels through the CLI.
+The accessory reads the named catalog and the existing user daemon once per second and when the menu opens. Opening it does not start the daemon. Select a saved profile to activate it and use Disconnect to stop the session. Quit leaves accepted work running. Manage [system tunnels](system-tunnel.md) through the CLI.
 
 Latency shows the most recent successful ping for the exact saved revision among the daemon's last 32 completed attempts. The date and time belong to the original check. Restarting the daemon clears this in-memory history. A missing measurement stays blank. Refresh never runs ping.
 
@@ -21,7 +21,6 @@ Quit the companion before upgrading or removing it. Check the current session an
 - For rollback, save a copy of the previous Moth.app before upgrading. Quit the new version and open the saved compatible copy. Keep the matching Xray available. Homebrew can prune older kegs during upgrades.
 - Remove the companion with `brew uninstall nashabanov/moth/moth-menu`. This leaves the separate CLI installation and the user catalog in place.
 
-
 ## Local build and installation
 
 Use a Mac with Swift and the macOS SDK, Rust, Cargo, Python 3 and the qualified Xray from the [CLI installation guide](installation.md). Run from the checkout root.
@@ -36,7 +35,6 @@ The script prints the bundle path and writes an ad hoc signed local ZIP alongsid
 **Open in Terminal** starts the bundled TUI in a new Terminal.app session. Allow Terminal automation when macOS asks. If denied, check System Settings → Privacy & Security → Automation or run `moth` in a terminal. After a launch timeout, check for an existing window before retrying.
 
 To roll back, quit the accessory and remove its bundle or restore a previous compatible build. This leaves the CLI and saved catalog in place. Stop the daemon explicitly before replacing a version that started it if you need to change the daemon version.
-
 
 ## Compatibility
 

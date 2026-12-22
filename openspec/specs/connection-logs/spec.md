@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Give users a private local record of what happened to each connection or verification attempt, including after the engine exits.
+Define the private, bounded history of connection and verification attempts that remains readable after shutdown. [Session observations](../session-observations/spec.md) covers live progress and result age.
 
 ## Requirements
 

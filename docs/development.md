@@ -1,6 +1,10 @@
 # Development
 
-Run `cargo fmt --check`, `cargo build --locked`, `cargo test --locked` and `python3 scripts/check-workspace.py`. The routine tests use synthetic configurations, loopback services and a pseudo-terminal. On macOS, run `cargo test --locked -- --ignored` with Xray, OpenSSL, Node.js, Python 3.11+, curl and local port 1080 available. The installed-engine tests exercise the share-link matrix and named terminal workflows, including HTTPS delivery through two independent peers, cancellation, retained logs and listener cleanup.
+Start with the [repository checks](../CONTRIBUTING.md#make-a-change). The routine tests use synthetic configurations, loopback services and a pseudo-terminal.
+
+## Installed engine and coverage
+
+On macOS, run `cargo test --locked -- --ignored` with Xray, OpenSSL, Node.js, Python 3.11+, curl and local port 1080 available. The installed-engine tests exercise the share-link matrix and named terminal workflows, including HTTPS delivery through two independent peers, cancellation, retained logs and listener cleanup.
 
 CI combines both test runs and requires at least 80% line coverage across the Rust workspace. Download `lcov.info` from the `rust-coverage` artifact or view the report on Codecov. To reproduce it locally with the same prerequisites, run
 
@@ -27,10 +31,18 @@ The regular CI runs these unprivileged contracts on pushes and pull requests. Th
 
 The **macOS helper acceptance** workflow runs the nine real-utun interruption and cleanup cases on a disposable macOS runner. The installation job also exercises package upgrades, authenticated service access, the pinned engine and interrupted tunnel sessions. A path filter triggers these jobs for changes to the tunnel implementation or its build on `main`. To qualify another revision, dispatch the workflow on its branch with `gh workflow run macos-utun.yml --ref BRANCH`. Check the **Verify host route, echo and cleanup** step for process, route and labelled UDP delivery results. The workflow installs checksum-pinned Xray and uses the runner's administrator access.
 
-
 For the controlled dual-stack peer, console restoration drill and operation-by-operation privilege measurements, see the [macOS rig qualification procedure](../crates/moth-tunnel-helper/tests/macos/RIG.md).
 
-The project pins its development toolchain in mise.toml. The product baseline, architectural decisions and platform research describe the supported scope and the evidence for recovery behavior. [Product baseline](baseline.md) · [Decision records](adr) · [Research plan](research.md)
+## Platform evidence
+
+Record the OS build, architecture, Moth revision, engine identity and fixture.
+Name the failure trigger and correlate client observations with independent
+peer receipts or system state. Compare resources against the initial inventory
+after cleanup. Preserve the commands and measured results with the study.
+
+Follow the [platform acceptance criteria](../openspec/specs/macos-platform-acceptance/spec.md)
+for deferred trials. The [platform studies](research.md) and [menu acceptance report](../openspec/changes/archive/2026-12-12-implement-macos-menu-bar/acceptance.md)
+describe the builds and fixtures used for earlier measurements.
 
 ## Package builds
 

@@ -2,12 +2,17 @@
 
 [![CI](https://github.com/nashabanov/moth/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/nashabanov/moth/actions/workflows/ci.yml)
 [![Codecov](https://codecov.io/github/nashabanov/moth/graph/badge.svg?branch=main)](https://codecov.io/github/nashabanov/moth)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-**An Xray client for macOS.** Save VLESS and Trojan profiles, switch between them
-from the terminal or menu bar, and check whether a request reaches its destination.
+**An Xray client for macOS.** Connect individual apps through a local proxy
+or route system traffic and DNS through a [system tunnel](docs/system-tunnel.md).
 
-Use a local SOCKS5 or HTTP proxy for individual apps. For system traffic and DNS,
-set up a [system tunnel](docs/usage.md#system-tunnel) from the CLI.
+## Key capabilities
+
+- Save VLESS and Trojan profiles from share links or local Xray JSON.
+- Switch profiles from the CLI, terminal dashboard or optional [menu bar](docs/menu-bar.md).
+- Check HTTPS delivery through a saved profile while another proxy stays connected.
+- Inspect session status and local attempt logs after a failure.
 
 ## Installation
 
@@ -43,20 +48,15 @@ moth ping office
 Set your app's proxy to the endpoint printed by `moth up`. **Connected** means
 the local listener is ready. `moth ping` tests one HTTPS request through the profile.
 
-Run `moth` for the interactive profile list. Press Enter to connect, `p` to check,
-`l` for logs and `q` to leave the session running. To disconnect, clear the app's
-proxy setting and run `moth down`.
-
-<!-- TUI screenshot: real profile list with distinct selection and active markers. -->
-<!-- Menu bar screenshot: same synthetic profiles and observed check age. -->
+Clear the app's proxy setting and run `moth down` to disconnect.
+Closing the dashboard or menu leaves the session running.
 
 ## Documentation
 
-- [Install, upgrade and remove](docs/installation.md)
-- [Profiles and supported transports](docs/profiles.md)
-- [Commands, status and system tunnel](docs/usage.md)
-- [Troubleshooting and limitations](docs/troubleshooting.md)
-- [Development](docs/development.md) · [Roadmap](docs/roadmap.md) · [Changelog](CHANGELOG.md)
+- [First connection](docs/getting-started.md) · [Profiles and supported transports](docs/profiles.md)
+- [Command reference](docs/commands.md) · [Terminal dashboard](docs/terminal-dashboard.md)
+- [Status, ping and logs](docs/diagnostics.md) · [Troubleshooting](docs/troubleshooting.md)
+- [All guides](docs/README.md) · [Development](docs/development.md) · [Roadmap](docs/roadmap.md) · [Changelog](CHANGELOG.md)
 
 ## License
 

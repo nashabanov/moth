@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Let a terminal user route application traffic and system DNS through a saved Moth profile on macOS and restore normal connectivity on disconnect.
+Define the CLI-managed system tunnel, privileged helper, dual-stack forwarding and restoration of owned network state. [Platform acceptance](../macos-platform-acceptance/spec.md) defines the evidence needed for release.
 
 ## Requirements
 

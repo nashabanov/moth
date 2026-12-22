@@ -1,6 +1,6 @@
 # Moth roadmap
 
-This is the authoritative product direction. [Current OpenSpec capabilities](../openspec/specs/) define today's contracts. [Active changes](../openspec/changes/) are proposals for review. Archived experiments describe the versions they tested. Milestones express sequence, without calendar commitments.
+This is the authoritative product direction. [Current OpenSpec capabilities](../openspec/specs/README.md) define today's contracts. [Active changes](../openspec/changes/) are proposals for review. Archived experiments describe the versions they tested. Milestones express sequence, without calendar commitments.
 
 | Status | Meaning |
 | --- | --- |
@@ -21,7 +21,7 @@ This is the authoritative product direction. [Current OpenSpec capabilities](../
 - Shared per-user daemon, explicit start and shutdown, versioned status, CLI, inline selection, TUI, bounded logs, actionable errors and explicit HTTPS ping for active or isolated revisions. Local readiness and remote evidence remain distinct.
 - CLI-managed system tunnel with enrolled helper, route and DNS ownership and ongoing forwarding checks. The optional AppKit menu observes shared state, switches proxies, shows retained latency and opens the TUI. See [tunnel](../openspec/specs/macos-system-vpn/spec.md) and [menu](../openspec/specs/macos-menu-bar/spec.md).
 
-**Implemented but awaiting qualification** — Recovery under real power, network and process interruptions, mixed-client races, and the complete public install lifecycle. The [rig](../crates/moth-tunnel-helper/tests/macos/RIG.md) records arm64 macOS 26.7.2 tunnel evidence. The [menu report](../openspec/changes/archive/2026-12-12-implement-macos-menu-bar/acceptance.md) distinguishes local macOS 27.0.1 trials from public Homebrew. These support different claims.
+**Implemented but awaiting qualification** — Recovery under real power, network and process interruptions, mixed-client races, and the complete public install lifecycle. The [rig](../crates/moth-tunnel-helper/tests/macos/RIG.md) records arm64 macOS 26.7.2 and 26.7.3 tunnel evidence. The [menu report](../openspec/changes/archive/2026-12-12-implement-macos-menu-bar/acceptance.md) distinguishes local macOS 27.0.1 trials from public Homebrew. These support different claims.
 
 **Planned scope and dependencies** — Qualify the frozen candidate with pinned engine, recoverable Mac, independent peer and console, Homebrew CLI and menu formulas, CLI archive and locked source build. Include the approved [MIT license](../LICENSE) in packages. OpenSpec change `prepare-v0-1-0-release` tracks review and evidence separately.
 
@@ -33,7 +33,7 @@ This is the authoritative product direction. [Current OpenSpec capabilities](../
 
 **Goal** — Let users maintain provider-supplied profiles alongside their own and understand which inputs can carry traffic.
 
-**Dependencies** — Preserve the released editor, last valid snapshot, explicit activation, stable identity of a serving revision and private storage. The [original subscription proposal](../openspec/changes/archive/2026-11-28-connection-profiles/proposal.md) predates the [retirement of subscription commands](../openspec/changes/archive/2026-11-29-simplify-terminal-experience/proposal.md). Legacy managed entries become static copies. Neither that history nor the responsibility listed in [ADR 0005](adr/0005-workspace-boundaries.md) provides a current refresh contract.
+**Dependencies** — Preserve the released editor, last valid snapshot, explicit activation, stable identity of a serving revision and private storage. The [original subscription proposal](../openspec/changes/archive/2026-11-28-connection-profiles/proposal.md) predates the [retirement of subscription commands](../openspec/changes/archive/2026-11-29-simplify-terminal-experience/proposal.md). Legacy managed entries become static copies. Neither that history nor the responsibility listed in [ADR 0005](../openspec/adr/0005-workspace-boundaries.md) provides a current refresh contract.
 
 ### Planned proposal boundaries
 

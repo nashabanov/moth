@@ -2,13 +2,13 @@
 
 ## Purpose
 
-Give scripts and terminal users a small set of named profile commands, predictable output and actionable session diagnostics.
+Define command selection, terminal requirements, output streams and exit codes. [User diagnostics](../user-diagnostics/spec.md) defines the information a failure can safely expose.
 
 ## Requirements
 
 ### Requirement: Readable command output
 
-Moth SHALL expose bare moth, edit, up [profile], down, daemon up, daemon down, ping [profile], logs [profile], status [--json], help and version. Human output SHALL identify the named target, actual verified endpoint when ready and an actionable sanitized failure. Long waits SHALL report stage changes on stderr. Routine results belong on stdout.
+Moth SHALL expose bare moth, edit, up [profile], down, daemon up, daemon down, ping [profile], logs [profile], status [--json], help and version. The [system tunnel contract](../macos-system-vpn/spec.md) covers `moth tunnel setup`, `up`, `down` and `uninstall`. Human output SHALL identify the named target, actual verified endpoint when ready and an actionable sanitized failure. Long waits SHALL report stage changes on stderr. Routine results belong on stdout.
 
 #### Scenario: Interactive status
 

@@ -1,6 +1,6 @@
-# Research backlog
+# Historical platform studies
 
-The [isolated rig record](../crates/moth-tunnel-helper/tests/macos/RIG.md) covers later arm64 macOS 26.7.2 tunnel and package trials. Earlier studies below describe their own builds. Physical wake, Wi-Fi roaming and reboot remain unverified for release. Their prerequisites and pass criteria are in the [macOS platform acceptance specification](../openspec/specs/macos-platform-acceptance/spec.md). Record OS build, architecture, engine version, exact fixture, observed results and restoration evidence. An inconclusive result keeps the capability outside the supported scope.
+The [isolated rig record](../crates/moth-tunnel-helper/tests/macos/RIG.md) covers later arm64 macOS 26.7.2 and 26.7.3 tunnel trials. Earlier studies below describe their own builds. Physical wake, Wi-Fi roaming and reboot remain unverified for release. Their prerequisites and pass criteria are in the [macOS platform acceptance specification](../openspec/specs/macos-platform-acceptance/spec.md). Record OS build, architecture, engine version, exact fixture, observed results and restoration evidence. An inconclusive result keeps the capability outside the supported scope.
 
 | Investigation | Evidence to collect | Decision gate |
 |---|---|---|
@@ -56,5 +56,7 @@ Executable permissions govern whether a binary can be launched. Administrator ap
 4. Update this verdict with the tested OS, architecture and binary hash, privilege results, delivery evidence and restoration evidence. Until those observations exist, this combination stays outside supported scope.
 
 ## Installed Xray compatibility run
+
+This revision predates the retirement of subscription commands and the HTTP dashboard. See [development](development.md) for current tests.
 
 On macOS 27.0.1 (26A434), arm64, all four opt-in tests passed against installed Xray 26.11.9 at product revision `7e7ff94`. Reproduce with `cargo test --locked -- --ignored --test-threads=1`. The real-engine lifecycle test exercised startup and stop. The peer fixture validated TLS, REALITY, Vision and XHTTP configurations, negotiated SOCKS, verified proxied requests and released its listeners. The other two workflows covered subscription refresh with a profile switch and the HTTP dashboard with session observations. Compatibility with other Xray versions remains unmeasured.

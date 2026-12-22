@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Give macOS users access to shared Moth session state and everyday connection controls from the system menu bar.
+Define how the optional menu bar companion observes the [shared daemon](../daemon-control/spec.md), displays retained measurements and controls proxy sessions.
 
 ## Requirements
 
