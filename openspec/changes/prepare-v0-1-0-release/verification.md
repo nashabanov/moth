@@ -2,6 +2,14 @@
 
 **NO-GO.** See the [decision record](release.md) for outstanding checks.
 
+## Local package checks · 2026-12-23
+
+Tested a clean export of `4543b1aabe103633e0958fca83e7dbd3a8f125f5` on macOS 27.0.1 (26A434) arm64, Homebrew 7.0.20, Cargo 1.99.0, Swift 6.4.2 and pinned Xray 26.11.9. The archive and source CLI shared SHA-256 `8346f18601089c1e136c52bb565752ff6037af1301a3a1e3c8e2ee27637b4f89`. Repeat the [package commands](distribution.md) after the concurrent guide and packaging edits land.
+
+For D4 and D5, keep a private catalog across the earlier CLI, candidate archive, fresh extraction and two source installs. For D1–D3, use a second catalog across the CLI formula, synthetic upgrade, rollback, bundled CLI after standalone removal and CLI reinstall with the engine reinstalled. The local harness used Homebrew formula and Keg APIs in a private prefix. At each of the ten checkpoints both profiles retained identical saved bytes, IDs and revisions. Each delivered a new loopback HTTPS HEAD. Stop the active daemon before changing binaries and verify socket and snapshot absence and port rebind. Both source installs rejected an occupied root without changing either binary. Cargo left metadata and a bin directory in the disposable root.
+
+The packaged menu launched passively. An AppKit driver selected office then home, quit and confirmed another home HEAD through the surviving session. Reopening and disconnecting released the listener. Both removal orders passed. The archive tests rejected altered copies. The trial excluded interactive helper authorization, a fresh GUI login, Terminal consent and live public installs. Keep the earlier uncertain setup and uninstall observations open.
+
 ## A8 · local SOCKS5 and HTTP reboot rehearsals · 2026-12-21
 
 Partial on da71bab, macOS 27.0.1 (26A434) arm64, pinned Xray 26.11.9. In the SOCKS5 trial the physical Mac restarted after seven loopback HEAD receipts with an active synthetic profile. This fixture used persistent private directories for TMPDIR, MOTH_RUNTIME_DIR and MOTH_CATALOG_DIR. After login the boot identity had changed. The listener port was reusable. One mode-0600 configuration snapshot and the control socket remained. The first inventory assertion stopped on the snapshot. The follow-up measured each resource independently.
