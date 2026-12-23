@@ -693,6 +693,19 @@ fn spawn_packet_process(
 #[cfg(all(test, target_os = "macos"))]
 mod packet_launch_tests;
 
+#[cfg(target_os = "macos")]
+fn tunnel_probe_directory() -> io::Result<tempfile::TempDir> {
+    let owner_only = std::fs::Permissions::from_mode(0o700);
+    let directory = tempfile::Builder::new()
+        .permissions(owner_only.clone())
+        .prefix("moth-tun-")
+        .tempdir_in("/private/tmp")?;
+    // The detached daemon's 0177 umask strips owner search permission at mkdir.
+    // Both Xray and the worker need it to reach the private DNS socket.
+    std::fs::set_permissions(directory.path(), owner_only)?;
+    Ok(directory)
+}
+
 /// The caller owns the authenticated helper connection and releases it after
 /// this runner has reaped the packet process and its preflight children.
 #[cfg(target_os = "macos")]
@@ -721,11 +734,7 @@ pub async fn run_tunnel<C: Future<Output = Result<(), Fault>>>(
         })
         .await
         .map_err(|_| Fault::TunnelOuterPath)??;
-        let private = tempfile::Builder::new()
-            .permissions(std::fs::Permissions::from_mode(0o700))
-            .prefix("moth-tun-")
-            .tempdir_in("/private/tmp")
-            .map_err(|_| fault)?;
+        let private = tunnel_probe_directory().map_err(|_| fault)?;
         let probe = private.path().join("dns");
         let bytes = packet.bind(&underlay.0, address, &probe, input.tunnel_dns)?;
         let path = session.preflight(&exe, &bytes).await?;

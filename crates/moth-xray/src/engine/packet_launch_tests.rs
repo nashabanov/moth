@@ -105,3 +105,27 @@ fn cancelled_children_are_reaped_without_parent_fd_growth() {
         }
     });
 }
+
+#[test]
+fn tunnel_dns_socket_is_private_and_reachable_under_daemon_umask() {
+    const MARKER: &str = "MOTH_ISOLATED_DNS_UMASK";
+    if std::env::var_os(MARKER).is_none() {
+        let status = std::process::Command::new("/bin/sh")
+            .args(["-c", r#"umask 0177 && exec "$@" "#, "dns-probe"])
+            .arg(std::env::current_exe().unwrap())
+            .args(["--exact", "engine::packet_launch_tests::tunnel_dns_socket_is_private_and_reachable_under_daemon_umask"])
+            .env(MARKER, "1")
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    }
+    let dir = tunnel_probe_directory().unwrap();
+    let path = dir.path().join("dns");
+    let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+    assert_eq!(dir.path().metadata().unwrap().mode() & 0o777, 0o700);
+    let client = UnixStream::connect(&path).unwrap();
+    drop((client, listener));
+    dir.close().unwrap();
+    assert!(!path.parent().unwrap().exists());
+}
