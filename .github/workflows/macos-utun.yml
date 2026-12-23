@@ -10,27 +10,12 @@ on:
         description: Run the controlled dual-stack link and management drill
         type: boolean
         default: false
-  push:
-    branches: [main]
-    paths:
-      - 'crates/moth-tunnel-helper/**'
-      - 'src/tunnel.rs'
-      - 'src/main.rs'
-      - 'src/install-helper.sh'
-      - 'scripts/build-macos-tunnel.sh'
-      - 'crates/moth-core/**'
-      - 'crates/moth-daemon/**'
-      - 'crates/moth-transport/**'
-      - 'crates/moth-xray/**'
-      - '.github/workflows/macos-utun.yml'
-      - 'Cargo.toml'
-      - 'Cargo.lock'
 permissions:
   contents: read
 
 jobs:
   single-route:
-    if: github.event_name != 'workflow_dispatch' || !inputs.packages
+    if: inputs.packages == false
     runs-on: macos-26
     timeout-minutes: 8
     steps:
@@ -63,7 +48,7 @@ jobs:
         run: |
           python3 ci_single_route.py "$GITHUB_WORKSPACE/target/debug/moth-tunnel-helper" "$RUNNER_TEMP/xray"
   dual-stack:
-    if: github.event_name == 'workflow_dispatch' && (inputs.dual_stack || inputs.packages)
+    if: inputs.dual_stack || inputs.packages
     permissions:
       contents: read
       actions: read
@@ -71,7 +56,7 @@ jobs:
     with:
       packages: ${{ inputs.packages }}
   installation:
-    if: github.event_name != 'workflow_dispatch' || !inputs.packages
+    if: inputs.packages == false
     runs-on: macos-26
     timeout-minutes: 10
     steps:

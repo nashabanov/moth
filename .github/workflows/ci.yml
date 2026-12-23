@@ -1,16 +1,48 @@
 name: CI
 
-on: [push, pull_request]
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
 
+env:
+  RUSTUP_TOOLCHAIN: stable
+
 jobs:
   check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Set up Rust
+        run: rustup toolchain install stable --profile minimal --component rustfmt
+
+      - name: Check workspace dependency boundaries
+        run: python3 scripts/check-workspace.py
+
+      - name: Check formatting
+        run: |
+          cargo fmt --check
+          cargo fmt --all --check
+
+      - name: Test helper receipt validation
+        run: python3 -B -m unittest discover -s crates/moth-tunnel-helper/tests/macos
+
+      - name: Test portable Rust units
+        # The ownership probe uses /usr/sbin/lsof on macOS.
+        run: >-
+          cargo test --locked --workspace --lib --bins -- --test-threads=1
+          --skip engine::gated_tests::gated_owned_readiness_waits_for_the_expected_protocol_response
+
+  macos:
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
+    needs: check
     runs-on: macos-26
     timeout-minutes: 20
-    env:
-      RUSTUP_TOOLCHAIN: stable
     steps:
       - uses: actions/checkout@v6
 
@@ -21,14 +53,6 @@ jobs:
         uses: taiki-e/install-action@v2
         with:
           tool: cargo-llvm-cov@0.9.4
-
-      - name: Check workspace dependency boundaries
-        run: python3 scripts/check-workspace.py
-
-      - name: Check formatting
-        run: |
-          cargo fmt --check
-          cargo fmt --all --check
 
       - name: Lint with Clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
@@ -43,9 +67,6 @@ jobs:
           cargo test --locked
           cargo llvm-cov --workspace --locked --no-report
           cargo test --workspace --locked -- --list
-
-      - name: Test helper receipt validation
-        run: python3 -B -m unittest discover -s crates/moth-tunnel-helper/tests/macos
 
       - name: Install Xray 26.11.9
         working-directory: ${{ runner.temp }}
