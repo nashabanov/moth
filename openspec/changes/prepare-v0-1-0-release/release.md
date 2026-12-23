@@ -2,7 +2,7 @@
 
 2026-12-18 · **NO-GO for both gates.** [Reproduction and CI evidence](verification.md#hosted-route-retest) covers the tested branch. The replacement-route regression passed three times. The [staged CLI packages](https://github.com/nashabanov/moth/actions/runs/50188506110/job/154779432992) recovered and uninstalled. Keep the earlier uncertainty recorded. The [follow-up](verification.md#candidate-follow-up--2026-12-18) covers isolated link and remote peer loss, menu-only launch, Terminal automation and engine selection. Physical qualification, interactive setup, fresh-user menu checks and CI on the final release commit remain open. The local squash has a distinct identity. Gate B requires a separately authorized tag and draft. Unverified mandatory checks keep their gate closed.
 
-2026-12-23 · [Local package checks](verification.md#local-package-checks--2026-12-23) passed on 4543b1a, including saved-profile replacement and reinstall. Both gates remain closed pending the remaining checks.
+2026-12-23 · [Local package checks](verification.md#local-package-checks--2026-12-23) passed on 4543b1a, including saved-profile replacement and reinstall. [Interactive helper checks](verification.md#a13-helper-authorization--2026-12-23) passed for all three staged CLI channels after the Homebrew fix. Both gates remain closed pending physical, fresh-user, controlled tunnel and final candidate checks.
 
 ## Gate A · eligible for separate tag authorization
 

@@ -16,8 +16,9 @@ See [local and hosted results](verification.md) for partial evidence on open tas
 
 - [x] 2.1 Verify [local package and profile continuity](verification.md#local-package-checks--2026-12-23) for A13 and staged D1–D5. Exercise replacement, rollback, reinstall, menu controls and both removal orders with synthetic profiles. Record substitutions and cleanup for 04 and 09.
 - [x] 2.2 Check both candidate archive pairs and rejection of altered copies. Attach version, helper pin, signature and menu workflow results.
-- [ ] 2.3 Complete interactive A13 setup on clean targets for D1, D4 and D5. Verify denial, repeated authorization, upgrade and uncertain setup recovery, dependency selection, forwarding and final removal per [distribution](distribution.md). Recheck affected cycles on the final candidate.
+- [x] 2.3 Verify [interactive helper authorization](verification.md#a13-helper-authorization--2026-12-23) for staged D1, D4 and D5. Check denial, repeated setup, synthetic upgrade, removal and proxy recovery.
 - [ ] 2.4 Exercise D2 with a fresh macOS GUI user. Check passive launch, profile selection, ping display, Terminal consent or safe denial, disconnect, quit and removal with the installed menu.
+- [ ] 2.5 Complete A13 on clean targets per [distribution](distribution.md). Verify dependency selection, controlled forwarding, recovery after uncertain setup and final removal. Repeat affected cycles on the final candidate.
 
 ## 3. Prepare public material and pre-tag decision
 

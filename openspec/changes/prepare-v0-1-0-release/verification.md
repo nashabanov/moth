@@ -2,6 +2,22 @@
 
 **NO-GO.** See the [decision record](release.md) for outstanding checks.
 
+## A13 helper authorization · 2026-12-23
+
+On 1051e30, macOS 27.0.1 (26A434) arm64, build with `scripts/package-macos.sh target/a13/dist` and verify with `sh tests/packaging/cli-release.sh target/a13/dist 0.1.0`. The D4 CLI SHA-256 was `09b0241bfc24963388691f9395bbcf81b3d8e95684799459743b6059f45a8369` and the helper SHA-256 was `bdb1e4fb98a4a56d571d6b7888db2e01ebc8f6976e40ce4b34640c5902555dc7`. Missing and mismatched pairs failed before authorization.
+
+As the connecting user, run `moth tunnel setup` twice on an initially absent service. Both operations succeeded in slot A. Check the root-owned plist, enrolled UID, executable permissions and bytes, launchd job and `moth-tunnel-helper inspect-installation-v1`. Repeating setup with the ad hoc re-signed test helper and rebuilt matching CLI described in ci_install.sh switched to slot B. Two calls to `moth tunnel uninstall` succeeded. The job, protected directory and plist were absent after each removal.
+
+A separate run after `sudo -k` declined setup with Ctrl-D at the sudo password prompt. The CLI exited 1 with the expected denial diagnostic. An earlier EOF at the harness prompt never reached sudo and was excluded. Independent checks found launchctl exit 113, helper inspection exit 66 and no protected paths. Both after uninstall and after denial, two synthetic profiles delivered fresh loopback HEAD requests via Xray 26.11.9. The daemon stopped, its socket and temporary configs disappeared and the listener port was reusable.
+
+D5 preflight with `scripts/install-macos-source.sh target/a13-source/install` produced byte-identical binaries and passed the same missing-service, package mismatch and proxy controls. For D5, run the installed CLI from the private Cargo root. After `sudo -k`, declining the password prompt returned exit 1 and left the installation absent. Authorized setup and repeated setup both verified slot A. The synthetic replacement switched to slot B. Two uninstalls succeeded. Independent inspection confirmed launchctl exit 113, helper inspection exit 66 and no plist or protected directory. Two local HEAD requests and teardown passed after denial and again after removal. After verifying the package hashes, `cargo uninstall --root target/a13-source/install moth moth-tunnel-helper` removed both test executables.
+
+For staged D1 on the same Mac, the linked Homebrew CLI exited 1 before a password prompt. Independent inspection found no service or protected paths. The original harness classified any failure other than denial as uncertain. A disposable invalid helper reproduced the difference for setup and uninstall. Executing the linked CLI reported a missing helper while the keg executable reached digest validation. The CLI now resolves its own link before opening its sibling without following helper links. The regression in `tests/packaging/macos-archive.sh` failed before the fix and passed afterward. A rebuilt private keg passed the preflight and both local proxy checks.
+
+D1 passed on the patched working tree based on 1051e30. The private Homebrew revision 0.1.0_1 used CLI SHA-256 `4b60228377e804c136bbe9d4cdb92aed58b2056938b38d2af667f2bd6639d0bd` and the D4 helper digest. Invoke the linked CLI from the private prefix. After `sudo -k`, Ctrl-D at the first setup password prompt returned exit 1 with denial guidance. No service remained. Explicit setup and repeat setup verified slot A. The synthetic upgrade verified B and the linked CLI restored A. Two linked uninstall requests succeeded. Independent inspection found launchctl exit 113, helper inspection exit 66 and no plist or protected directory. Two local HEAD checks, daemon shutdown and listener rebind passed after denial and again after removal. The private CLI kegs, pinned Xray keg and links were removed.
+
+No system tunnel was started. Controlled forwarding, recovery after an uncertain installation and affected package checks on the final candidate remain unverified.
+
 ## Local package checks · 2026-12-23
 
 Tested a clean export of `4543b1aabe103633e0958fca83e7dbd3a8f125f5` on macOS 27.0.1 (26A434) arm64, Homebrew 7.0.20, Cargo 1.99.0, Swift 6.4.2 and pinned Xray 26.11.9. The archive and source CLI shared SHA-256 `8346f18601089c1e136c52bb565752ff6037af1301a3a1e3c8e2ee27637b4f89`. Repeat the [package commands](distribution.md) after the concurrent guide and packaging edits land.

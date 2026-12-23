@@ -35,3 +35,19 @@ done
 for guide in installation getting-started usage commands terminal-dashboard diagnostics system-tunnel troubleshooting profiles menu-bar; do
     test -s "$bundle/docs/$guide.md" || { echo "Missing offline guide: $guide" >&2; exit 1; }
 done
+
+# Mirror Homebrew links with an invalid sibling so no command can request sudo.
+mkdir -p keg/bin prefix/bin
+cp "$bundle/moth" keg/bin/
+printf 'invalid image' > keg/bin/moth-tunnel-helper
+for binary in moth moth-tunnel-helper; do
+    ln -s "../../keg/bin/$binary" "prefix/bin/$binary"
+done
+for verb in setup uninstall; do
+    if "$PWD/prefix/bin/moth" tunnel "$verb" >result 2>&1; then exit 1; fi
+    grep -Fq 'package digest' result
+done
+mv keg/bin/moth-tunnel-helper keg/bin/other
+ln -s other keg/bin/moth-tunnel-helper
+if "$PWD/prefix/bin/moth" tunnel setup >result 2>&1; then exit 1; fi
+grep -Fq 'Tunnel helper unavailable' result

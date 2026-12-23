@@ -8,7 +8,10 @@ const MISSING: &str =
     "Tunnel helper unavailable. Install the matching Moth package and run moth tunnel setup.";
 
 async fn companion(verb: &str, deadline: Duration) -> Result<(), String> {
+    // Resolve the CLI link into its Homebrew keg. The sibling image itself
+    // must still pass O_NOFOLLOW and the embedded digest check.
     let path = std::env::current_exe()
+        .and_then(std::fs::canonicalize)
         .map_err(|_| MISSING)?
         .with_file_name("moth-tunnel-helper");
     let mut command = management_command(&path, verb).await?;
