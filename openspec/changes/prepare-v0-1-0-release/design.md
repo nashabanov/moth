@@ -10,7 +10,7 @@ Trace every reported outcome to the responsible owner and a second observation. 
 
 ## Decisions
 
-1. Reuse the current loopback barriers and Mac/Linux rig. A synthetic exit can prove ordering but cannot prove physical wake, Wi-Fi movement or system DNS restoration. Use a separate physical Mac for those trials. Keep sanitized run records under docs/ after review with links to exact revisions and commands.
+1. Reuse the current loopback barriers and Mac/Linux rig. A synthetic exit can prove ordering but cannot prove physical wake, Wi-Fi movement or system DNS restoration. For 0.1.0, defer the physical sleep, roaming and reboot trials. Verify DNS restoration and controlled gateway changes on the isolated rig. Keep sanitized run records under docs/ after review with links to exact revisions and commands.
 2. Treat loss of control as unknown. Separate daemon instance, generation, profile revision and verification attempt. A successful local negotiation cannot establish remote delivery. Compare old results, new receipts and the actual route. Preserve ambiguous resources and escalate to their owner. A scripted deletion or a successful retry alone cannot close a leak.
 3. Separate readiness for a tag from permission to publish. Require every feasible check first because the public tag itself enables formula installation. A local clone tests packaging but bypasses external resolution. Verify draft bytes after tagging because a rebuild can differ.
 4. Use existing deadlines and cleanup retries. If a violation reproduces, first run a failing deterministic contract, fix the smallest responsible boundary and repeat the affected independent trial. Preserve ADR 0005, pure transitions and explicit effects. Seek separate review for any changed public contract.

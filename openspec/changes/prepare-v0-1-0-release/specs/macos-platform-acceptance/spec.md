@@ -1,11 +1,14 @@
-## ADDED Requirements
+## MODIFIED Requirements
 
 ### Requirement: Evidence of recovery on the release candidate
 
-Release qualification SHALL correlate each interruption with the observed session, independent network and resource evidence and verified restoration on the candidate. Missing or ambiguous evidence SHALL leave the case unverified.
+For 0.1.0 only, physical sleep and wake, Wi-Fi roaming and active reboot SHALL be recorded as unverified limitations and SHALL NOT block tagging or publication. Controlled gateway changes, link loss and remote peer loss remain required.
+
+Release qualification SHALL correlate each required interruption with the observed session, independent network and resource evidence and verified restoration on the candidate. Missing or ambiguous evidence SHALL leave the case unverified.
 
 #### Scenario: Power or network transition
-- **GIVEN** an isolated Mac, independent console, awake observer and controlled peer with baseline receipts
+
+- **GIVEN** an in-scope trial on an isolated Mac with an independent console, a controlled peer with baseline receipts and an awake observer for physical trials
 - **WHEN** the Mac sleeps and wakes, changes Wi-Fi or gateway, loses connectivity, loses its remote peer or reboots while active
 - **THEN** compare pre-event and fresh observations by session and time, distinguish proxy readiness from delivery and reject direct application or DNS fallback while a tunnel reports ready.
 - **AND** verify ordinary delivery and absence of unmanaged resources after recovery and teardown.

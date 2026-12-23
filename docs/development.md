@@ -2,11 +2,17 @@
 
 Start with the [repository checks](../CONTRIBUTING.md#make-a-change). The routine tests use synthetic configurations, loopback services and a pseudo-terminal.
 
+## CI triggers
+
+Every push and pull request runs `check` on Ubuntu. It validates workspace boundaries, checks formatting and runs the Python receipt tests and Rust unit tests for libraries and binaries. The [Linux command](../.github/workflows/ci.yml) skips one readiness test that uses the macOS path to `lsof`. The full macOS suite includes it.
+
+For a release candidate or a platform change, run `gh workflow run ci.yml --ref BRANCH`. After `check` passes, the `macos` job runs Clippy, the full locked build and test suite, helper receipt tests, installed-engine tests and coverage. Pushing a `v*` tag also runs both jobs. Before tagging, verify that both jobs succeeded on the candidate SHA. A green branch push can have a skipped `macos` job.
+
 ## Installed engine and coverage
 
 On macOS, run `cargo test --locked -- --ignored` with Xray, OpenSSL, Node.js, Python 3.11+, curl and local port 1080 available. The installed-engine tests exercise the share-link matrix and named terminal workflows, including HTTPS delivery through two independent peers, cancellation, retained logs and listener cleanup.
 
-CI combines both test runs and requires at least 80% line coverage across the Rust workspace. Download `lcov.info` from the `rust-coverage` artifact or view the report on Codecov. To reproduce it locally with the same prerequisites, run
+The macOS job combines both test runs and requires at least 80% line coverage across the Rust workspace. Download `lcov.info` from the `rust-coverage` artifact or view the report on Codecov. To reproduce it locally with the same prerequisites, run
 
 ```sh
 rustup component add llvm-tools-preview
@@ -27,9 +33,9 @@ cargo test --locked -p moth-tunnel-helper
 python3 -B -m unittest discover -s crates/moth-tunnel-helper/tests/macos
 ```
 
-The regular CI runs these unprivileged contracts on pushes and pull requests. They cover authenticated descriptor handoff, child descriptor isolation, journal recovery and UDP receipt validation.
+Ubuntu runs the Python contracts and macOS runs the Rust helper tests. They cover authenticated descriptor handoff, child descriptor isolation, journal recovery and UDP receipt validation.
 
-The **macOS helper acceptance** workflow runs the nine real-utun interruption and cleanup cases on a disposable macOS runner. The installation job also exercises package upgrades, authenticated service access, the pinned engine and interrupted tunnel sessions. A path filter triggers these jobs for changes to the tunnel implementation or its build on `main`. To qualify another revision, dispatch the workflow on its branch with `gh workflow run macos-utun.yml --ref BRANCH`. Check the **Verify host route, echo and cleanup** step for process, route and labelled UDP delivery results. The workflow installs checksum-pinned Xray and uses the runner's administrator access.
+The **macOS helper acceptance** workflow runs the nine real-utun interruption and cleanup cases on a disposable macOS runner. The installation job also exercises package upgrades, authenticated service access, the pinned engine and interrupted tunnel sessions. Run these privileged checks manually with `gh workflow run macos-utun.yml --ref BRANCH`. Check the **Verify host route, echo and cleanup** step for process, route and labelled UDP delivery results. The workflow installs checksum-pinned Xray and uses the runner's administrator access.
 
 For the controlled dual-stack peer, console restoration drill and operation-by-operation privilege measurements, see the [macOS rig qualification procedure](../crates/moth-tunnel-helper/tests/macos/RIG.md).
 
