@@ -112,6 +112,21 @@ impl Layout {
             .ok_or_else(invalid)
     }
 
+    fn wait_for_service_exit(&self) -> io::Result<File> {
+        let directory = File::open(&self.directory)?;
+        // launchctl can acknowledge bootout before the service drops this lock.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            match directory.try_lock() {
+                Ok(()) => return Ok(directory),
+                Err(fs::TryLockError::WouldBlock) if Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(25));
+                }
+                Err(error) => return Err(error.into()),
+            }
+        }
+    }
+
     fn restore(&self, jobs: &mut impl Jobs, uid: u32) -> io::Result<()> {
         let journal = self.directory.join("previous");
         let Some(previous) = self.read(&journal)? else {
@@ -132,6 +147,7 @@ impl Layout {
             Activation::Published
         };
         jobs.unload(activation)?;
+        drop(self.wait_for_service_exit()?);
         if previous.is_empty() {
             unlink(&plist)?;
         } else {
@@ -208,6 +224,8 @@ impl Layout {
         self.replace(&journal, &previous, 0o600)?;
         let result = (|| {
             jobs.unload(Activation::Published)?;
+            // Release the instance lock before launchd starts the successor.
+            drop(self.wait_for_service_exit()?);
             self.replace(&plist, &self.plist(slot, uid), 0o644)?;
             jobs.load(&plist)
         })();
@@ -240,18 +258,7 @@ impl Layout {
         } else if jobs.running()? {
             return Err(invalid());
         }
-        let directory = File::open(&self.directory)?;
-        // launchctl can acknowledge bootout before the service drops this lock.
-        let deadline = Instant::now() + Duration::from_secs(5);
-        loop {
-            match directory.try_lock() {
-                Ok(()) => break,
-                Err(fs::TryLockError::WouldBlock) if Instant::now() < deadline => {
-                    std::thread::sleep(Duration::from_millis(25));
-                }
-                Err(error) => return Err(error.into()),
-            }
-        }
+        let _directory = self.wait_for_service_exit()?;
         let journal = super::route::Journal::lock(&self.directory)?;
         journal.recover_without_fd()?;
         drop(journal);
@@ -408,6 +415,7 @@ mod tests {
         loaded: bool,
         loads: usize,
         fail_next: bool,
+        service_directory: Option<PathBuf>,
     }
 
     impl Jobs for MockJobs {
@@ -417,6 +425,9 @@ mod tests {
         }
         fn load(&mut self, _: &Path) -> io::Result<()> {
             self.loads += 1;
+            if let Some(path) = &self.service_directory {
+                File::open(path)?.try_lock().map_err(io::Error::other)?;
+            }
             if std::mem::take(&mut self.fail_next) {
                 return Err(invalid());
             }
@@ -531,6 +542,42 @@ mod tests {
         assert_eq!(jobs.loads, 2);
         assert!(!layout.directory.join("previous").exists());
     }
+    #[test]
+    fn replacement_waits_for_the_previous_instance_to_exit() {
+        let temp = tempfile::tempdir().unwrap();
+        let layout = Layout {
+            directory: temp.path().join("moth"),
+            daemons: temp.path().join("jobs"),
+            owner: fs::metadata(temp.path()).unwrap().uid(),
+        };
+        fs::create_dir(&layout.daemons).unwrap();
+        let mut jobs = MockJobs {
+            service_directory: Some(layout.directory.clone()),
+            ..Default::default()
+        };
+        layout.setup(&mut jobs, b"first", 501).unwrap();
+        let service = File::open(&layout.directory).unwrap();
+        service.try_lock().unwrap();
+        let previous = layout.directory.join("previous");
+        std::thread::scope(|scope| {
+            scope.spawn(move || {
+                let deadline = Instant::now() + Duration::from_secs(2);
+                while !previous.exists() && Instant::now() < deadline {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                std::thread::sleep(Duration::from_millis(50));
+                drop(service);
+            });
+            layout.setup(&mut jobs, b"next", 501).unwrap();
+        });
+        assert_eq!(jobs.loads, 2);
+        assert_eq!(
+            fs::read(layout.daemons.join(PLIST)).unwrap(),
+            layout.plist("helper-b", 501)
+        );
+        assert!(!layout.directory.join("previous").exists());
+    }
+
     #[test]
     fn removal_waits_for_the_unloaded_service_to_release_its_directory() {
         let temp = tempfile::tempdir().unwrap();
