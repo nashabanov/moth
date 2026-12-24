@@ -8,12 +8,14 @@
 
 2026-12-24 · D2 passed on the existing macOS account. The [clean launch](verification.md#d2-current-account--2026-12-24) and [scoped AppleEvents resets](verification.md#d2-terminal-permission--2026-12-24) satisfy first-use acceptance for 0.1.0. No separate account is required.
 
+2026-12-24 · [0.1.0-rc.1 evidence](verification.md#010-rc1--2026-12-24) covers a699678. CI, installation, route and package jobs passed. A13 and staged D1–D5 are complete alongside the earlier interactive checks. The [remote candidate installation](verification.md#remote-candidate-installation) used the RC without a stable tag. The [local corrections](verification.md#helper-handoff-and-cli-progress) change the helper image. Gate A remains NO-GO until the replacement candidate passes affected checks and review. Gate B still requires the stable tag and draft.
+
 ## Gate A · eligible for separate tag authorization
 
 - [ ] Review accepted, freeze intact, distribution and support statements reviewed. No unresolved pre-tag P0. Each P1 has a fix verified by regression or a documented safe disposition with owner. Record P2 limitations.
 - [ ] A3–A7 and A9–A14 passed for each applicable mode, including controlled gateway changes, no direct fallback, independent recovery and cleanup. Fail on broken baseline connectivity, misleading state or unmanaged resources.
-- [ ] Green exact-SHA CI including existing 80% workspace gate, installed-engine tests, workspace boundaries, formatting, locked build/test, lint and receipt tests. Link separate single-route, installation, full dual-stack, packages and native menu results.
-- [ ] [D1–D5](distribution.md) pre-tag cycles pass, including candidate checksums and tamper controls. Identify all simulated inputs.
+- [ ] Green exact-SHA CI for the final candidate including existing 80% workspace gate, installed-engine tests, workspace boundaries, formatting, locked build/test, lint and receipt tests. Link separate single-route, installation, full dual-stack, packages and native menu results.
+- [ ] [D1–D5](distribution.md) pre-tag cycles pass on the final candidate, including candidate checksums and tamper controls. Identify all simulated inputs.
 - [ ] Public instructions exercised, supported matrix and limitations reviewed, changelog and notes prepared. Only tag-dependent work remains.
 
 Gate A decision / evidence / reviewer — NO-GO. A later GO permits requesting a tag decision only. The public tag exposes formula sources immediately.

@@ -25,9 +25,14 @@ Qualification SHALL distinguish staged builds from the unmodified public source 
 - **WHEN** local packages exercise the CLI, menu and pinned engine
 - **THEN** record source substitutions, helper setup and removal for CLI packages, shared dependency behavior and post-removal inventory. Leave public installation unverified.
 
+#### Scenario: Remote candidate before the stable tag
+- **WHEN** the RC tag fetched from the public repository resolves to the reviewed SHA
+- **THEN** qualify installation without creating a stable tag. Verify the source install, CLI and menu using disposable formula pins, the pinned engine and candidate archives. Record substitutions, helper lifecycle, shared dependencies and final inventory.
+- **AND** keep stable tap resolution and draft bytes unverified. Repeat affected checks when the candidate changes.
+
 #### Scenario: Tagged source before publication
-- **WHEN** the public tag resolves to the reviewed candidate
-- **THEN** verify clean installs from the unmodified tap and tagged source, exercise the exact draft CLI archive and checksum, and confirm that the menu ZIP and checksum stay in CI.
+- **WHEN** the separately authorized stable tag resolves to the reviewed SHA
+- **THEN** verify the unmodified public tap and stable source, exercise the exact draft CLI archive and checksum, and confirm that the menu ZIP and checksum stay in CI.
 
 ### Requirement: Release decision
 

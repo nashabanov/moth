@@ -8,7 +8,7 @@ Moth already exposes the first release workflows. Earlier runs cover different r
 
 - Freeze the existing CLI, TUI, menu, proxy, tunnel and engine matrix. Review the [audit](readiness.md) before authorizing any fixes.
 - Require independent evidence of truthful status, accountable cleanup and ordinary connectivity after interruptions. Reuse the [acceptance matrix](acceptance.md).
-- Qualify the [distribution lifecycle](distribution.md) in two stages. Keep the menu on Homebrew and its ZIP inside CI.
+- Qualify the [distribution lifecycle](distribution.md) on the remote release candidate before creating a stable tag. Reserve stable source and draft identity checks for publication review. Keep the menu on Homebrew and its ZIP inside CI.
 - Prepare concise [public documentation](public-docs.md) and record separate [tag and publication decisions](release.md).
 
 ## Capabilities

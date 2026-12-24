@@ -17,7 +17,7 @@ See [local and hosted results](verification.md) for partial evidence on open tas
 - [x] 2.2 Check both candidate archive pairs and rejection of altered copies. Attach version, helper pin, signature and menu workflow results.
 - [x] 2.3 Verify [interactive helper authorization](verification.md#a13-helper-authorization--2026-12-23) for staged D1, D4 and D5. Check denial, repeated setup, synthetic upgrade, removal and proxy recovery.
 - [x] 2.4 Verify [D2 first launch](verification.md#d2-current-account--2026-12-24) with a clean catalog and runtime, profile selection, ping display, [Terminal denial and consent](verification.md#d2-terminal-permission--2026-12-24), disconnect, quit and removal.
-- [ ] 2.5 Complete A13 on clean targets per [distribution](distribution.md). [Staged packages](verification.md#hosted-candidate-ba7c055--2026-12-24) passed controlled forwarding, interrupted upgrade recovery and removal. [Live CLI tunnel startup and teardown](verification.md#detached-tunnel-startup--2026-12-24) passed with the DNS directory fix. Verify remaining dependency and uncertain setup cases and repeat affected cycles on the final candidate.
+- [x] 2.5 Complete A13 on clean targets per [distribution](distribution.md). The [RC checks](verification.md#010-rc1--2026-12-24) covered engine selection, interrupted upgrades, active removal, retry controls and staged reinstalls. [Live CLI startup and teardown](verification.md#detached-tunnel-startup--2026-12-24) passed with the DNS directory fix.
 
 ## 3. Prepare public material and pre-tag decision
 
@@ -26,7 +26,9 @@ See [local and hosted results](verification.md) for partial evidence on open tas
 - [x] 3.3 Run cargo fmt --check, cargo build --locked, cargo test --locked, python3 scripts/check-workspace.py and openspec validate prepare-v0-1-0-release --strict. Attach green exact-SHA CI and reconcile any candidate changes against prior evidence.
 - [x] 3.4 Record Gate A in release.md with evidence and outstanding tag-only checks. Stop on any pre-tag blocker.
 
-## 4. Verify an independently authorized existing public tag
+## 4. Verify installation and publication inputs
 
-- [ ] 4.1 Once a matching public tag exists, compare SHA and green jobs, run unmodified public installs and exact draft cycles per distribution.md. Attach D1–D5 results.
-- [ ] 4.2 Verify exact artifact pairs, digests, draft attachment list and final text. Record Gate B with zero unresolved P0 required for GO. Do not publish.
+- [x] 4.1 Verify the [remote RC installation](verification.md#remote-candidate-installation) without a stable tag. Match the candidate SHA, exercise D1–D5 and record substitutions and removal.
+- [ ] 4.2 Repeat affected checks on the candidate containing the [helper handoff correction](verification.md#helper-handoff-and-cli-progress). Require green exact-SHA CI, installation and package jobs and verify the new CLI and helper pair before Gate A.
+- [ ] 4.3 After separate stable tag authorization, verify matching SHA, green jobs, unmodified tap and stable source installation, and exact draft cycles per distribution.md.
+- [ ] 4.4 Verify exact artifact pairs, digests, draft attachment list and final text. Record Gate B with zero unresolved P0 required for GO. Do not publish.
