@@ -551,25 +551,52 @@ fn ambiguous_reply_is_reported_without_replaying_down() {
         .stdout(Stdio::piped())
         .spawn()
         .unwrap();
-    let (mut peer, _) = listener.accept().unwrap();
-    let mut length = [0; 4];
-    peer.read_exact(&mut length).unwrap();
-    let mut header = vec![0; u32::from_be_bytes(length) as usize];
-    peer.read_exact(&mut header).unwrap();
-    assert_eq!(
-        serde_json::from_slice::<serde_json::Value>(&header).unwrap()["command"],
-        "down"
-    );
+    fn check_command(mut peer: &std::os::unix::net::UnixStream, expected: &str) {
+        // macOS can inherit nonblocking mode from the listening socket.
+        peer.set_nonblocking(false).unwrap();
+        peer.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        let mut length = [0; 4];
+        peer.read_exact(&mut length).unwrap();
+        let mut header = vec![0; u32::from_be_bytes(length) as usize];
+        peer.read_exact(&mut header).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&header).unwrap()["command"],
+            expected
+        );
+    }
+
+    listener.set_nonblocking(true).unwrap();
+    let accept = || {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            match listener.accept() {
+                Ok((stream, _)) => return stream,
+                Err(e)
+                    if e.kind() == std::io::ErrorKind::WouldBlock && Instant::now() < deadline =>
+                {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Err(e) => panic!("waiting for CLI request: {e}"),
+            }
+        }
+    };
+    let peer = accept();
+    check_command(&peer, "down");
+    // Hold the reply until progress polling overlaps the ambiguous submission.
+    let progress = accept();
+    check_command(&progress, "status");
     drop(peer);
     assert!(!wait(&mut client).success());
     let output = client.wait_with_output().unwrap();
     assert!(output.stdout.is_empty());
     assert!(String::from_utf8_lossy(&output.stderr).contains("after submission"));
-    listener.set_nonblocking(true).unwrap();
-    assert_eq!(
-        listener.accept().unwrap_err().kind(),
-        std::io::ErrorKind::WouldBlock
-    );
+    loop {
+        match listener.accept() {
+            Ok((extra, _)) => check_command(&extra, "status"),
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
+            Err(e) => panic!("checking for replay: {e}"),
+        }
+    }
     fs::remove_file(path).unwrap();
 }
 
