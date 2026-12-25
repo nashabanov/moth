@@ -1,7 +1,7 @@
 class MothMenu < Formula
   desc "Menu bar client for shared Moth proxy sessions on macOS"
   homepage "https://github.com/nashabanov/moth"
-  url "https://github.com/nashabanov/moth.git", revision: "c600039534bc46a8e089f990aa31c9ceda083f47"
+  url "https://github.com/nashabanov/moth.git", revision: "e9240673bcda36795672f0e02e859e12e4a4bd4d"
   version "0.1.0"
   license "MIT"
   head "https://github.com/nashabanov/moth.git", branch: "main"
