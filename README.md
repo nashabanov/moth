@@ -14,6 +14,29 @@ or route system traffic and DNS through a [system tunnel](docs/system-tunnel.md)
 - Check HTTPS delivery through a saved profile while another proxy stays connected.
 - Inspect session status and local attempt logs after a failure.
 
+## Xray compatibility
+
+Moth supports **VLESS** and **Trojan** outbounds with Xray 26.11.9.
+The same transport and security combinations apply to both share-link formats.
+
+| Transport | Link `type` | TLS | REALITY | `security=none` |
+| --- | --- | :---: | :---: | :---: |
+| Raw TCP (default) | `raw`, `tcp` | ✅ | ✅ | ✅ |
+| WebSocket | `ws`, `websocket` | ✅ | ❌ | ✅ |
+| HTTPUpgrade | `httpupgrade` | ✅ | ❌ | ✅ |
+| gRPC | `grpc`, `gun` | ✅ | ✅ | ✅ |
+| XHTTP | `xhttp`, `splithttp` | ✅ | ✅ | ✅ |
+| mKCP | `kcp`, `mkcp` | ✅ | ❌ | ✅ |
+
+- **VLESS** requires an explicit `security` value. Both `xtls-rprx-vision` and
+  `xtls-rprx-vision-udp443` require raw TCP with TLS or REALITY.
+- **Trojan** defaults to TLS. Using `security=none` exposes the password in transit.
+- **Local Xray JSON** supports one unauthenticated SOCKS5 or HTTP loopback
+  listener (TCP only) and one outbound. Custom routing is unsupported.
+
+See [profile options](docs/profiles.md#share-link-compatibility) and
+[tested examples](docs/share-link-matrix.md).
+
 ## Installation
 
 Requires Apple silicon and Xray 26.11.9. The Homebrew formulas target **v0.1.0**.
