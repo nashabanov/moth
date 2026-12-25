@@ -17,7 +17,7 @@
 
 ## 4. Qualify the candidate
 
-- [x] 4.1 Run cargo fmt --check, cargo build --locked, cargo test --locked and strict OpenSpec validation. Record results for the tested commit.
+- [ ] 4.1 Run cargo fmt --check, cargo build --locked, cargo test --locked and strict OpenSpec validation. Record results for the tested commit.
 - [ ] 4.2 Run isolated macOS CI with bounded worker kills, two runtimes and interrupted removal. Record commands, OS, engine, trigger, process exit, interface, routes, DNS, helper state and teardown against baseline. Keep unobserved cases unverified.
 - [ ] 4.3 After the fixes pass, tag v0.1.0-rc.3 and verify CI, archive checksums, installation, launch and cleanup against its SHA. Preserve a sanitized report.
 - [ ] 4.4 Pin both Homebrew formulas to the tested source revision in a separate commit. Verify cold and stale-cache installations against that SHA using disposable refs. Leave the stable tag absent.

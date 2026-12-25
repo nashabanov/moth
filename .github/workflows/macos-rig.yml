@@ -18,7 +18,7 @@ env:
 jobs:
   controller:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 55
     steps:
       - uses: actions/checkout@v6
         with:
@@ -33,6 +33,18 @@ jobs:
           path: ${{ runner.temp }}/guest/
           retention-days: 1
           compression-level: 0
+      - name: Allow up to 30 minutes for the hosted Mac to leave its queue
+        timeout-minutes: 31
+        run: |
+          for attempt in {1..120}; do
+            state=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs" --jq '.jobs[] | select(.name=="dual-stack / mac") | .status')
+            case "$state" in
+              in_progress) exit 0 ;;
+              completed) exit 1 ;;
+            esac
+            sleep 15
+          done
+          exit 1
       - name: Issue a fresh inspection command after observed loss
         run: |
           python3 ci_link.py download outage

@@ -141,11 +141,43 @@ impl Probe {
         if (original.dev(), original.ino()) != (current.dev(), current.ino()) {
             return Err(io::Error::other("probe directory replaced"));
         }
+        // Xray leaves an empty lock beside its Unix listener on SIGKILL.
+        // Only remove an unlocked regular file in this pinned directory.
+        use std::os::unix::fs::OpenOptionsExt;
+        let lock_path = self.0.join("dns.lock");
+        let lock = match fs::File::options()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(&lock_path)
+        {
+            Ok(file) => {
+                let meta = file.metadata()?;
+                if !meta.is_file()
+                    || meta.uid() != original.uid()
+                    || meta.nlink() != 1
+                    || meta.len() != 0
+                {
+                    return Err(io::Error::other("unexpected probe lock"));
+                }
+                file.try_lock().map_err(io::Error::other)?;
+                Some(file)
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+            Err(e) => return Err(e),
+        };
         let path = self.0.join("dns");
         match path.symlink_metadata() {
             Ok(meta) if meta.file_type().is_socket() => fs::remove_file(path)?,
             Err(e) if e.kind() == io::ErrorKind::NotFound => (),
             _ => return Err(io::Error::other("unexpected probe entry")),
+        }
+        if let Some(file) = lock {
+            let meta = file.metadata()?;
+            let entry = lock_path.symlink_metadata()?;
+            if (entry.dev(), entry.ino()) != (meta.dev(), meta.ino()) {
+                return Err(io::Error::other("probe lock replaced"));
+            }
+            fs::remove_file(lock_path)?;
         }
         fs::remove_dir(&self.0)
     }
@@ -337,6 +369,8 @@ async fn tunnel_worker_loss_cannot_leave_live_descriptor() {
 import fcntl, os, signal, socket, subprocess
 dns=socket.socket(socket.AF_UNIX)
 dns.bind(os.path.join(os.getcwd(),"dns"))
+lock=open("dns.lock","w")
+fcntl.flock(lock,fcntl.LOCK_EX)
 open(os.path.join(os.environ["FIXTURE"],"probe"),"w").write(os.getcwd())
 peer=socket.socket(fileno=0)
 peer.settimeout(3)
@@ -398,4 +432,26 @@ async fn early_worker_loss_without_descendants_settles() {
     .unwrap();
     assert!(outcome.is_err());
     assert!(c.status().owned.is_empty());
+}
+
+#[test]
+fn release_removes_only_unlocked_private_dns_artifacts() {
+    let dir = moth_xray::tunnel_probe_directory().unwrap();
+    let probe = Probe::open(dir.path()).unwrap();
+    let path = dir.path().join("dns.lock");
+    let other = dir.path().join("other");
+    std::fs::write(&other, b"preserve").unwrap();
+    std::os::unix::fs::symlink(&other, &path).unwrap();
+    assert!(probe.release().is_err());
+    assert!(path.is_symlink());
+    assert_eq!(std::fs::read(&other).unwrap(), b"preserve");
+    std::fs::remove_file(&path).unwrap();
+    std::fs::remove_file(&other).unwrap();
+    let file = std::fs::File::create(&path).unwrap();
+    file.lock().unwrap();
+    assert!(probe.release().is_err());
+    assert!(path.exists());
+    drop(file);
+    probe.release().unwrap();
+    assert!(!dir.path().exists());
 }

@@ -402,7 +402,40 @@ mod tests {
         assert_eq!(history.checks().unwrap()[0].1, CheckOutcome::Setup);
     }
     #[test]
+    fn busy_journal_reports_unavailable_without_overwriting_history() {
+        let root = tempfile::tempdir().unwrap();
+        let history = History::new(root.path().into());
+        let owner = history
+            .begin("session", None, Kind::Connect, Stage::Starting)
+            .unwrap();
+        let lock = fs::File::open(root.path().join("attempts.lock")).unwrap();
+        lock.lock().unwrap();
+        assert!(
+            history
+                .begin("other", None, Kind::Connect, Stage::Starting)
+                .is_err()
+        );
+        assert!(history.unavailable());
+        assert_eq!(history.load().unwrap().len(), 1);
+        drop(lock);
+        owner.record(Stage::Released).unwrap();
+        assert!(
+            history
+                .begin("other", None, Kind::Connect, Stage::Starting)
+                .is_ok()
+        );
+        assert_eq!(history.load().unwrap().len(), 2);
+    }
+
+    #[test]
     fn concurrent_recorders_preserve_each_attempt_and_surface_write_failure() {
+        // Keep synchronous storage latency out of the uncontended-success
+        // assertion on shared Linux runners. The busy case uses the ordinary FS.
+        #[cfg(target_os = "linux")]
+        let root = tempfile::tempdir_in("/dev/shm")
+            .or_else(|_| tempfile::tempdir())
+            .unwrap();
+        #[cfg(not(target_os = "linux"))]
         let root = tempfile::tempdir().unwrap();
         let history = History::new(root.path().into());
         std::thread::scope(|scope| {
