@@ -13,21 +13,29 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
+      - name: Resolve package version for a candidate or stable tag
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          if [[ "$version" =~ ^([0-9]+\.[0-9]+\.[0-9]+)-rc\.[0-9]+$ ]]; then
+            version=${BASH_REMATCH[1]}
+          fi
+          echo "PACKAGE_VERSION=$version" >> "$GITHUB_ENV"
       - run: scripts/package-macos.sh dist
       - name: Verify the tagged package and helper pin
         run: |
-          test -f "dist/moth-${GITHUB_REF_NAME#v}-macos-arm64.tar.gz"
-          sh tests/packaging/cli-release.sh dist "${GITHUB_REF_NAME#v}"
+          test -f "dist/moth-${PACKAGE_VERSION}-macos-arm64.tar.gz"
+          sh tests/packaging/cli-release.sh dist "$PACKAGE_VERSION"
       - name: Build and verify the ad hoc signed menu ZIP and checksum
         run: |
           scripts/build-macos-menu.sh --dist dist
-          tests/packaging/menu-release.sh dist "${GITHUB_REF_NAME#v}"
+          tests/packaging/menu-release.sh dist "$PACKAGE_VERSION"
       - uses: actions/upload-artifact@v4
         with:
           name: macos-arm64
           path: dist/*
 
   draft:
+    if: "!contains(github.ref_name, '-rc.')"
     needs: archive
     runs-on: ubuntu-latest
     permissions:

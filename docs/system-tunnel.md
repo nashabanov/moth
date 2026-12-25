@@ -23,7 +23,7 @@ moth status --json
 
 ## Disconnect and remove
 
-`moth tunnel down` cancels startup or disconnects and waits for cleanup.
+`moth tunnel down` cancels startup or disconnects and waits for cleanup. If another runtime owns the tunnel, run the command in the original runtime. An older helper may require `moth tunnel setup` to confirm inactivity. After an interrupted uninstall, repeat setup to restore admission or repeat uninstall to finish removal.
 Check ordinary connectivity afterwards. The helper stays installed across
 sessions. Before [removing the package](installation.md#removal), stop the
 daemon and uninstall the helper. If the outcome is uncertain, follow the

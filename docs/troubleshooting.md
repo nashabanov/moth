@@ -24,6 +24,8 @@ lsof -nP -a -iTCP:1080 -sTCP:LISTEN
 
 Compare the loopback address and port with your inbound configuration and confirm which service owns the listener. If ownership is unclear, leave it running and consult the responsible operator. After the owner resolves the conflict, run `moth up NAME` again. From a second shell, run `moth status --json` and confirm that `phase` is `connected` and `ready_at_unix_ms` has a value.
 
+If a session worker exits unexpectedly, the daemon checks its process group and private snapshot before recording cleanup. For a tunnel it also checks the system helper. While resources remain outstanding, inspect `moth status --json` in the original runtime. Wait for any other active tunnel to finish, then retry `moth tunnel down` or `moth down` for the affected session. A replaced snapshot requires inspection by its owner. Preserve any unrelated replacement.
+
 ## Common problems
 
 | Symptom | Next check |

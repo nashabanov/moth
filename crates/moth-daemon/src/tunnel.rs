@@ -8,11 +8,7 @@ use moth_core::{
 use moth_transport::{ipc, tunnel::Lease};
 use std::{
     io,
-    os::{
-        fd::{AsFd, OwnedFd},
-        unix::net::UnixStream as StdStream,
-    },
-    process::Stdio,
+    os::{fd::AsFd, unix::net::UnixStream as StdStream},
     time::Duration,
 };
 use tokio::{
@@ -21,31 +17,45 @@ use tokio::{
     time::{sleep, timeout},
 };
 
-fn pair() -> io::Result<(UnixStream, OwnedFd)> {
-    let (parent, worker) = StdStream::pair()?;
-    parent.set_nonblocking(true)?;
-    Ok((UnixStream::from_std(parent)?, worker.into()))
-}
-
 const BUDGET: Duration = Duration::from_secs(30);
 
 pub(super) async fn run(input: Input, effects: Effects) {
-    let mut stop = effects.stop.clone();
-    effects.budget(BUDGET, Fault::ReadinessTimeout);
-    let launch = || -> io::Result<_> {
-        let (channel, worker) = pair()?;
-        let child = tokio::process::Command::new(std::env::current_exe()?)
-            .arg("__tunnel-worker")
-            .stdin(Stdio::from(worker))
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()?;
-        Ok((channel, child))
-    };
-    let Ok((mut channel, mut child)) = launch() else {
+    let Ok(exe) = std::env::current_exe() else {
         effects.report(Event::Failure(Fault::Spawn));
         return;
     };
+    let mut command = tokio::process::Command::new(exe);
+    command.arg("__tunnel-worker");
+    run_with(
+        input,
+        effects,
+        command,
+        moth_transport::tunnel::confirm_idle,
+    )
+    .await
+}
+async fn run_with<F: Future<Output = io::Result<()>>>(
+    input: Input,
+    effects: Effects,
+    mut command: tokio::process::Command,
+    idle: impl Fn() -> F,
+) {
+    let mut stop = effects.stop.clone();
+    effects.budget(BUDGET, Fault::ReadinessTimeout);
+    let Ok(dir) = moth_xray::tunnel_probe_directory() else {
+        effects.report(Event::Failure(Fault::Spawn));
+        return;
+    };
+    let Ok(probe) = Probe::open(dir.path()) else {
+        effects.report(Event::Failure(Fault::Spawn));
+        return;
+    };
+    command.current_dir(dir.path());
+    let Ok((mut channel, child)) = super::worker::Worker::spawn(command) else {
+        effects.report(Event::Failure(Fault::Spawn));
+        return;
+    };
+    let _ = dir.keep();
     effects.report(Event::Acquired(Resource::Helper));
     let submitted = matches!(
         timeout(
@@ -59,37 +69,86 @@ pub(super) async fn run(input: Input, effects: Effects) {
         effects.report(Event::Failure(Fault::InvalidConfig));
         let _ = channel.shutdown().await;
     }
-    let mut reading = true;
     let mut ready = false;
-    let status = loop {
+    let drained = loop {
         tokio::select! {
-            result=child.wait()=>break result,
-            result=channel.read_u8(), if reading => match result {
+            result=channel.read_u8() => match result {
                 Ok(b'R') if !ready => {
                     ready = true;
                     effects.report(Event::Spawned);
                     effects.report(Event::Ready(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default()));
                 }
-                Ok(code @ (66 | 69..=73 | 75 | 76 | 78..=80)) => effects.report(Event::Failure(worker_fault(code))),
+                Ok(b'D') => break true,
                 Ok(b'C') => effects.report(Event::CleanupFailed),
-                _ => reading=false,
+                Ok(code @ (66 | 69..=73 | 75 | 76 | 78..=80)) => effects.report(Event::Failure(worker_fault(code))),
+                _ => break false,
             },
             _=stop.changed()=>{ let _=channel.shutdown().await; }
         }
     };
-    match status
-        .ok()
-        .and_then(|s| s.code())
-        .and_then(|c| u8::try_from(c).ok())
-    {
-        Some(0) => (),
-        Some(code) => effects.report(Event::Failure(worker_fault(code))),
-        None => effects.report(Event::Failure(Fault::Spawn)),
+    child.finish(drained, &effects).await;
+    while probe.release().is_err() {
+        effects.report(Event::CleanupFailed);
+        if stop.changed().await.is_err() {
+            return;
+        }
     }
-    if ready {
+    if !drained {
+        // The helper may still be reconciling EOF after the engine exits.
+        while timeout(Duration::from_secs(3), async {
+            while idle().await.is_err() {
+                sleep(Duration::from_millis(80)).await;
+            }
+        })
+        .await
+        .is_err()
+        {
+            effects.report(Event::CleanupFailed);
+            if stop.changed().await.is_err() {
+                return;
+            }
+        }
+    } else if ready {
         effects.report(Event::Released(Resource::Child));
     }
     effects.report(Event::Released(Resource::Helper));
+}
+
+// The daemon and worker pin the same private directory. Either survivor
+// can remove the DNS socket after the packet group has stopped.
+struct Probe(std::path::PathBuf, std::fs::File);
+impl Probe {
+    fn open(path: &std::path::Path) -> io::Result<Self> {
+        if path.parent() != Some(std::path::Path::new("/private/tmp"))
+            || !path
+                .file_name()
+                .is_some_and(|s| s.to_string_lossy().starts_with("moth-tun-"))
+        {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        Ok(Self(path.into(), std::fs::File::open(path)?))
+    }
+    fn release(&self) -> io::Result<()> {
+        use std::{
+            fs,
+            os::unix::fs::{FileTypeExt, MetadataExt},
+        };
+        let original = self.1.metadata()?;
+        let current = match self.0.symlink_metadata() {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+            other => other?,
+        };
+        if (original.dev(), original.ino()) != (current.dev(), current.ino()) {
+            return Err(io::Error::other("probe directory replaced"));
+        }
+        let path = self.0.join("dns");
+        match path.symlink_metadata() {
+            Ok(meta) if meta.file_type().is_socket() => fs::remove_file(path)?,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+            _ => return Err(io::Error::other("unexpected probe entry")),
+        }
+        fs::remove_dir(&self.0)
+    }
 }
 
 /// Invoked only by the user daemon. The worker never inherits a utun and never
@@ -115,6 +174,9 @@ pub async fn worker() -> u8 {
     )
     .await
     else {
+        return 78;
+    };
+    let Ok(probe) = std::env::current_dir().and_then(|path| Probe::open(&path)) else {
         return 78;
     };
     let lease = std::sync::Arc::new(std::sync::Mutex::new(None));
@@ -190,7 +252,7 @@ pub async fn worker() -> u8 {
         Err(fault) => Err(fault),
     };
     let exit = worker_exit(result);
-    if was_ready && exit != 0 {
+    if exit != 0 {
         let _ = parent.write_all(&[exit]).await;
     }
     loop {
@@ -207,6 +269,8 @@ pub async fn worker() -> u8 {
             sleep(Duration::from_millis(250)).await;
         }
     }
+    let _ = probe.release();
+    let _ = parent.write_all(b"D").await;
     exit
 }
 
@@ -256,4 +320,82 @@ mod tests {
             assert_eq!(worker_fault(worker_exit(Err(cause))), cause);
         }
     }
+}
+
+#[tokio::test]
+async fn tunnel_worker_loss_cannot_leave_live_descriptor() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = std::fs::File::create(dir.path().join("holder")).unwrap();
+    let cwd = dir.path().to_owned();
+    let controller = Controller::with_runner(move |input, effects| {
+        let cwd = cwd.clone();
+        async move {
+            let mut command = tokio::process::Command::new("/usr/bin/python3");
+            command.env("FIXTURE", cwd).args([
+                "-c",
+                r#"
+import fcntl, os, signal, socket, subprocess
+dns=socket.socket(socket.AF_UNIX)
+dns.bind(os.path.join(os.getcwd(),"dns"))
+open(os.path.join(os.environ["FIXTURE"],"probe"),"w").write(os.getcwd())
+peer=socket.socket(fileno=0)
+peer.settimeout(3)
+n=int.from_bytes(peer.recv(4,socket.MSG_WAITALL),"big")
+peer.recv(n,socket.MSG_WAITALL)
+peer.recv(1)
+f=open(os.path.join(os.environ["FIXTURE"],"holder"),"r")
+fcntl.flock(f,fcntl.LOCK_EX)
+subprocess.Popen(["/bin/sleep","4"],stdin=f,close_fds=True)
+peer.sendall(b"R")
+peer.recv(1)
+os.kill(os.getpid(),signal.SIGKILL)
+"#,
+            ]);
+            run_with(input, effects, command, || async { Ok(()) }).await;
+        }
+    });
+    let mut input = Input::new(vec![1], "/".into());
+    input.name = Some("test".into());
+    input.profile = Some(moth_core::lifecycle::ProfileRef {
+        id: uuid::Uuid::new_v4(),
+        revision: 1,
+    });
+    controller.start(input).await.unwrap().unwrap();
+    assert!(matches!(
+        file.try_lock(),
+        Err(std::fs::TryLockError::WouldBlock)
+    ));
+    let stop = timeout(Duration::from_secs(2), controller.stop())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert!(stop.owned.is_empty());
+    assert!(
+        !std::path::Path::new(&std::fs::read_to_string(dir.path().join("probe")).unwrap()).exists()
+    );
+    file.try_lock()
+        .expect("engine descriptor survived shutdown");
+}
+
+#[tokio::test]
+async fn early_worker_loss_without_descendants_settles() {
+    let c = Controller::with_runner(|input, effects| async move {
+        run_with(
+            input,
+            effects,
+            tokio::process::Command::new("/usr/bin/false"),
+            || async { Ok(()) },
+        )
+        .await;
+    });
+    let outcome = timeout(
+        Duration::from_secs(3),
+        c.start(Input::new(vec![1], "/".into())),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(outcome.is_err());
+    assert!(c.status().owned.is_empty());
 }

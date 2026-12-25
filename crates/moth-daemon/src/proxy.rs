@@ -3,22 +3,18 @@
 //! as an explicit stop without rediscovering processes by name or PID.
 use moth_core::{
     controller::{Controller, Effects},
-    lifecycle::{Event, Fault, Input},
+    lifecycle::{Event, Fault, Input, Resource},
 };
 use moth_transport::ipc::{self, ProxyUpdate};
 use std::{
     io,
-    os::{
-        fd::{AsFd, OwnedFd},
-        unix::net::UnixStream as Socket,
-    },
-    process::Stdio,
+    os::{fd::AsFd, unix::net::UnixStream as Socket},
     time::Duration,
 };
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::UnixStream,
-    process::{Child, Command},
+    process::Command,
     sync::{mpsc, oneshot},
     time::timeout,
 };
@@ -28,17 +24,10 @@ const HANDSHAKE: Duration = Duration::from_secs(3);
 const LAUNCH: u8 = 1;
 const STOP: u8 = 2;
 
-fn spawn() -> io::Result<(UnixStream, Child)> {
-    let (parent, worker) = Socket::pair()?;
-    parent.set_nonblocking(true)?;
-    let parent = UnixStream::from_std(parent)?;
-    let child = Command::new(std::env::current_exe()?)
-        .arg("__proxy-worker")
-        .stdin(Stdio::from(OwnedFd::from(worker)))
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()?;
-    Ok((parent, child))
+fn spawn() -> io::Result<(UnixStream, super::worker::Worker)> {
+    let mut command = Command::new(std::env::current_exe()?);
+    command.arg("__proxy-worker");
+    super::worker::Worker::spawn(command)
 }
 
 pub(super) async fn run(input: Input, effects: Effects, gate: Option<Gate>) {
@@ -46,7 +35,7 @@ pub(super) async fn run(input: Input, effects: Effects, gate: Option<Gate>) {
         effects.report(Event::Failure(fault));
         return;
     }
-    let Ok((mut channel, mut child)) = spawn() else {
+    let Ok((mut channel, child)) = spawn() else {
         effects.report(Event::Failure(Fault::Spawn));
         return;
     };
@@ -58,13 +47,9 @@ pub(super) async fn run(input: Input, effects: Effects, gate: Option<Gate>) {
         Ok(Ok(()))
     );
     let drained = submitted && supervise(channel, &effects, gate).await;
+    child.finish(drained, &effects).await;
     if !drained {
-        effects.report(Event::Failure(Fault::Exited));
-    }
-    // A timed-out drain stays outstanding. Never kill the only process
-    // that can still reap the engine.
-    if !matches!(child.wait().await, Ok(status) if status.success()) && drained {
-        effects.report(Event::Failure(Fault::Exited));
+        effects.report(Event::Released(Resource::Helper));
     }
 }
 

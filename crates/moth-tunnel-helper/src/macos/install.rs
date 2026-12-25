@@ -321,7 +321,11 @@ impl Launchd {
 
 impl Jobs for Launchd {
     fn healthy(&mut self) -> io::Result<bool> {
-        Ok(self.running()? && super::service::await_live().is_ok())
+        if !self.running()? {
+            return Ok(false);
+        }
+        super::service::await_live()?;
+        super::service::accepting()
     }
     fn running(&mut self) -> io::Result<bool> {
         match Self::command(&["print", "system/org.moth.tunnel"])?.code() {

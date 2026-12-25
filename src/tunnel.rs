@@ -117,6 +117,7 @@ pub(super) async fn run(command: TunnelCommand) -> Result<u8, String> {
             _=>"Cannot contact the protected tunnel service. Inspect the installation and retry moth tunnel setup.",
         })?;
         if matches!(request, Request::TunnelDown) {
+            moth_transport::tunnel::confirm_idle().await.map_err(|_| "Cannot confirm tunnel release. Check the owning runtime and retry there. For an older helper, run moth tunnel setup.")?;
             println!("Tunnel disconnected.");
             return Ok(0);
         }

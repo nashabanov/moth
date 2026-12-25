@@ -1,5 +1,6 @@
 pub mod history;
 mod proxy;
+mod worker;
 pub use proxy::worker as proxy_worker;
 #[cfg(target_os = "macos")]
 mod tunnel;
@@ -539,6 +540,7 @@ fn record_connection(
                 Event::Acquired(Resource::Spawn) => Stage::Starting,
                 Event::Listener(address) => Stage::Ready(address),
                 Event::Ready(_) if kind == Kind::Tunnel => Stage::TunnelReady,
+                Event::WorkerLost => Stage::Failed(Fault::Exited),
                 Event::Failure(fault) => Stage::Failed(fault),
                 Event::Releasing => Stage::Stopping,
                 Event::EngineRefusedConnection => Stage::EngineRefusedConnection,

@@ -468,7 +468,19 @@ def trial(directory, scenario):
         finally:
             stop_capture(observer)
         assert_capture(trace)
-        if scenario == "daemon":
+        if scenario == "worker":
+            worker = int(run("pgrep", "-P", str(daemon.pid)))
+            engine = int(run("pgrep", "-P", str(worker), "-x", "xray"))
+            assert "__tunnel-worker" in run("ps", "-p", str(worker), "-o", "command=")
+            other = dict(env, MOTH_RUNTIME_DIR=str(directory / "second"))
+            refused = subprocess.run([CLI, "tunnel", "down"], env=other,
+                                     capture_output=True, text=True, timeout=10)
+            assert refused.returncode == 1 and "Cannot confirm tunnel release" in refused.stderr
+            assert status()["phase"] == "connected"
+            exchanges(True)
+            print("second runtime refused, original session verified", flush=True)
+            os.kill(worker, signal.SIGKILL)
+        elif scenario == "daemon":
             worker = int(run("pgrep", "-P", str(daemon.pid)))
             engine = int(run("pgrep", "-P", str(worker), "-x", "xray"))
             endpoint = directory / "run/control.sock"
@@ -519,6 +531,12 @@ def trial(directory, scenario):
             print("release deadline", scenario, {k: state.get(k) for k in ("phase", "failure", "tunnel", "outstanding")}, flush=True)
             print("remaining packet engine", subprocess.run(["pgrep", "-x", "xray"], capture_output=True).returncode == 0, flush=True)
             raise
+        if scenario == "worker":
+            result = subprocess.run(["ps", "-p", f"{worker},{engine}", "-o", "pid="],
+                                    capture_output=True, timeout=3)
+            assert result.returncode == 1 and not result.stdout.strip()
+            assert "Cleanup complete" in cli("logs").stdout
+            print("worker killed, engine gone and generation released", flush=True)
         if scenario == "link":
             qmp("set_link", name="peer", up=True)
         if carrier_removed:
@@ -576,6 +594,26 @@ if __name__ == "__main__":
             proxy_without_helper(Path(tmp))
     run(CLI, "tunnel", "setup")
     try:
+        if not package:
+            # Interrupt removal immediately after the privileged drain acknowledgement.
+            run("sudo", "-n", sys.executable, "-c", """
+import socket
+with socket.socket(socket.AF_UNIX) as s:
+    s.settimeout(4)
+    s.connect('/Library/PrivilegedHelperTools/org.moth.tunnel/control.sock')
+    s.sendall(b'Q')
+    assert s.recv(1) == b'+'
+""")
+            def admission():
+                with socket.socket(socket.AF_UNIX) as client:
+                    client.settimeout(3)
+                    client.connect("/Library/PrivilegedHelperTools/org.moth.tunnel/control.sock")
+                    client.sendall(b"A")
+                    return client.recv(1)
+            assert admission() == b"-"
+            run(CLI, "tunnel", "setup")
+            assert admission() == b"+"
+            print("same-build setup restored admission after interrupted removal", flush=True)
         # Routed destinations avoid macOS local-network permission on an
         # unattended runner. The less-specific baseline routes stay in place
         # during the trial, independently of the generation's utun host routes.
@@ -595,7 +633,7 @@ if __name__ == "__main__":
             cases = ("down",)
             if not package:
                 characterize_host_routes()
-                cases += ("remote-stop", "remote-stall", "engine", "helper", "daemon", "stall", "link", "gateway", "carrier")
+                cases += ("worker", "remote-stop", "remote-stall", "engine", "helper", "daemon", "stall", "link", "gateway", "carrier")
                 # Each insertion starts with fresh ownership, labels and baseline inventory.
                 cases += ("route-replacement",) * 3
             for case in cases:

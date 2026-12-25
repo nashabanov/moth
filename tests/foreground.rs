@@ -926,13 +926,31 @@ fn explicit_control_preserves_socket_after_owner_crash() {
     daemon.kill().unwrap();
     daemon.wait().unwrap();
     let original = fs::symlink_metadata(&socket).unwrap().ino();
+    let lock = f.0.join("run/daemon.lock");
+    let record = fs::read(&lock).unwrap();
+    for args in [vec!["status", "--json"], vec!["down"]] {
+        let out = f.command().args(args).output().unwrap();
+        assert_eq!(out.status.code(), Some(1));
+        assert!(out.stdout.is_empty());
+        let diagnostic = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            diagnostic.contains("Proxy state is unknown"),
+            "{diagnostic}"
+        );
+        assert!(diagnostic.contains("Inspect the runtime endpoint"));
+        assert_eq!(fs::read(&lock).unwrap(), record);
+        assert_eq!(fs::symlink_metadata(&socket).unwrap().ino(), original);
+    }
     for action in ["down", "up"] {
         let out = f.command().args(["daemon", action]).output().unwrap();
         assert_eq!(out.status.code(), Some(1));
         assert!(String::from_utf8_lossy(&out.stderr).contains("socket is unreachable"));
         assert_eq!(fs::symlink_metadata(&socket).unwrap().ino(), original);
     }
-    fs::remove_file(socket).unwrap();
+    let mut up = start_session(&f, &f.config(new_port()), "normal", false);
+    assert!(wait(&mut up).success());
+    assert_eq!(f.status()["phase"], "connected");
+    assert!(f.stop_daemon("-TERM"));
 }
 
 #[test]
@@ -1194,4 +1212,65 @@ fn cleanup_preserves_a_replaced_snapshot_until_explicit_retry() {
     assert!(f.command().arg("down").output().unwrap().status.success());
     assert_eq!(f.status()["outstanding"], serde_json::json!([]));
     assert!(f.stop_daemon("-TERM"));
+}
+
+#[test]
+#[cfg(target_os = "macos")]
+fn proxy_worker_loss_releases_each_stage() {
+    for mode in ["owner-loss-validation", "owner-loss", "owner-loss-drain"] {
+        let f = Fixture::new();
+        let port = new_port();
+        let mut up = start_session(&f, &f.config(port), mode, false);
+        if mode == "owner-loss-validation" {
+            wait_for(&f.0.join("validating"));
+        } else {
+            assert!(wait(&mut up).success());
+        }
+        let mut drain =
+            (mode == "owner-loss-drain").then(|| f.command().arg("down").spawn().unwrap());
+        if drain.is_some() {
+            wait_for(&f.0.join("draining"));
+        }
+        let lease = fs::File::open(f.0.join("engine.lease")).unwrap();
+        assert!(matches!(
+            lease.try_lock(),
+            Err(fs::TryLockError::WouldBlock)
+        ));
+        let pid = fs::read_to_string(f.0.join("worker.pid")).unwrap();
+        let worker = Command::new("/bin/ps")
+            .args(["-p", &pid, "-o", "command="])
+            .output()
+            .unwrap();
+        assert!(String::from_utf8_lossy(&worker.stdout).contains("__proxy-worker"));
+        assert!(
+            Command::new("/bin/kill")
+                .args(["-KILL", &pid])
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert_eq!(wait(&mut up).success(), mode != "owner-loss-validation");
+        if let Some(ref mut child) = drain {
+            assert!(wait(child).success());
+        }
+        assert!(f.command().arg("down").output().unwrap().status.success());
+        lease.try_lock().unwrap();
+        TcpListener::bind(("127.0.0.1", port)).unwrap();
+        assert!(
+            !fs::read_dir(&f.0)
+                .unwrap()
+                .flatten()
+                .any(|e| e.file_name().to_string_lossy().starts_with("moth-config-"))
+        );
+        fs::write(f.0.join("mode"), "normal").unwrap();
+        assert!(
+            f.command()
+                .args(["up", "fixture"])
+                .output()
+                .unwrap()
+                .status
+                .success()
+        );
+        assert!(f.stop_daemon("-TERM"));
+    }
 }

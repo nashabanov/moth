@@ -39,6 +39,14 @@ pub async fn inspect() -> io::Result<()> {
     timeout(BUDGET, async { check_version(&mut connect().await?).await }).await?
 }
 
+/// The version handshake alone cannot establish system-wide inactivity.
+pub async fn confirm_idle() -> io::Result<()> {
+    timeout(BUDGET, async {
+        acknowledged(&mut connect().await?, b"I", b'+').await
+    })
+    .await?
+}
+
 fn receive(stream: &UnixStream) -> io::Result<OwnedFd> {
     let mut tag = 0u8;
     let mut iov = libc::iovec {
@@ -221,6 +229,12 @@ impl Lease {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn version_only_helper_cannot_confirm_idle() {
+        let (mut client, mut helper) = UnixStream::pair().unwrap();
+        helper.write_all(b"MTH1").await.unwrap();
+        assert!(acknowledged(&mut client, b"I", b'+').await.is_err());
+    }
     #[tokio::test]
     async fn failed_commit_can_reconcile_without_reporting_false_cleanup_failure() {
         let (client, helper) = UnixStream::pair().unwrap();

@@ -229,6 +229,7 @@ pub enum Down {
 }
 #[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub enum Event {
+    WorkerLost,
     Releasing,
     EngineRefusedConnection,
     EngineBindConflict,
@@ -395,6 +396,13 @@ impl Model {
                 s.failure = Some(cause);
                 s.ready_at = None;
                 s.phase = Phase::Disconnecting;
+            }
+            Event::WorkerLost => {
+                s.failure.get_or_insert(Fault::Exited);
+                s.ready_at = None;
+                if !s.cleanup_failed {
+                    s.phase = Phase::Disconnecting;
+                }
             }
             Event::CleanupFailed => {
                 s.cleanup_failed = true;

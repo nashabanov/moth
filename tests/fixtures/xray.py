@@ -14,6 +14,7 @@ mode = (root / "mode").read_text()
 if mode.startswith("owner-loss"):
     # A broken supervisor must not leave the fixture running after the test.
     signal.alarm(12)
+    (root / "worker.pid").write_text(str(os.getppid()))
     lease = (root / ("candidate.lease" if mode == "owner-loss-candidate" else "engine.lease")).open("a")
     fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
 

@@ -64,6 +64,22 @@ fn probe() -> io::Result<()> {
     Ok(())
 }
 
+pub(super) fn accepting() -> io::Result<bool> {
+    let mut stream = UnixStream::connect(SOCKET)?;
+    settings(&stream)?;
+    if uid(&stream)? != 0 {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    stream.write_all(b"A")?;
+    let mut reply = [0];
+    stream.read_exact(&mut reply)?;
+    match reply[0] {
+        b'+' => Ok(true),
+        b'-' => Ok(false),
+        _ => Err(io::ErrorKind::InvalidData.into()),
+    }
+}
+
 pub(super) fn await_live() -> io::Result<()> {
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
@@ -108,6 +124,24 @@ fn handle(mut stream: UnixStream, enrolled: u32, state: &Service) -> io::Result<
     read_by(&mut stream, &mut op, handshake)?;
     if op == *b"V" {
         return stream.write_all(VERSION);
+    }
+    if op == *b"A" {
+        return stream.write_all(if state.quiescing.load(SeqCst) {
+            b"-"
+        } else {
+            b"+"
+        });
+    }
+    if op == *b"I" && user == enrolled {
+        let _idle = state
+            .lease
+            .try_lock()
+            .map_err(|_| io::ErrorKind::WouldBlock)?;
+        return match super::route::Lease::load(&state.journal) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => stream.write_all(b"+"),
+            Err(e) => Err(e),
+            Ok(_) => Err(io::ErrorKind::WouldBlock.into()),
+        };
     }
     if op == *b"Q" && user == 0 {
         state.quiescing.store(true, SeqCst);
@@ -444,5 +478,52 @@ mod tests {
         });
         assert!(recovered, "owner EOF must reconcile the journal");
         assert_eq!(result.unwrap_err().kind(), io::ErrorKind::UnexpectedEof);
+    }
+}
+
+#[cfg(test)]
+mod recovery_tests {
+    use super::*;
+    fn query(state: &Service, op: u8) -> io::Result<u8> {
+        let (mut client, server) = UnixStream::pair()?;
+        client.write_all(&[op])?;
+        let enrolled = uid(&server)?;
+        handle(server, enrolled, state)?;
+        let mut answer = [0];
+        client.read_exact(&mut answer)?;
+        Ok(answer[0])
+    }
+    fn service(dir: &Path) -> Service {
+        Service {
+            journal: super::super::route::Journal::lock(dir).unwrap(),
+            lease: Default::default(),
+            owner: Default::default(),
+            quiescing: Default::default(),
+        }
+    }
+    #[test]
+    fn second_runtime_cannot_confirm_idle_until_restored() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = service(dir.path());
+        let first = state.lease.lock().unwrap();
+        assert_eq!(query(&state, b'V').unwrap(), b'M');
+        assert!(query(&state, b'I').is_err());
+        assert!(state.lease.try_lock().is_err());
+        drop(first);
+        assert_eq!(query(&state, b'I').unwrap(), b'+');
+        state.journal.begin(42).unwrap();
+        assert!(query(&state, b'I').is_err());
+    }
+    #[test]
+    fn same_build_health_distinguishes_interrupted_uninstall_from_busy() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = service(dir.path());
+        let first = state.lease.lock().unwrap();
+        assert_eq!(query(&state, b'A').unwrap(), b'+');
+        drop(first);
+        state
+            .quiescing
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(query(&state, b'A').unwrap(), b'-');
     }
 }

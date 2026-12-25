@@ -131,6 +131,31 @@ impl Session {
         self.effects.report(event);
     }
     fn snapshot(&mut self, bytes: &[u8]) -> Result<PathBuf, Fault> {
+        // The daemon pins the same inode so it can recover the snapshot if
+        // this worker exits abruptly. Never trust a pathname alone.
+        if let Some(path) = std::env::var_os("MOTH_WORKER_SNAPSHOT") {
+            use std::os::fd::AsFd;
+            let path = PathBuf::from(path);
+            let mut file = std::fs::File::from(
+                std::io::stdout()
+                    .as_fd()
+                    .try_clone_to_owned()
+                    .map_err(|_| Fault::InvalidConfig)?,
+            );
+            let original = file.metadata().map_err(|_| Fault::InvalidConfig)?;
+            let entry = path.symlink_metadata().map_err(|_| Fault::InvalidConfig)?;
+            if !entry.is_file()
+                || (entry.dev(), entry.ino()) != (original.dev(), original.ino())
+                || original.len() != 0
+            {
+                return Err(Fault::InvalidConfig);
+            }
+            self.report(Event::Acquired(Resource::Snapshot));
+            let result = file.write_all(bytes);
+            self.file = Some((path.clone(), file));
+            result.map_err(|_| Fault::InvalidConfig)?;
+            return Ok(path);
+        }
         let mut options = OpenOptions::new();
         options.write(true).create_new(true).mode(0o600);
         let (path, file) = loop {
@@ -694,7 +719,7 @@ fn spawn_packet_process(
 mod packet_launch_tests;
 
 #[cfg(target_os = "macos")]
-fn tunnel_probe_directory() -> io::Result<tempfile::TempDir> {
+pub fn tunnel_probe_directory() -> io::Result<tempfile::TempDir> {
     let owner_only = std::fs::Permissions::from_mode(0o700);
     let directory = tempfile::Builder::new()
         .permissions(owner_only.clone())
@@ -734,8 +759,7 @@ pub async fn run_tunnel<C: Future<Output = Result<(), Fault>>>(
         })
         .await
         .map_err(|_| Fault::TunnelOuterPath)??;
-        let private = tunnel_probe_directory().map_err(|_| fault)?;
-        let probe = private.path().join("dns");
+        let probe = std::env::current_dir().map_err(|_| fault)?.join("dns");
         let bytes = packet.bind(&underlay.0, address, &probe, input.tunnel_dns)?;
         let path = session.preflight(&exe, &bytes).await?;
         session.effects.budget(PREFLIGHT, Fault::DiscoveryTimeout);

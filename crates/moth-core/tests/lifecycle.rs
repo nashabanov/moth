@@ -292,3 +292,26 @@ fn captured_input_lives_until_the_last_resource_is_released() {
     model.observe(generation, Event::Released(Resource::Worker));
     assert!(captured.upgrade().is_none());
 }
+
+#[test]
+fn worker_loss_during_drain_preserves_failure_and_late_acquisitions() {
+    let mut m = Model::default();
+    let stale = m.status().generation;
+    m.up(input(b"x", "/a"));
+    let g = m.status().generation;
+    m.observe(g, Event::Acquired(Resource::Spawn));
+    m.down();
+    m.observe(g, Event::WorkerLost);
+    m.observe(g, Event::Spawned);
+    m.observe(g, Event::Ready(Duration::ZERO));
+    m.observe(stale, Event::Released(Resource::Child));
+    assert_eq!(m.status().ready_at, None);
+    assert!(m.status().owned.contains(&Resource::Child));
+    assert_eq!(m.status().failure, Some(Fault::Exited));
+    m.observe(g, Event::CleanupFailed);
+    assert_eq!(m.up(input(b"y", "/b")), Up::Conflict);
+    m.down();
+    m.observe(g, Event::Released(Resource::Child));
+    m.observe(g, Event::Released(Resource::Worker));
+    assert!(m.status().owned.is_empty());
+}

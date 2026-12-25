@@ -40,7 +40,7 @@ async fn connect_inner(
     timeout_error: &mut Error,
 ) -> Result<UnixStream> {
     let attempt = || async {
-        if mode == Connect::StartDaemon {
+        if mode != Connect::Activate {
             endpoint.connect_control().await
         } else {
             endpoint.connect().await
