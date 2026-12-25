@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.0 (unreleased)
+## 0.1.0 (2026-12-26)
 
 ### Added
 
@@ -11,6 +11,8 @@
 
 ### Fixed during stabilization
 
+- After a proxy or tunnel worker exits unexpectedly, the daemon checks for remaining resources before confirming shutdown. If cleanup is incomplete, status and shutdown remain available for inspection and retry.
+- Repeating `moth tunnel setup` restores access after an interrupted helper uninstall.
 - Moth releases temporary Xray configurations before reporting readiness. New socket records let an explicit `moth up` recover a verified abandoned endpoint even if the mount number changes.
 - A proxy worker drains Xray when its daemon connection closes. Cleanup preserves detected replacements of private snapshots.
 - The dashboard directs tunnel shutdown to the CLI. Admitted tunnel attempts are recorded separately from proxy connections.

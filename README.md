@@ -39,8 +39,8 @@ See [profile options](docs/profiles.md#share-link-compatibility) and
 
 ## Installation
 
-Requires Apple silicon and Xray 26.11.9. The Homebrew formulas target **v0.1.0**.
-Until the tag is available, use the [source build](docs/installation.md#source).
+Requires Apple silicon and Xray 26.11.9. Install **Moth 0.1.0** with Homebrew
+or [build from source](docs/installation.md#source).
 
 ```sh
 brew tap nashabanov/moth https://github.com/nashabanov/moth.git

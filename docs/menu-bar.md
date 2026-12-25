@@ -6,7 +6,7 @@ Latency shows the most recent successful ping for the exact saved revision among
 
 ## Homebrew installation
 
-Homebrew is the primary installation method on Apple silicon. Use the source formula once the tap and its matching release tag are available. For an unreleased checkout use the local build below. The menu formula depends on the qualified Xray and keeps its private client inside Moth.app. The independent `moth` formula provides the public CLI and tunnel helper.
+Homebrew is the primary installation method on Apple silicon. The menu formula depends on the qualified Xray and keeps its private client inside Moth.app. The independent `moth` formula provides the public CLI and tunnel helper.
 
 ```sh
 brew tap nashabanov/moth https://github.com/nashabanov/moth.git
