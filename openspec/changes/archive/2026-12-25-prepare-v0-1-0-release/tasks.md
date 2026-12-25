@@ -29,6 +29,6 @@ See [local and hosted results](verification.md) for partial evidence on open tas
 ## 4. Verify installation and publication inputs
 
 - [x] 4.1 Verify the [remote RC installation](verification.md#remote-candidate-installation) without a stable tag. Match the candidate SHA, exercise D1–D5 and record substitutions and removal.
-- [ ] 4.2 Repeat affected checks on the candidate containing the [helper handoff correction](verification.md#helper-handoff-and-cli-progress). Require green exact-SHA CI, installation and package jobs and verify the new CLI and helper pair before Gate A.
-- [ ] 4.3 After separate stable tag authorization, verify matching SHA, green jobs, unmodified tap and stable source installation, and exact draft cycles per distribution.md.
-- [ ] 4.4 Verify exact artifact pairs, digests, draft attachment list and final text. Record Gate B with zero unresolved P0 required for GO. Do not publish.
+- [x] 4.2 Repeat [affected checks on RC2](verification.md#rc2-qualification) containing the [helper handoff correction](verification.md#helper-handoff-and-cli-progress). Require green exact-SHA CI, installation and package jobs and verify the new CLI and helper pair before Gate A.
+- [x] 4.3 After separate stable tag authorization, verify matching SHA, green jobs, unmodified tap and stable source installation, and exact draft cycles per distribution.md.
+- [x] 4.4 Verify exact artifact pairs, digests, draft attachment list and final text. Record Gate B with zero unresolved P0 required for GO. Do not publish.

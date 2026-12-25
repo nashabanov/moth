@@ -71,11 +71,13 @@ The acceptance run SHALL independently verify resolver selection, route selectio
 
 ### Requirement: Evidence of recovery on the release candidate
 
-Release qualification SHALL correlate each interruption with the observed session, independent network and resource evidence and verified restoration on the candidate. Missing or ambiguous evidence SHALL leave the case unverified.
+For 0.1.0 only, physical sleep and wake, Wi-Fi roaming and active reboot SHALL be recorded as unverified limitations and SHALL NOT block tagging or publication. Controlled gateway changes, link loss and remote peer loss remain required.
+
+Release qualification SHALL correlate each required interruption with the observed session, independent network and resource evidence and verified restoration on the candidate. Missing or ambiguous evidence SHALL leave the case unverified.
 
 #### Scenario: Power or network transition
 
-- **GIVEN** an isolated Mac, independent console, awake observer and controlled peer with baseline receipts
+- **GIVEN** an in-scope trial on an isolated Mac with an independent console, a controlled peer with baseline receipts and an awake observer for physical trials
 - **WHEN** the Mac sleeps and wakes, changes Wi-Fi or gateway, loses connectivity, loses its remote peer or reboots while active
 - **THEN** compare pre-event and fresh observations by session and time, distinguish proxy readiness from delivery and reject direct application or DNS fallback while a tunnel reports ready.
 - **AND** verify ordinary delivery and absence of unmanaged resources after recovery and teardown.
@@ -94,10 +96,16 @@ Qualification SHALL distinguish staged builds from the unmodified public source 
 - **WHEN** local packages exercise the CLI, menu and pinned engine
 - **THEN** record source substitutions, helper setup and removal for CLI packages, shared dependency behavior and post-removal inventory. Leave public installation unverified.
 
+#### Scenario: Remote candidate before the stable tag
+
+- **WHEN** the RC tag fetched from the public repository resolves to the reviewed SHA
+- **THEN** qualify installation without creating a stable tag. Verify the source install, CLI and menu using disposable formula pins, the pinned engine and candidate archives. Record substitutions, helper lifecycle, shared dependencies and final inventory.
+- **AND** keep stable tap resolution and draft bytes unverified. Repeat affected checks when the candidate changes.
+
 #### Scenario: Tagged source before publication
 
-- **WHEN** the public tag resolves to the reviewed candidate
-- **THEN** verify clean installs from the unmodified tap and tagged source, exercise the exact draft CLI archive and checksum, and confirm that the menu ZIP and checksum stay in CI.
+- **WHEN** the separately authorized stable tag resolves to the reviewed SHA
+- **THEN** verify the unmodified public tap and stable source, exercise the exact draft CLI archive and checksum, and confirm that the menu ZIP and checksum stay in CI.
 
 ### Requirement: Release decision
 

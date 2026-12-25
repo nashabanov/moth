@@ -1,6 +1,60 @@
 # Release qualification results
 
-**NO-GO.** See the [decision record](release.md) for outstanding checks.
+**Release rehearsal complete for 23ee497.** Both gates passed for the tested build. See the [decision record](release.md) before preparing new artifacts.
+
+## Stable tag rehearsal
+
+On 2026-12-25 (Moscow), the owner authorized a temporary public tag and draft for qualification only. Tag object `db699124bc91da12f0bd426baef899b7b158b0f4` peeled to the approved RC2 commit `23ee497bae91178500a72a7a256cd75a7bc35b59`. The [draft workflow](https://github.com/nashabanov/moth/actions/runs/51687835666) built the CLI and internal menu pairs. No release was published.
+
+| File from the tag run | SHA-256 |
+| --- | --- |
+| moth-0.1.0-macos-arm64.tar.gz | `c739beda00aa0b541bfc869bb8cd7f7d5c1dd111d8d06569207074fb5da416cd` |
+| moth-0.1.0-macos-arm64.tar.gz.sha256 | `12e0b75328d6072664f7c2b98096cd2d0169f8b02fd2bad941cd83cc29695cb9` |
+| Moth-0.1.0-macos-arm64.zip | `e00551910c9b66a8669acb09d3b704d11a06b38d7999eeb205b2b5ac228f6eb2` |
+| Moth-0.1.0-macos-arm64.zip.sha256 | `ce87d31537eb64c474cc0cfb798213decd1f192a7ef87a7905d9b49625bc43b4` |
+| CLI executable | `9bcb90f18bfe23e34ce6e772df981e84f22e1af65b3be908eedfd07dfccf9df1` |
+| CLI archive helper | `4a7fcd2ca54cec372107b2fef9b7507f0c08a62debddbf3e53d09ab6f9221160` |
+
+On macOS 27.0.1 arm64, use `gh run download RUN_ID --name macos-arm64 --dir ci` and `gh release download v0.1.0 --dir draft` while the draft exists. Both draft files matched the tag run byte for byte and matched GitHub's digests. Both checksum files passed local verification. Run `sh tests/packaging/cli-release.sh draft 0.1.0` and `tests/packaging/menu-release.sh ci 0.1.0`. Both passed including tamper controls. The extracted CLI reported 0.1.0, both executables were arm64 and the helper matched the CLI pin. The native menu workflow passed with Homebrew and Terminal enabled. The ZIP and its checksum remained in CI.
+
+Install from a fresh public clone of v0.1.0 with `scripts/install-macos-source.sh`. With verified Xray 26.11.9 first in PATH, the source and draft CLIs both passed `python3 -B tests/fixtures/release_recovery.py PATH_TO_CLI` for SOCKS5 and HTTP, each with 11 descriptors after every drain. Cargo uninstall left an empty bin directory.
+
+The [isolated package run](https://github.com/nashabanov/moth/actions/runs/51688184462/job/159786394479) used macOS 26.7.3 (25G342) arm64, a Linux controller and Xray 26.11.9. Test-only commit `e94b0815535a1e58f45ba50dde63c7b9e9a62268` fetched the workflow artifact, cloned the public tag, compared all three public tap formulas to the checkout and used a fresh Homebrew cache. D1–D5 passed with the published source pins and normal dependencies. Six captures recorded 242, 183, 247, 207, 181 and 208 outer TCP packets with zero direct fixture DNS, HTTPS, echo or protocol 253 traffic. The rig verified menu-only launch, reinstall, coexistence, both proxy and tunnel delivery, interrupted helper upgrade recovery, removal and final inventory.
+
+Draft 496727532 initially contained a generated changelog link. The reviewed text used the repository template, tag-pinned links, the actual archive digest, tested platforms and limitations. Editing the body without specifying the tag caused GitHub to return an untagged draft. Sending the explicit tag, target SHA and draft flag restored the association. Readback confirmed exact text, draft status and only the CLI pair. Always verify those fields again before publication. Anonymous download and browser quarantine remain untested.
+
+The [tag CI](https://github.com/nashabanov/moth/actions/runs/51687835633) passed with 82.47% workspace line coverage and 127 Xray cases. Two macOS jobs expired in the queue before the successful attempt. The first package controller timed out before it obtained a Mac. The complete pair passed on retry.
+
+After verification, the temporary draft, local and remote v0.1.0 tag and temporary package branch were deleted. A remote check confirmed no matching release, stable tag or test branch. Both RC tags remained intact. The digests above apply only to this rehearsal. Before a new tag, check for stale copies of the old ref, including in Homebrew caches. Verify the new resolved commit, package bytes and draft metadata independently.
+
+## RC2 qualification
+
+On 2026-12-24 UTC, the remote tag `0.1.0-rc.2` and clean clone resolved to `23ee497bae91178500a72a7a256cd75a7bc35b59`. Repeat the [remote installation procedure](distribution.md#remote-rc-installation-before-gate-a) with that tag. Use the same macOS 27.0.1 arm64 builder, toolchain and disposable formula substitutions as [RC1](#remote-candidate-installation).
+
+- [Full CI](https://github.com/nashabanov/moth/actions/runs/51656267899) passed on Linux and macOS. Both regressions passed in the baseline and coverage runs. All 127 Xray cases passed. Workspace line coverage reached 82.47% on GitHub and 83.11% locally against 80%.
+- [Single route](https://github.com/nashabanov/moth/actions/runs/51656272100/job/159681838389), [installation](https://github.com/nashabanov/moth/actions/runs/51656272100/job/159707746711) and [dual stack](https://github.com/nashabanov/moth/actions/runs/51656272100/job/159707747138) passed on macOS 26.7.3 (25G342). Earlier attempts timed out waiting for hosted Macs. The final rig verified interrupted operations, active removal, matching replacement and repeated removal. All 13 network captures excluded direct test DNS, HTTPS, echo and protocol 253 traffic. Route replacement restored ordinary delivery and baseline inventory. Both proxies recovered from link loss.
+- The [package rig](https://github.com/nashabanov/moth/actions/runs/51656276141/job/159681850306) verified interrupted upgrade recovery and removal for staged Homebrew, archive and Cargo installs without an explicit retry. The six captures before and after reinstall showed zero direct test traffic. Final cleanup passed.
+- The local CLI archive and Cargo install had identical helper bytes matching the corrected digest below. Both passed SOCKS5 and HTTP recovery. The private Homebrew run verified remote inputs, menu launch, upgrade, rollback, both removal orders and reinstall. Each proxy trial ended with descriptor counts of 11 after each of three drains. The Cargo bin directory was empty and the disposable prefix was removed. Both archive checks and the native menu workflow with Homebrew and Terminal enabled passed.
+- Local SHA-256 values were `30ab32be6b30c3337d5b6a1e2aa5d8c4cee9607f0281396445726082eee581df` for the CLI tarball and `395d8dead83bd779d4cf1a5a677bb3aa33a1419b676a6c58c242b4bd3859e303` for the internal menu ZIP. Stable tap and draft checks remain pending.
+
+## Gate A review
+
+2026-12-25 · Codex reviewed `23ee497bae91178500a72a7a256cd75a7bc35b59` against the [acceptance matrix](acceptance.md). The tag, main and remote checkout agreed. Relative paths and heading targets resolved in the checkout and extracted CLI guides. Both local checksums passed again. The extracted CLI reported 0.1.0, exposed the four documented tunnel subcommands and carried the verified helper. The README, installation, profile and troubleshooting guides agree on Apple silicon, the pinned engine, local listener semantics, explicit recovery and removal. The changelog covers migration. The [release notes](../../../../docs/release-notes.md) remain a draft. At Gate B replace relative links with tag-pinned links, insert the measured platform list and actual digest, and review the generated draft against the notes.
+
+| Cases | Observations on RC2 |
+| --- | --- |
+| A3–A4 | Both proxies recovered from link loss during startup and a pending request. Remote stop and stall, link loss, gateway change and carrier loss passed on the dual-stack rig. |
+| A5–A7 | The recovery fixture and daemon crash tests covered worker, engine and listener release. The installation job drained packet ownership and restored interfaces after engine, daemon and helper exits. The single-route job confirmed recovery by a successor. |
+| A9–A10 | Interrupted startup, disconnect and shutdown kept accepted operations accounted for. The installation job verified drain and restored interfaces. The CLI test distinguished progress polling from mutation replay. |
+| A11–A12 | The two local proxy modes completed repeated switches with stable descriptor counts. The native menu test exercised competing clients. During a live tunnel the dashboard directed users to the CLI, proxy commands failed and the menu bridge disabled mutations. See the separate tunnel profile trial below. |
+| A13 | The corrected helper passed active removal and repeated uninstall. All three staged CLI channels recovered from interrupted upgrades. Earlier interactive consent trials remain applicable because the RC2 change affects the service handoff after authorization. |
+| A14 | Replacement paths and DNS entries survived cleanup. Three route replacements recorded 15, 28 and 17 sends before the last confirmed ready samples, no direct sends and positive capture controls. This evidence is limited to the sampled windows. |
+
+### A11 tunnel profile handoff
+
+The [supplemental run](https://github.com/nashabanov/moth/actions/runs/51685795220/job/159771928124) on macOS 26.7.3 arm64 used Xray 26.11.9 and a controlled Linux peer. Commit `68cce2071b13f77bccb86af818be370bb1b69907` has RC2 as its parent and changes only [ci_full_tunnel.py](https://github.com/nashabanov/moth/commit/68cce2071b13f77bccb86af818be370bb1b69907). Reproduce with `gh workflow run macos-utun.yml --ref test/rc2-a11-tunnel -f dual_stack=true -f packages=false` after confirming the branch SHA.
+
+Two distinct saved identities used the same controlled peer and pinned certificate. In the sequence lab → alternate → alternate → lab, each competing tunnel activation failed with a conflict and left the serving name, revision, generation and phase intact. Fresh labelled IPv4 and IPv6 TCP/UDP receipts and both DNS query types passed after each rejection. Explicit down released ownership before the next start. Each drain restored the network inventory and ordinary delivery, left no daemon children and returned to 11 daemon descriptors. The control socket disappeared on shutdown. All 17 physical captures in this supplemental run, including four added for A11, excluded direct fixture traffic. The installation, single-route and controller jobs also passed.
 
 ## Remote candidate installation
 
@@ -88,7 +142,7 @@ Run `tests/menu/workflow.py` with the bundled CLI, native test driver and both `
 
 On ba7c055, macOS 27.0.1 (26A434) arm64, stage the menu and pinned Xray 26.11.9 through the private Homebrew formula harness. The signed bundle passed strict verification. SHA-256 values were `b6f1830d9553c3e67831f05249b5414d633c5dfb4b42834fdd483f5995e522b6` for MothMenu and `53952d17f9b6a26592d8f1b1cac0ed468e0faf5a86d8ae2a34c03b57e18d1d3c` for its CLI.
 
-For this local variation of [menu verification](../../../docs/menu-testing.md), stop all Moth processes, confirm the default runtime is absent and temporarily move the existing catalog aside. Launch the staged bundle through Launch Services with the default account paths and a system-only PATH. The accessory created a clean catalog without starting a daemon. The AppKit driver and bundled CLI then used the account paths, a test CA, two loopback peers and the staged engine. Profile selection, switching, latency display, continued service after menu quit, disconnect during a pending switch and a fresh activation passed. The Terminal driver opened and closed the dashboard and restored terminal mode. No new consent decision was established.
+For this local variation of [menu verification](../../../../docs/menu-testing.md), stop all Moth processes, confirm the default runtime is absent and temporarily move the existing catalog aside. Launch the staged bundle through Launch Services with the default account paths and a system-only PATH. The accessory created a clean catalog without starting a daemon. The AppKit driver and bundled CLI then used the account paths, a test CA, two loopback peers and the staged engine. Profile selection, switching, latency display, continued service after menu quit, disconnect during a pending switch and a fresh activation passed. The Terminal driver opened and closed the dashboard and restored terminal mode. No new consent decision was established.
 
 The daemon exited, the listener was released and the test runtime, catalog, bundle and staging directory were removed. The original catalog and history were restored with matching file hashes, identities and permissions. This account retained its macOS permissions. The [permission trial](#d2-terminal-permission--2026-12-24) covered first-use denial and consent separately.
 
@@ -231,7 +285,7 @@ tests/packaging/menu-formula.sh
 | moth | `cf524616e044b4c65e710f4922f6fcac4122f7f092619a305ed1d5eeea2a1158` |
 | moth-tunnel-helper | `cf5667faaa4e3459ce41624bf40320b91fe0201505009c7607f9323e15d0cd64` |
 
-After the owner approved MIT, both old packages failed the license comparison. The rebuilt CLI archive and signed app contain byte-identical copies of [LICENSE](../../../LICENSE). Cargo metadata reports MIT across the workspace. The rebuilt CLI and helper matched the previously exercised binaries byte for byte. Source and crash results below refer to that earlier run.
+After the owner approved MIT, both old packages failed the license comparison. The rebuilt CLI archive and signed app contain byte-identical copies of [LICENSE](../../../../LICENSE). Cargo metadata reports MIT across the workspace. The rebuilt CLI and helper matched the previously exercised binaries byte for byte. Source and crash results below refer to that earlier run.
 
 Both archive pairs passed version, architecture, integrity and tamper checks. The CLI matched the helper pin. The menu passed bundle signature checks, isolated Launch Services startup and sequential peer operations. The disposable Homebrew simulation used local sources and a replacement revision for upgrade, rollback and removal. Public URLs, real Terminal interaction and installed tunnel setup remain open.
 

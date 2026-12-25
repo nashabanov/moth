@@ -1,6 +1,6 @@
 # Lifecycle and recovery matrix
 
-**Final qualification pending.** The [hosted trial](verification.md#hosted-route-retest) covers tunnel engine, daemon and helper loss, forwarding interruption, proxy controls during a tunnel and repeated route replacement. See [deferred physical trials](#deferred-physical-trials) for the limits of this evidence. The [follow-up](verification.md#candidate-follow-up--2026-12-18) exercises A3 on the isolated link and A4 against the remote guest. Include the isolated gateway change in A3 and verify fresh receipts and route restoration. [Local proxy evidence](verification.md) covers peer loss (A4), engine and daemon loss (A5–A6), interrupted startup and drain (A9–A10), switching and competing clients (A11–A12) and partial cleanup (A14). No full row is signed off across both modes. Run every applicable row independently for P (local proxy with SOCKS5 and HTTP) and T (installed system tunnel). Use two valid named synthetic profiles A/B, an invalid candidate, private catalog/runtime/temp space and a controlled peer and HTTPS origin. Start with verified A unless specified. T requires an enrolled ordinary user, matched helper, controlled dual-stack path, independent console and tested restoration. No privileged operations in ordinary tests.
+**Required rows passed for RC2.** See the [matrix review](verification.md#gate-a-review) and [two-profile tunnel trial](verification.md#a11-tunnel-profile-handoff). The [hosted trial](verification.md#hosted-route-retest) covers tunnel engine, daemon and helper loss, forwarding interruption, proxy controls during a tunnel and repeated route replacement. See [deferred physical trials](#deferred-physical-trials) for the limits of this evidence. The [follow-up](verification.md#candidate-follow-up--2026-12-18) exercises A3 on the isolated link and A4 against the remote guest. Include the isolated gateway change in A3 and verify fresh receipts and route restoration. [Local proxy evidence](verification.md) covers peer loss (A4), engine and daemon loss (A5–A6), interrupted startup and drain (A9–A10), switching and competing clients (A11–A12) and partial cleanup (A14). Run every applicable row independently for P (local proxy with SOCKS5 and HTTP) and T (installed system tunnel). Use two valid named synthetic profiles A/B, an invalid candidate, private catalog/runtime/temp space and a controlled peer and HTTPS origin. Start with verified A unless specified. T requires an enrolled ordinary user, matched helper, controlled dual-stack path, independent console and tested restoration. No privileged operations in ordinary tests.
 
 ## Shared observations and pass rules
 
@@ -12,9 +12,9 @@
 
 ## Cases
 
-Coverage references identify existing tests or historical experiments only. The last column is the outstanding operator check in addition to rerunning applicable automation and C.
+Coverage references identify existing tests or historical experiments only. The last column describes the operator check required alongside automation and C.
 
-| ID · modes | Preconditions and failure trigger | Expected transition | Independent observation and cleanup | Existing coverage | Remaining manual verification |
+| ID · modes | Preconditions and failure trigger | Expected transition | Independent observation and cleanup | Existing coverage | Operator checks |
 | --- | --- | --- | --- | --- | --- |
 | A3 P/T | Disable and restore fixture uplink with no fallback during startup, serving and pending check. Race old reply with down/switch. | P request fails or expires independently of listener. T loses forwarding and drains or verifies. Old reply cannot update replacement. | Show failed paths during outage, fresh requests after restoration, unchanged generation or explicit new up. C. | F link/carrier and proxy_link, S cancellation | Check actual underlay loss in both modes and late event order. |
 | A4 P/T | Stop or stall only remote proxy peer while origin and ordinary path stay up. Resume peer. | P local negotiation persists if healthy, explicit verification fails then fresh ping can succeed. T loses verified path and recovers within budget or drains. | Witness peer stop, control origin health, missing then fresh label and terminal outcome. C. | S peer-loss, V, F remote-stop and remote-stall | Compare status across clients during the two remote failures. |
@@ -31,14 +31,14 @@ Coverage references identify existing tests or historical experiments only. The 
 ## Fixture key
 
 - L = crates/moth-core/tests/lifecycle.rs. G = tests/foreground.rs. D = crates/moth-daemon/src/lib.rs. V = tests/fixtures/verification_workflow.py. M = tests/menu/workflow.py and scripts/test-macos-menu.sh.
-- Under [the isolated rig](../../../crates/moth-tunnel-helper/tests/macos/RIG.md), H = ci_single_route.py, ci_install.sh, ci_lifecycle.py and ci_commit.py. F = ci_full_tunnel.py via dual_stack. K = ci_packages.sh via packages.
-- X = [historical crash barriers](../archive/2026-11-28-macos-crash-recovery/results.md). S = [network experiments](../archive/2026-11-28-macos-sleep-network-changes/findings.md) including client-lifecycle, short-pauses and origin-failures. Adapt old observe/check invocations to current commands after review.
+- Under [the isolated rig](../../../../crates/moth-tunnel-helper/tests/macos/RIG.md), H = ci_single_route.py, ci_install.sh, ci_lifecycle.py and ci_commit.py. F = ci_full_tunnel.py via dual_stack. K = ci_packages.sh via packages.
+- X = [historical crash barriers](../2026-11-28-macos-crash-recovery/results.md). S = [network experiments](../2026-11-28-macos-sleep-network-changes/findings.md) including client-lifecycle, short-pauses and origin-failures. Adapt old observe/check invocations to current commands after review.
 
 ## Deferred physical trials
 
 A1, A2 and A8 are unverified and excluded from both 0.1.0 gates. These rows preserve the prerequisites and pass criteria for future trials. Use an isolated physical Mac. Declare sleep duration, boot allowance and observation cutoffs in advance. Record wake-relative and wall time.
 
-| ID · modes | Preconditions and failure trigger | Expected transition | Independent observation and cleanup | Existing coverage | Remaining manual verification |
+| ID · modes | Preconditions and failure trigger | Expected transition | Independent observation and cleanup | Existing coverage | Operator checks |
 | --- | --- | --- | --- | --- | --- |
 | A1 P/T | Awake off-host observer. Sleep a physical Mac first at ready, then with P HEAD or T probe pending. Wake it. | Old evidence stays dated. P stays locally ready only with a valid listener or fails. T verifies within budget or drains. | Correlate power log, both clocks, pre/post labels, attempt and fresh reply with uninterrupted control. C. | S short-pauses and delayed replies only | Confirm actual sleep and wake, pending expiry and time to fresh delivery. |
 | A2 P/T | Two controlled APs. Roam with a changed gateway during startup, ready and pending check. Repeat gateway-only change on same link. | No stale success. P local state follows ownership. T revalidates or disconnects. | Confirm AP change separately from gateway, route lookup, no alternate path, new receipts. Restore AP and gateway, C. | F gateway/carrier on Ethernet | Record real association change, detached clients, DNS and post-roam delivery. |

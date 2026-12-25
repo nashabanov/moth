@@ -1,6 +1,6 @@
 # Public documentation plan · implemented draft
 
-Review the [README](../../../README.md), [installation guide](../../../docs/installation.md), [changelog](../../../CHANGELOG.md) and [draft notes](../../../docs/release-notes.md). The CLI archive now includes five offline guides. Local archive Quick Start, saved-profile reinstall, recovery, the peer matrix and offline links passed. Public installation and final tag review remain open.
+Review the [README](../../../../README.md), [installation guide](../../../../docs/installation.md), [changelog](../../../../CHANGELOG.md) and [draft notes](../../../../docs/release-notes.md). The CLI archive now includes five offline guides. Local archive Quick Start, saved-profile reinstall, recovery, the peer matrix and offline links passed. Public installation and final tag review remain open.
 
 ## README and Quick Start
 
