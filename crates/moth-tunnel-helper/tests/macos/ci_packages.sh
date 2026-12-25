@@ -7,26 +7,35 @@ work=$(mktemp -d "$RUNNER_TEMP/packages.XXXXXXXX")
 rig=$PWD
 cd "$repo"
 export HOMEBREW_NO_AUTO_UPDATE=1
-# Exercise the stable formula against this candidate before its public tag exists.
-git clone -q --no-local "$repo" "$work/source"
-candidate=$(git rev-parse HEAD)
-test "$(git -C "$work/source" rev-parse HEAD)" = "$candidate"
-git clone -q --no-local "$repo" "$work/tap"
-for formula in moth moth-menu; do
-python3 - "$work/tap/Formula/$formula.rb" "$work/source" "$candidate" <<'PYTHON'
+# Exercise the exact public source revision with a private copy of this tap.
+export HOMEBREW_NO_INSTALL_CLEANUP=1
+candidate=$(python3 - <<'PYTHON'
+import re
 from pathlib import Path
-import sys
 
-formula, source, revision = sys.argv[1:]
-path = Path(formula)
-text = path.read_text()
-stable = '  url "https://github.com/nashabanov/moth.git", tag: "v0.1.0"'
-assert text.count(stable) == 1
-url = f'  url "{Path(source).as_uri()}", using: :git, revision: "{revision}"'
-path.write_text(text.replace(stable, url + '\n  version "0.1.0"'))
+pins = []
+for name in ("moth", "moth-menu"):
+    text = Path(f"Formula/{name}.rb").read_text()
+    pins.append(re.search(r'^  url "https://github\.com/nashabanov/moth\.git", revision: "([a-f0-9]{40})"$', text, re.M)[1])
+assert pins[0] == pins[1]
+print(pins[0])
 PYTHON
-done
-git -C "$work/tap" -c user.name=fixture -c user.email=fixture@example.invalid commit -qam 'Use local release candidate'
+)
+git clone -q --no-local "$repo" "$work/tap"
+verify_source() {
+    local cache
+    cache=$(brew --cache --build-from-source "$1")
+    test "$(git -C "$cache" rev-parse HEAD)" = "$candidate"
+    echo "$1: verified $candidate after $2 install"
+}
+seed_stale_tag() {
+    local cache
+    cache=$(brew --cache --build-from-source "$1")
+    test "$(git -C "$cache" rev-parse HEAD)" = "$candidate"
+    test "$cache" = "$(brew --cache)/${1##*/}--git"
+    git -C "$cache" checkout --quiet --detach "$candidate^"
+    git -C "$cache" tag -f v0.1.0 HEAD
+}
 brew tap nashabanov/moth "$work/tap"
 brew trust --formula nashabanov/moth/moth-menu nashabanov/moth/moth nashabanov/moth/moth-xray
 scripts/build-macos-tunnel.sh debug
@@ -47,8 +56,11 @@ menu_only() {
     absent
 }
 brew install "$menu"
+verify_source "$menu" cold
 menu_only
+seed_stale_tag "$menu"
 brew reinstall "$menu"
+verify_source "$menu" stale
 menu_only
 echo "Menu-only installation, launch and reinstall verified"
 
@@ -63,6 +75,7 @@ for channel in homebrew archive cargo; do
     case "$channel" in
         homebrew)
             brew install nashabanov/moth/moth
+            verify_source nashabanov/moth/moth cold
             brew test nashabanov/moth/moth-xray
             brew test nashabanov/moth/moth
             engine=$(brew --prefix nashabanov/moth/moth-xray)/bin
@@ -132,7 +145,9 @@ for channel in homebrew archive cargo; do
         homebrew)
             brew reinstall nashabanov/moth/moth-xray
             brew test nashabanov/moth/moth-xray
+            seed_stale_tag nashabanov/moth/moth
             brew reinstall nashabanov/moth/moth
+            verify_source nashabanov/moth/moth stale
             brew test nashabanov/moth/moth
             "$work/launch" "$app" ;;
         archive)

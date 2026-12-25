@@ -1,7 +1,8 @@
 class Moth < Formula
   desc "Terminal client for local proxies and system tunnels on macOS"
   homepage "https://github.com/nashabanov/moth"
-  url "https://github.com/nashabanov/moth.git", tag: "v0.1.0"
+  url "https://github.com/nashabanov/moth.git", revision: "c600039534bc46a8e089f990aa31c9ceda083f47"
+  version "0.1.0"
   license "MIT"
   head "https://github.com/nashabanov/moth.git", branch: "main"
 
