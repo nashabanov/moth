@@ -88,3 +88,27 @@ The single-route qualification record SHALL identify the macOS build, architectu
 - **WHEN** the operator interrupts the test link after the peer and ordinary-user client have correlated fresh IPv4 and IPv6 receipts
 - **THEN** both probes fail, the operator can inspect the Mac and acknowledge a fresh challenge from the independent console while both paths are down, and the operator can restore the link from that console.
 - **THEN** fresh receipts for both families and matching interface, route and resolver inventories confirm restoration. Retain the client log, peer log, console transcript and deadlines with the measurement. Until all three observations are available the rig remains unqualified.
+
+### Requirement: Confirm system tunnel inactivity across runtimes
+
+A tunnel down request without a local session SHALL require evidence that no system lease or unresolved restoration remains before reporting disconnection.
+
+#### Scenario: Another runtime holds the tunnel
+
+- **WHEN** the enrolled user runs tunnel down in a second runtime while the first is connected
+- **THEN** the command fails without changing the first session or claiming disconnection.
+
+#### Scenario: Restoration is incomplete or cannot be queried
+
+- **WHEN** a helper responds to version checks but cannot confirm an idle lease and completed restoration
+- **THEN** the command fails within the request deadline and provides sanitized recovery guidance.
+
+### Requirement: Reconcile interrupted helper removal
+
+Approved setup SHALL distinguish a compatible service closed to new sessions from one operating normally.
+
+#### Scenario: Removal stops after admission closes
+
+- **WHEN** uninstall is interrupted after drain and before service removal and the user repeats setup with the same build
+- **THEN** setup restores admission or reports a bounded actionable failure while preserving unrelated state
+- **AND** after successful setup the enrolled user can activate and release a tunnel without reinstalling.

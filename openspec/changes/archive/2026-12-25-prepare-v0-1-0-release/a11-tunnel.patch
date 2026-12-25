@@ -1,0 +1,91 @@
+diff --git a/crates/moth-tunnel-helper/tests/macos/ci_full_tunnel.py b/crates/moth-tunnel-helper/tests/macos/ci_full_tunnel.py
+index b072090..3f61a4a 100644
+--- a/crates/moth-tunnel-helper/tests/macos/ci_full_tunnel.py
++++ b/crates/moth-tunnel-helper/tests/macos/ci_full_tunnel.py
+@@ -48,9 +48,12 @@ def exchanges(tunneled):
+
+ def named_profile(env, directory, pin):
+     editor = directory / "editor"
+-    editor.write_text("#!/bin/sh\ncat > \"$1\" <<'END'\n[profiles.lab]\n"
+-                      f"url='vless://561311a8-7156-420a-b86b-6694ea6ab873@{PEER}:{PORT}?encryption=none&security=tls&sni=connectivitycheck.gstatic.com&pcs={pin}'\n"
+-                      f"tunnel_dns='{DNS}'\nEND\n")
++    # Both identities use the controlled peer and the same pinned certificate.
++    profiles = "".join(
++        f"[profiles.{name}]\n"
++        f"url='vless://561311a8-7156-420a-b86b-6694ea6ab873@{PEER}:{PORT}?encryption=none&security=tls&sni=connectivitycheck.gstatic.com&pcs={pin}'\n"
++        f"tunnel_dns='{DNS}'\n" for name in ("lab", "alternate"))
++    editor.write_text("#!/bin/sh\ncat > \"$1\" <<'END'\n" + profiles + "END\n")
+     editor.chmod(0o700)
+     master, slave = pty.openpty()
+     try:
+@@ -321,6 +324,52 @@ def competing_clients(env, cli, status):
+     print("proxy commands denied, tunnel guidance and menu controls verified", flush=True)
+
+
++def alternate_profiles(directory, interface, baseline, daemon, cli, status):
++    import tomllib
++    saved = tomllib.loads((directory / "catalog/profiles-v1.toml").read_text())["profiles"]
++    profiles = {row["name"]: {"id": key, "revision": row["revision"]} for key, row in saved.items()}
++    counts = []
++    for index, name in enumerate(("lab", "alternate", "alternate", "lab")):
++        if index:
++            cli("tunnel", "up", name)
++        serving = status()
++        assert serving["phase"] == "connected" and serving["tunnel"]
++        assert serving["name"] == name and serving["profile"]
++        assert profiles[name] == serving["profile"]
++        other = "alternate" if name == "lab" else "lab"
++        conflict = cli("tunnel", "up", other, check=False)
++        assert conflict.returncode == 1 and "conflict" in conflict.stderr.lower()
++        current = status()
++        for key in ("phase", "tunnel", "name", "generation", "profile"):
++            assert current[key] == serving[key], key
++        path = directory / f"switch-{index}.pcap"
++        observer = capture(path, interface)
++        try:
++            assert b"listening" in observer.stderr.readline()
++            exchanges(True)
++            fresh = secrets.token_hex(16)
++            answers = run(sys.executable, "-c",
++                          "import socket,sys; print({x[4][0] for x in socket.getaddrinfo(sys.argv[1], 443)})",
++                          fresh + ".moth.test.")
++            assert V4 in answers and V6 in answers
++            for qtype in (1, 28):
++                transcript(f"received DNS {fresh} {qtype} {DNS}")
++        finally:
++            stop_capture(observer)
++        assert_capture(path)
++        cli("tunnel", "down")
++        wait(lambda: (s := status()) and not s.get("tunnel") and not s["outstanding"], 45)
++        wait(lambda: snapshot() == baseline)
++        exchanges(False)
++        wait(lambda: subprocess.run(["pgrep", "-P", str(daemon.pid)], capture_output=True).returncode == 1)
++        descriptors = run("/usr/sbin/lsof", "-a", "-p", str(daemon.pid), "-Ff")
++        counts.append(sum(line.startswith("f") and line[1:].isdigit() for line in descriptors.splitlines()))
++        print("A11", name, "conflict denied, delivery verified, drained, restored, FDs", counts[-1], flush=True)
++    assert profiles["lab"]["id"] != profiles["alternate"]["id"]
++    assert min(counts) > 0 and counts[-1] <= counts[0], counts
++    print("A11 two distinct tunnel profiles passed", counts, flush=True)
++
++
+ def peer_event(action, token, expected):
+     packet = action + token
+     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as client:
+@@ -412,6 +461,8 @@ def trial(directory, scenario):
+         assert status()["phase"] == "connected"
+         if scenario == "down" and "MOTH_RIG_CLI" not in env:
+             competing_clients(env, cli, status)
++            alternate_profiles(directory, interface, baseline, daemon, cli, status)
++            cli("tunnel", "up", "lab")
+         trace = directory / "link.pcap"
+         observer = capture(trace, interface)
+         try:
+@@ -566,6 +617,8 @@ def trial(directory, scenario):
+             cli("tunnel", "down", check=False)
+             daemon.terminate()
+         daemon.wait(timeout=15)
++        if scenario == "down":
++            assert not (directory / "run/control.sock").exists()
+
+
+ if __name__ == "__main__":
