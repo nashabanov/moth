@@ -139,3 +139,21 @@ Keep Intel, full system routing on 27.0.1, competing VPNs, simultaneous worker a
 The initial installation and single-route jobs passed. The [package rig](https://github.com/nashabanov/moth/actions/runs/51875959177) and [full retry](https://github.com/nashabanov/moth/actions/runs/51877262622) were still running when observation ended. Both controllers and the retry installation passed. The retry single-route job was queued. Neither running workflow is counted as a pass. Review the final results and investigate any repeated loss before clearing the freeze. No product regression has yet been confirmed.
 
 Hold merge pending review of the interrupted trial and both remaining workflows. Do not promote GHCR, change the public formulas, create the stable tag or publish the release. Separate owner decisions are required. No branch build authorizes any of those steps.
+
+### Follow-up on the frozen product revision
+
+The [package run](https://github.com/nashabanov/moth/actions/runs/51875959177) completed successfully on macOS 26.7.3 (25G342). Both client formulas resolved 8a4c29b with cold and stale caches. Menu-only launch and reinstall passed. Staged Homebrew, extracted archive and Cargo installs each passed proxy and tunnel tests both before and after reinstall, with forwarding, capture and restoration checks.
+
+The [first full retry](https://github.com/nashabanov/moth/actions/runs/51877262622/job/160388038884) completed all three route replacements. There were 26, 19 and 18 sends before the last confirmed ready samples, zero direct observations and positive controls on all three. SOCKS5 and HTTP link-loss tests restored delivery and inventory. The initial UDP timeout did not recur. Final `moth tunnel uninstall` exited 1 with an unverified outcome. The job did not capture the privileged installation inventory needed to resolve that outcome. The independent installation job passed. GitHub cancelled single-route before assigning a runner due to arm64 capacity. The original single-route job passed on the same SHA. Neither event is classified as a confirmed regression.
+
+At 01:41 UTC the [additional unchanged full run](https://github.com/nashabanov/moth/actions/runs/51878524426) was waiting for macOS capacity. No pass is inferred. Inspect final uninstall and independent cleanup evidence before clearing the hold. A new runner cannot establish what remained on the previous host.
+
+| Decision | Disposition | Remaining requirement |
+| --- | --- | --- |
+| Merge | HOLD | Review the pending run and resolve the unverified helper outcome. |
+| GHCR | NO-GO | Protect the environment, qualify clean matching pours and approve the exact main build. |
+| Tap | NO-GO | Verify both published versions, anonymous access and default installation before changing pins. |
+| Stable tag | NO-GO | Complete remote RC and physical evidence, release copy and Gate A. |
+| Public release | NO-GO | Verify tagged CI, installations, exact CLI draft bytes and Gate B. |
+
+The evidence commits do not change product inputs. Rerun full CI on the selected release revision. A settings, merge, tag or publication decision must identify the action and target separately.

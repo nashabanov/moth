@@ -69,7 +69,7 @@ Stop on unknown ownership. Restore via the independent console and record inconc
 
 ### Freeze evidence
 
-The [8a4c29b record](verification.md#final-presentation-pass--8a4c29b) separates branch checks from earlier and publication-dependent results. Task 3.5 used an isolated prefix, the existing Rust compiler and a deliberately unmatched test bottle tag. It does not qualify clean default installs. Tasks 3.4, 5.3 and 5.4 retain the clean-host, stock installation and permission checks. Task 5.6 retains the physical matrix and interrupted trial record. Task 6.2 awaits the owner. No acceptance scope changed.
+The [8a4c29b record](verification.md#final-presentation-pass--8a4c29b) separates branch checks from earlier and publication-dependent results. Task 3.5 used an isolated prefix, the existing Rust compiler and a deliberately unmatched test bottle tag. It does not qualify clean default installs. Tasks 3.4, 5.3 and 5.4 retain the clean-host, stock installation and permission checks. Task 5.6 retains the physical matrix and interrupted trial record. Task 6.2 awaits the owner. Task 7.4 remains open for [final helper qualification](verification.md#follow-up-on-the-frozen-product-revision). The package run passed, but a full retry exited with an unverified uninstall outcome. No acceptance scope changed.
 
 ## Workflow follow-up
 
