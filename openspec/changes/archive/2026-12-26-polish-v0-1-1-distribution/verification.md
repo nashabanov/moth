@@ -19,7 +19,7 @@ The first command substitutes the working checkout and workspace version in a te
 
 ## Local packages and checks
 
-Run the [development checks](../../../docs/development.md) with the verified binary directory first on the fixture PATH. The baseline and four installed-engine tests passed together with 83.58% workspace line coverage using cargo-llvm-cov 0.9.4. The first coverage trials exposed a held test port and a transient WouldBlock after dropping a fixture lock. Explicitly releasing these test resources resolved both in the repeat. Production DNS cleanup is unchanged.
+Run the [development checks](../../../../docs/development.md) with the verified binary directory first on the fixture PATH. The baseline and four installed-engine tests passed together with 83.58% workspace line coverage using cargo-llvm-cov 0.9.4. The first coverage trials exposed a held test port and a transient WouldBlock after dropping a fixture lock. Explicitly releasing these test resources resolved both in the repeat. Production DNS cleanup is unchanged.
 
 Local distribution hashes below identify these builds only. Recompute after any rebuild.
 
@@ -62,7 +62,7 @@ Homebrew 7.0.21, arm64 Tahoe, /opt/homebrew. Source and disposable tap HEAD were
 
 Both receipts reported a pour. Formula tests, helper digest, app signature, version, architecture and both client recovery drills passed with the keg-only engine and 11/11/11 descriptors for each protocol. This was an explicit local file install on a builder with Rust.
 
-Downloaded homebrew-arm64 from run 51869801783. Regenerated both layouts per the [review procedure](../../../docs/development.md#homebrew-bottle-review). The SHA-256 of review.json was `22a99085bf5b71a15ef52c13000607687a200cfd9ef64ee8d23facd19ab0b993`. Verified index, manifest, config and layer digests and sizes, exact layer bytes, descriptions, source link, revision and versions. An incorrect review digest failed. Applying and reversing tap.patch in a disposable copy returned a byte-identical Formula directory. The working tap pins remain at 0.1.0.
+Downloaded homebrew-arm64 from run 51869801783. Regenerated both layouts per the [review procedure](../../../../docs/development.md#homebrew-bottle-review). The SHA-256 of review.json was `22a99085bf5b71a15ef52c13000607687a200cfd9ef64ee8d23facd19ab0b993`. Verified index, manifest, config and layer digests and sizes, exact layer bytes, descriptions, source link, revision and versions. An incorrect review digest failed. Applying and reversing tap.patch in a disposable copy returned a byte-identical Formula directory. The working tap pins remain at 0.1.0.
 
 On the local Mac, unpacked both bottles into an isolated directory and used the release_recovery.py synthetic peers with the verified engine on PATH. Started a private daemon with the CLI, connected office, then used the menu's embedded client to request office again, compare the generation and ping. Switched to home and verified fresh receipts through both clients. Repeated in reverse order for both SOCKS5 and HTTP. All four trials drained the listener, child processes and daemon socket. This covers the two command binaries, not Launch Services permissions.
 
@@ -78,7 +78,7 @@ Product revision `8a4c29b79b2a05d9e3c7f9efa5427c9d5aeda6f1`. The follow-up evide
 
 ### Passed on this candidate
 
-- Local arm64 macOS 27.0.1 with the verified 26.11.9 engine above. Formatting, locked build, Clippy with warnings denied, 240 baseline tests, four installed-engine tests, seven Python helper contracts, five offline bottle tests, workflow assertions, actionlint, workspace boundaries, links and strict OpenSpec validation passed. See the [reproduction commands](../../../docs/development.md).
+- Local arm64 macOS 27.0.1 with the verified 26.11.9 engine above. Formatting, locked build, Clippy with warnings denied, 240 baseline tests, four installed-engine tests, seven Python helper contracts, five offline bottle tests, workflow assertions, actionlint, workspace boundaries, links and strict OpenSpec validation passed. See the [reproduction commands](../../../../docs/development.md).
 - Initial rendering tests exposed an unstyled header, lost latency and truncated quit hint. TestBackend coverage includes 500 profiles, narrow layouts, Unicode, edited and removed revisions, pending checks, failures, missing measurements and monochrome selection. A first capture showed request time in one view and total time in the other. The dashboard now reads the same retained total as the menu via the existing passive poll. A mismatched completion second or revision suppresses the number. Ordinary status remains the fallback for an incompatible reply.
 - Built and checked both local archives with the commands in task 5.2. Ran `MOTH_TEST_TERMINAL=1 scripts/test-macos-menu.sh "$zip"` with the local test peers. Launch Services, Terminal launch and restoration, native checkmark, menu actions, shared-session switching and disconnect passed. The test accounted for origin requests before and after explicit checks and confirmed release of the listener and control socket. Native accessibility labels and icon appearances were checked programmatically. This does not establish a fresh permission prompt, denial or a spoken VoiceOver session.
 - Captured Ghostty and AppKit from a single private daemon, synthetic home, lab and office profiles and one explicit HTTPS check through the loopback peer. Both showed the same 15 ms total. Inspected both PNGs and disconnected. Re-rendered the existing AppKit vector mark at higher resolution. Verified all four badge images and destinations. Reviewed GitHub's returned README article and styles locally in WebKit at 375 and 820 pixels in light and dark themes. No horizontal overflow. The dashboard occupied 343 and 788 pixels respectively. The menu retained 249 pixels. Phone users may need to enlarge the terminal image.
@@ -126,7 +126,7 @@ No clean Apple silicon Mac or prepared guest without Rust was available. The hos
 
 ### Publication or owner decisions
 
-A read-only environments query returned no configured environments. Require a reviewed main-only homebrew-packages environment and the [documented permissions](../../../docs/development.md#homebrew-bottle-review) before any registry operation. Builds have read access. Only protected promotion should have packages write, actions read and contents read. The branch manifest is not eligible for promotion. Require the exact approved main build ID and digest. Registry linkage, versions, visibility, unauthenticated downloads and clean installs from a staged tap require separate approval and actual publication. Promote both formulas together only after verification, then check the public tap. A partial upload must leave the prior pins intact.
+A read-only environments query returned no configured environments. Require a reviewed main-only homebrew-packages environment and the [documented permissions](../../../../docs/development.md#homebrew-bottle-review) before any registry operation. Builds have read access. Only protected promotion should have packages write, actions read and contents read. The branch manifest is not eligible for promotion. Require the exact approved main build ID and digest. Registry linkage, versions, visibility, unauthenticated downloads and clean installs from a staged tap require separate approval and actual publication. Promote both formulas together only after verification, then check the public tap. A partial upload must leave the prior pins intact.
 
 The public repository still has no About description, URL or topics. Issues and Projects are enabled. Wiki and Discussions are disabled. The [manual checklist](design.md#manual-github-settings-checklist--owner-approval-only) remains with the owner. No settings changed.
 
@@ -157,3 +157,7 @@ At 01:41 UTC the [additional unchanged full run](https://github.com/nashabanov/m
 | Public release | NO-GO | Verify tagged CI, installations, exact CLI draft bytes and Gate B. |
 
 The evidence commits do not change product inputs. Rerun full CI on the selected release revision. A settings, merge, tag or publication decision must identify the action and target separately.
+
+## Owner decision at archive, 2026-12-26
+
+The owner directed integration of release/v0.1.1 at `4419f9c` into main, closure of this change and a fresh qualification on main. This supersedes the merge hold. The owner also authorized repository configuration and preparation of GHCR and tap promotion under their existing verification gates. Tagging and GitHub Release creation remain excluded. Closure supplies no missing test results. Tasks 3.4, 5.3, 5.4, 5.6, 6.2 and 7.4 were open when archived. The previous observations and acceptance criteria remain in force.

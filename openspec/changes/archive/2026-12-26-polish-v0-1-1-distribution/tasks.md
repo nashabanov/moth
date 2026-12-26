@@ -1,5 +1,7 @@
 # Implementation and verification plan
 
+Archived on 2026-12-26 by owner decision with six checks outstanding at closure. The original implementation scope follows. See the owner decision in verification.md for subsequent actions.
+
 Implementation and branch CI approved. See [verification](verification.md) for measured results and partial coverage of open tasks. Do not tag, publish, change remote settings or update live formula pins in this change.
 
 ## 1. P0 — Preserve discovery and startup contracts
@@ -39,7 +41,7 @@ Implementation and branch CI approved. See [verification](verification.md) for m
 - [ ] 5.3 Repeat archived D1–D5 on disposable Apple silicon environments. Record staged substitutions. Test Homebrew CLI, menu alone and together, keg-only Xray, extracted CLI and locked source install. Check first use, replacement from 0.1.0, reinstall, rollback, profile continuity, independent removal order and last dependency cleanup. Run GUI and Terminal permission tests with synthetic data.
 - [ ] 5.4 From a fresh login shell with Homebrew available and no PATH Xray, use the documented tap, trust and install steps. Prove `command -v xray` finds nothing. Run `moth edit`, `moth up office`, configure a test app, `moth status`, `moth ping office`, check an independent origin receipt, clear the app proxy, run `moth down` and `moth daemon down`. Verify selected engine identity and listener reuse. Repeat from Launch Services and with an explicit PATH selection. For archive and source use documented engine provisioning.
 - [x] 5.5 Separately, on the authorized isolated rig, exercise `moth tunnel setup`, `moth tunnel up office`, `moth status --json`, fresh resolver and IPv4/IPv6 origin checks, `moth tunnel down`, daemon shutdown and `moth tunnel uninstall`. Cover denial, repeat setup, interruption and removal. Verify routes, DNS, helper files, job, child processes and baseline delivery after cleanup.
-- [ ] 5.6 Repeat required A-series recovery and ownership trials from the [archived matrix](../archive/2026-12-25-prepare-v0-1-0-release/acceptance.md), the RC3 recovery fixture, single-route, installation, full dual-stack and separate package jobs. Follow the [current acceptance contract](../../specs/macos-platform-acceptance/spec.md). Record the manual matrix below, failures and unresolved observations. Require green evidence for affected changes.
+- [ ] 5.6 Repeat required A-series recovery and ownership trials from the [archived matrix](../2026-12-25-prepare-v0-1-0-release/acceptance.md), the RC3 recovery fixture, single-route, installation, full dual-stack and separate package jobs. Follow the [current acceptance contract](../../../specs/macos-platform-acceptance/spec.md). Record the manual matrix below, failures and unresolved observations. Require green evidence for affected changes.
 
 ### Manual regression checklist
 

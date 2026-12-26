@@ -125,7 +125,7 @@ Use `docs/release-notes.md` as the editorial source, preserving the 0.1.0 record
 
 > **What changed** — The dashboard and menu show retained verification times without running new checks. Moth can find the separately installed Xray dependency without a shell export. Existing PATH selection still takes priority.
 >
-> **Install or upgrade** — Follow the [installation guide](../../../docs/installation.md). Quit the menu, stop the daemon with the old client and upgrade installed formulas together. Repeat tunnel setup if enrolled.
+> **Install or upgrade** — Follow the [installation guide](../../../../docs/installation.md). Quit the menu, stop the daemon with the old client and upgrade installed formulas together. Repeat tunnel setup if enrolled.
 >
 > **Downloads** — Use Homebrew or explicitly request a source build with `--build-from-source`. For a standalone CLI choose `moth-0.1.1-macos-arm64.tar.gz` and its matching `.sha256`. Verify before extraction. Keep the CLI and helper together. Install the optional menu via Homebrew. GitHub source archives require a build.
 >
