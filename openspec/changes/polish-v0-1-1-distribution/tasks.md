@@ -64,7 +64,7 @@ Stop on unknown ownership. Restore via the independent console and record inconc
 
 - [x] 7.1 Test and polish dashboard hierarchy, revision-specific timing, compact layouts, selection, pending work, Unicode and monochrome operation.
 - [x] 7.2 Test native menu summary, historical measurements, active revision fallback and existing actions without new probes.
-- [ ] 7.3 Refresh real synthetic previews, logo, badges, Homebrew commands and guides. Check links and release copy.
+- [x] 7.3 Refresh real synthetic previews, logo, badges, Homebrew commands and guides. Check links and release copy.
 - [ ] 7.4 Repeat available candidate checks and classify earlier evidence, outstanding hardware, approval dependencies and inherited limitations. Retain all original gates.
 
 ## Workflow follow-up

@@ -1,5 +1,9 @@
 # Moth 0.1.1 (unreleased)
 
+The dashboard now distinguishes the selected profile from the active connection
+and shows the age and duration of saved checks when available. The menu shows
+the last successful duration beside the profile. Hover for the original check time.
+
 Homebrew builds can find Xray without a manual PATH export. An existing Xray
 on PATH still takes priority. Startup errors now explain how to check the engine.
 

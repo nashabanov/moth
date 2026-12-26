@@ -2,6 +2,8 @@
 
 ## 0.1.1 (unreleased)
 
+- The dashboard separates selection from the active profile and aligns check results, elapsed times and ages. Set NO_COLOR to disable palette colors.
+- The menu shows the active checkmark and last successful duration once. Hover for the original measurement time.
 - Homebrew builds look for the installed moth-xray dependency when PATH has no executable Xray. An earlier incompatible Xray still fails validation.
 - Startup guidance covers engine installation, version checks and profile configuration.
 - The README now shows the dashboard and menu. Installation instructions distinguish Homebrew, archive and source builds.

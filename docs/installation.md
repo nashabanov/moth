@@ -24,7 +24,7 @@ Check the dependency with `"$(brew --prefix nashabanov/moth/moth-xray)/bin/xray"
 For that version run `export PATH="$(brew --prefix nashabanov/moth/moth-xray)/bin:$PATH"`
 before starting the daemon.
 
-Homebrew uses a prebuilt bottle when one matches your system. Source builds require
+Plan for a source build until prebuilt bottles are published and verified. Source builds require
 Rust and the macOS command line tools. To explicitly select source on a new install,
 use `brew install --build-from-source nashabanov/moth/moth` in place of the install
 command above. The [menu bar](menu-bar.md#homebrew-installation) is optional.

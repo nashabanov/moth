@@ -1,17 +1,19 @@
-# <img src="docs/images/moth.png" alt="" width="24"> Moth
+# <img src="docs/images/moth.png" alt="" width="48"> Moth
 
 An Xray client for macOS with a terminal dashboard, menu bar and system tunnel.
 
-Connect one app through a local proxy or route system traffic and DNS through the tunnel.
-
+[![Latest release](https://img.shields.io/github/v/release/nashabanov/moth)](https://github.com/nashabanov/moth/releases/latest)
 [![CI](https://github.com/nashabanov/moth/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/nashabanov/moth/actions/workflows/ci.yml)
 [![Codecov](https://codecov.io/github/nashabanov/moth/graph/badge.svg?branch=main)](https://codecov.io/github/nashabanov/moth)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-<img src="docs/images/dashboard.png" width="70%" alt="Terminal dashboard with office connected over SOCKS5, a successful HTTPS check and keyboard shortcuts"> <img src="docs/images/menu.png" width="27%" alt="Native Moth menu with office selected, latency, Disconnect and Open in Terminal">
+<img src="docs/images/dashboard.png" width="100%" alt="Terminal dashboard with office connected over SOCKS5, a successful HTTPS check and keyboard shortcuts">
+
+<img src="docs/images/menu.png" width="249" alt="Native Moth menu with office checked, last successful latency, Disconnect and Open in Terminal">
 
 ## Key capabilities
 
+- Connect one app through a local proxy or route system traffic and DNS through the tunnel.
 - Save named profiles from share links or local Xray JSON.
 - Switch between them from the CLI, dashboard or optional [menu bar](docs/menu-bar.md).
 - Test HTTPS delivery through another profile while your proxy stays connected.
@@ -19,10 +21,17 @@ Connect one app through a local proxy or route system traffic and DNS through th
 
 ## Installation
 
-Requires **Apple silicon** and **Xray 26.11.9**.
-[Install with Homebrew](docs/installation.md#homebrew) to get both Moth and Xray.
-Alternatively, [download the CLI](https://github.com/nashabanov/moth/releases/latest)
-and [verify the archive](docs/installation.md#cli-archive), or [build from source](docs/installation.md#source).
+On **Apple silicon**, Homebrew installs the CLI, tunnel helper and Xray 26.11.9.
+
+```sh
+brew tap nashabanov/moth https://github.com/nashabanov/moth.git
+brew trust --formula nashabanov/moth/moth nashabanov/moth/moth-xray
+brew install nashabanov/moth/moth
+```
+
+**Using 0.1.0?** [Set the Xray path](docs/installation.md#homebrew) before connecting.
+
+[Optional menu bar](docs/menu-bar.md#homebrew-installation) · [CLI archive](docs/installation.md#cli-archive) · [Build from source](docs/installation.md#source) · [Upgrade or remove](docs/installation.md)
 
 ## Quick start
 
