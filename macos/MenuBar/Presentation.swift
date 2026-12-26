@@ -4,6 +4,9 @@ enum State: String, Decodable, CaseIterable {
     case disconnected = "Disconnected", connecting = "Connecting", connected = "Connected"
     case disconnecting = "Disconnecting", error = "Error", unavailable = "Runtime unavailable"
 
+    var label: String { self == .error ? "Failed" : rawValue }
+    var heading: String { "Moth · " + label }
+
     var icon: NSImage {
         let logoOnly = self == .connected || self == .disconnected
         let size = NSSize(width: logoOnly ? 18 : 26, height: 18)
@@ -54,7 +57,7 @@ enum State: String, Decodable, CaseIterable {
             return true
         }
         image.isTemplate = self != .connected
-        image.accessibilityDescription = "Moth, " + rawValue
+        image.accessibilityDescription = "Moth, " + label
         return image
     }
 }
@@ -76,8 +79,25 @@ struct Row: Decodable, Equatable {
 
     var title: String {
         guard let value = latency else { return name }
+        return "\(name)\t\(value.elapsed_ms) ms"
+    }
+
+    var detail: String {
+        guard let value = latency else { return name }
         let date = Date(timeIntervalSince1970: Double(value.completed_at_ms) / 1000)
-        return "\(name)    \(value.elapsed_ms) ms · \(DateFormatter.localizedString(from: date, dateStyle: .short, timeStyle: .medium))"
+        let time = DateFormatter.localizedString(from: date, dateStyle: .short, timeStyle: .medium)
+        return "\(name) · Last successful check: \(value.elapsed_ms) ms · \(time)"
+    }
+
+    func configure(_ entry: NSMenuItem, column: CGFloat) {
+        entry.representedObject = profile
+        entry.state = active ? .on : .off
+        guard latency != nil else { return }
+        let style = NSMutableParagraphStyle()
+        style.tabStops = [NSTextTab(textAlignment: .right, location: column)]
+        entry.attributedTitle = NSAttributedString(string: title, attributes: [.paragraphStyle: style])
+        entry.toolTip = detail
+        entry.setAccessibilityLabel(detail)
     }
 }
 
@@ -86,6 +106,11 @@ struct Snapshot: Decodable, Equatable {
     let state: State
     let active: Row?
     let rows: [Row]
+
+    var unlistedSession: Row? {
+        guard let active, !rows.contains(where: { $0.active && $0.name == active.name && $0.profile == active.profile }) else { return nil }
+        return active
+    }
     let disconnect: Bool
     let selectable: Bool
     let busy: Bool

@@ -2,7 +2,7 @@
 
 The accessory reads the named catalog and the existing user daemon once per second and when the menu opens. Opening it does not start the daemon. Select a saved profile to activate it and use Disconnect to stop the session. Quit leaves accepted work running. Manage [system tunnels](system-tunnel.md) through the CLI.
 
-Latency shows the most recent successful ping for the exact saved revision among the daemon's last 32 completed attempts. The date and time belong to the original check. Restarting the daemon clears this in-memory history. A missing measurement stays blank. Refresh never runs ping.
+Latency shows the most recent successful ping for the exact saved revision among the daemon's last 32 completed attempts. The checkmark identifies the running revision. Hover over a measured row or the connection summary for the original check time. If the running revision leaves the list, its captured name appears below the summary. Restarting the daemon clears this in-memory history. A missing measurement stays blank. Refresh never runs ping.
 
 ## Homebrew installation
 

@@ -9,13 +9,34 @@ precondition(job.failure(timedOut: true, status: 0) != nil)
 precondition(job.failure(timedOut: false, status: 1) != nil)
 precondition(job.failure(timedOut: false, status: 0) == nil)
 let app = NSApplication.shared
+let pin = Profile(id: "synthetic", revision: 1)
+let checked = Row(name: "office", profile: pin, active: true,
+                  latency: .init(elapsed_ms: 13, completed_at_ms: 1000))
+let missing = Row(name: "home", profile: Profile(id: "home", revision: 2), active: false, latency: nil)
+precondition(missing.title == "home")
+precondition(checked.title == "office\t13 ms", "Keep timestamps out of the primary menu")
+precondition(State.error.heading == "Moth · Failed")
+precondition(State.connecting.heading == "Moth · Connecting")
+let entry = NSMenuItem(title: checked.title, action: nil, keyEquivalent: "")
+checked.configure(entry, column: 154)
+precondition(entry.state == .on && entry.toolTip == checked.detail)
+precondition(checked.detail.contains("Last successful check: 13 ms"))
+precondition(entry.accessibilityLabel() == checked.detail)
+func snapshot(_ rows: [Row]) -> Snapshot {
+    Snapshot(version: 1, state: .connected, active: checked, rows: rows,
+             disconnect: true, selectable: true, busy: false, message: nil)
+}
+precondition(snapshot([missing, checked]).unlistedSession == nil)
+precondition(snapshot([missing]).unlistedSession == checked)
+let edited = Row(name: "office", profile: Profile(id: pin.id, revision: 2), active: false, latency: nil)
+precondition(snapshot([edited]).unlistedSession == checked && edited.title == "office")
 for name in [NSAppearance.Name.aqua, .darkAqua] {
     let appearance = NSAppearance(named: name)!
     var images = Set<Data>()
     appearance.performAsCurrentDrawingAppearance {
         for state in State.allCases {
             let icon = state.icon
-            precondition(icon.accessibilityDescription == "Moth, " + state.rawValue)
+            precondition(icon.accessibilityDescription == "Moth, " + state.label)
             let data = icon.tiffRepresentation!
             images.insert(data)
             if state == .connected || state == .disconnected {
@@ -94,11 +115,14 @@ if CommandLine.arguments.count == 3 {
                 return
             }
             guard !disconnect && step == 1 else { return }
+            precondition(menu.items.filter { $0.title == "office" }.count == 1)
+            precondition(menu.item(withTitle: "Open in Terminal")?.isEnabled == true)
+            precondition(menu.item(withTitle: "Quit Moth")?.keyEquivalent == "q")
             print("office"); fflush(stdout)
             step = 2
         }
         if header == "Moth · Connected" && menu.items.contains(where: {
-            $0.state == .on && $0.title.hasPrefix("home") && $0.title.contains(" ms · ")
+            $0.state == .on && $0.title.hasPrefix("home") && $0.title.hasSuffix(" ms") && $0.toolTip?.contains("Last successful check") == true
         }) {
             if !disconnect && step == 2 { app.terminate(nil) }
         }

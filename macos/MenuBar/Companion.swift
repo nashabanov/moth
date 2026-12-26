@@ -44,8 +44,8 @@ final class Companion: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func render() {
         let state = current?.state ?? .unavailable
         item.button?.image = state.icon
-        item.button?.toolTip = "Moth · " + state.rawValue
-        item.button?.setAccessibilityLabel("Moth, " + state.rawValue)
+        item.button?.toolTip = state.heading
+        item.button?.setAccessibilityLabel("Moth, " + state.label)
         menu.removeAllItems()
         @discardableResult
         func add(_ title: String, _ action: Selector? = nil, enabled: Bool = true) -> NSMenuItem {
@@ -54,18 +54,26 @@ final class Companion: NSObject, NSApplicationDelegate, NSMenuDelegate {
             entry.isEnabled = action != nil && enabled
             return entry
         }
-        add("Moth · " + state.rawValue)
-        if let active = current?.active { add(active.title) }
+        let header = add(state.heading)
+        if let active = current?.active {
+            header.toolTip = active.detail
+            header.setAccessibilityLabel(state.heading + ", " + active.detail)
+        }
+        if let session = current?.unlistedSession {
+            add("Running: " + session.name).toolTip = session.detail
+        }
         if let error = current?.message { add(error) }
         if let error = terminalError { add(error) }
         let idle = current?.busy == false && !submitting
         if let view = current {
             menu.addItem(.separator())
             if view.rows.isEmpty { add("No saved profiles") }
+            let font = NSFont.menuFont(ofSize: 0)
+            let widest = view.rows.map { ($0.name as NSString).size(withAttributes: [.font: font]).width }.max() ?? 0
+            let column = max(154, widest + 85)
             for row in view.rows {
                 let entry = add(row.title, #selector(activate(_:)), enabled: idle && view.selectable)
-                entry.representedObject = row.profile
-                entry.state = row.active ? .on : .off
+                row.configure(entry, column: column)
             }
         } else if bridge == nil {
             add("Retry Connection", #selector(reconnect))
