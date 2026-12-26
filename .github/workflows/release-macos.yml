@@ -117,6 +117,7 @@ jobs:
           set -euo pipefail
           export HOMEBREW_NO_AUTOREMOVE=1
           brew uninstall nashabanov/moth/moth nashabanov/moth/moth-menu
+          brew trust --formula nashabanov/moth/moth nashabanov/moth/moth-menu
           brew install ./bottles/*.bottle*.tar.gz
           bash tests/packaging/check-pour.sh "$(jq -r .version bottles/review.json)" --builder
       - uses: actions/upload-artifact@v4

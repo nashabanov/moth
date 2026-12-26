@@ -33,3 +33,7 @@ end
 build = jobs.fetch("bottles").fetch("steps").filter_map { |step| step["run"] }.join("\n")
 setup = build.index("brew install nashabanov/moth/moth-xray")
 abort "Install the upstream engine before bottling clients" unless setup && setup < build.index("brew install --build-bottle")
+pour = build.split("brew uninstall nashabanov/moth/moth nashabanov/moth/moth-menu").last
+abort "Restore formula trust after uninstall" unless pour.split("brew install ./bottles").first.include?(
+  "brew trust --formula nashabanov/moth/moth nashabanov/moth/moth-menu"
+)
