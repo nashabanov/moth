@@ -71,3 +71,71 @@ On the local Mac, unpacked both bottles into an isolated directory and used the 
 The signed-out repository showed Releases and no About description, URL or topics. Packages was absent from the returned sidebar. The API showed Issues and Projects enabled, Wiki and Discussions disabled. Leave settings to the [owner checklist](design.md#manual-github-settings-checklist--owner-approval-only).
 
 Registry failures and partial writes were simulated offline. No registry writes, anonymous pulls or package page checks were performed. Clean installation without Rust, default selection, bottle upgrade and removal in both orders, unmatched-target fallback, interactive permission prompts and GUI cold starts across different PATH values still need independent evidence. The hosted link-loss results cover only the stated triggers. Physical sleep, roaming, reboot and the full manual transition matrix remain unverified. **NO-GO for publication.**
+
+## Final presentation pass — 8a4c29b
+
+Product revision `8a4c29b79b2a05d9e3c7f9efa5427c9d5aeda6f1`. The follow-up evidence commit changes only this record and the task ledger. The candidate is a branch build. No tag, release, registry write, public tap update or repository setting change is part of this review.
+
+### Passed on this candidate
+
+- Local arm64 macOS 27.0.1 with the verified 26.11.9 engine above. Formatting, locked build, Clippy with warnings denied, 240 baseline tests, four installed-engine tests, seven Python helper contracts, five offline bottle tests, workflow assertions, actionlint, workspace boundaries, links and strict OpenSpec validation passed. See the [reproduction commands](../../../docs/development.md).
+- Initial rendering tests exposed an unstyled header, lost latency and truncated quit hint. TestBackend coverage includes 500 profiles, narrow layouts, Unicode, edited and removed revisions, pending checks, failures, missing measurements and monochrome selection. A first capture showed request time in one view and total time in the other. The dashboard now reads the same retained total as the menu via the existing passive poll. A mismatched completion second or revision suppresses the number. Ordinary status remains the fallback for an incompatible reply.
+- Built and checked both local archives with the commands in task 5.2. Ran `MOTH_TEST_TERMINAL=1 scripts/test-macos-menu.sh "$zip"` with the local test peers. Launch Services, Terminal launch and restoration, native checkmark, menu actions, shared-session switching and disconnect passed. The test accounted for origin requests before and after explicit checks and confirmed release of the listener and control socket. Native accessibility labels and icon appearances were checked programmatically. This does not establish a fresh permission prompt, denial or a spoken VoiceOver session.
+- Captured Ghostty and AppKit from a single private daemon, synthetic home, lab and office profiles and one explicit HTTPS check through the loopback peer. Both showed the same 15 ms total. Inspected both PNGs and disconnected. Re-rendered the existing AppKit vector mark at higher resolution. Verified all four badge images and destinations. Reviewed GitHub's returned README article and styles locally in WebKit at 375 and 820 pixels in light and dark themes. No horizontal overflow. The dashboard occupied 343 and 788 pixels respectively. The menu retained 249 pixels. Phone users may need to enlarge the terminal image.
+- Downloaded [macos-arm64](https://github.com/nashabanov/moth/actions/runs/51875939937), repeated both package checks, native smoke test and extracted CLI recovery drill. SOCKS5 and HTTP each drained three times with 11/11/11 daemon descriptors and passed late reply, peer stall and loss, engine and daemon loss, explicit recovery and teardown.
+
+| Actions artifact at 8a4c29b | SHA-256 |
+| --- | --- |
+| moth-0.1.1-macos-arm64.tar.gz | `0693c0829ad8252344799a77da7b58cc0f287f2629663986c29c7dd1373ac2ef` |
+| Moth-0.1.1-macos-arm64.zip | `510a2b7ddf5997cf7b0461ae96e3876dfa3c4e58663885b366b4d2cc2480587e` |
+
+### Local installation evidence at 8a4c29b
+
+On Apple silicon macOS 27.0.1 with Homebrew 7.0.20, extended the disposable menu-formula trial locally with the 0.1.0 formulas and e924067 checkout. Used one private catalog and one persistent loopback peer. Installed both old clients, replaced both opt targets with the candidate and then restored the old pair. Each CLI connected the original office profile, delivered a separate HTTPS receipt and stopped the daemon. Only 0.1.0 needed the explicit engine path. The earlier attempt that regenerated the peer invalidated its saved configuration. After fixing the fixture and a Ruby cleanup scope error, the full repeat verified removal. The normal formula fixture also passed menu-only launch, both removal orders, dependency replacement and the reinstalled CLI recovery drill.
+
+A second disposable prefix exercised real Homebrew installation commands using the same immutable Git revision and verified Xray ZIP via local URLs. The CLI used `--build-from-source`. For the menu, a synthetic Intel-only Ventura bottle entry with a nonexistent local URL exercised a missing target. Both receipts reported source builds of 8a4c29b. This was a nonstandard prefix with `--ignore-dependencies` and an explicit build-only path to the host Rust toolchain after the isolated builder could not find Cargo. It does not qualify clean dependency resolution. Homebrew automatically tapped core while inspecting Rust availability. Confirmed the new tap was unchanged and removed it after making the test copy.
+
+A fresh zsh login with only the test prefix and system bins found no Xray. Used an isolated editor and catalog, then up, status, ping and a separate curl request with a per-command SOCKS proxy. The controlled HTTPS origin observed both requests. lsof matched the listener to the keg-only engine. Down and daemon shutdown released the socket and listener. The tap URL, dependency provisioning and scripted editor are substitutions for an unmodified end-user installation.
+
+The fallback menu passed signature and Launch Services checks, native activation with a system-only PATH and independent receipts via `MOTH_TEST_HOMEBREW=1` in tests/menu/workflow.py. Both source clients passed the keg-only recovery drill. Removed menu first, confirmed CLI version and engine availability, removed CLI and engine and checked opt paths, command and helper absence. Removed the private prefix.
+
+### Hosted checks and staged bottle integrity
+
+[Push checks](https://github.com/nashabanov/moth/actions/runs/51875939951) and [full CI](https://github.com/nashabanov/moth/actions/runs/51875953613) passed. Coverage was 9,789 of 11,753 lines (83.29%). [Archive and bottle rehearsal](https://github.com/nashabanov/moth/actions/runs/51875939937) passed with draft and promote skipped. Homebrew 7.0.21, arm64_tahoe, rebuild 0, same candidate source and private tap HEAD. Both local pours and recovery trials passed on a builder with Rust.
+
+| Bottle | Cellar | SHA-256 |
+| --- | --- | --- |
+| moth | any_skip_relocation | `dd60ddbbc8663e33b94e3cd193e3ad2686462bd61dff5a51b0cd9b9d0b46f6c7` |
+| moth-menu | /opt/homebrew/Cellar | `eaf7a79f2660f56e9d378bb3806589dc071b2b013de078caffbbe2478fd07386` |
+
+Regenerated the downloaded OCI pair and verified review.json SHA-256 `5f115ff9e71e7953de14d22e5eb0d05d1f671aeaeee3ddb9a160a4b5fb29735f`. An incorrect review digest and an altered bottle each failed. Reversed the generated patch in a copy and compared all formula bytes. As in the previous trial, the extracted clients shared a private daemon in both orders, with exact generation reuse, origin receipts and drain for SOCKS5 and HTTP on the verified PATH.
+
+Homebrew 7.0.20 FormulaInstaller selection on arm64 macOS 27 with the staged patch resolved arm64_tahoe for both clients and suppressed pouring for explicit source. This was an offline decision check. The developer Ruby command reloaded global.rb with the ARM default prefix missing and initially inferred /Cellar. Restoring the standard /opt/homebrew default in that subprocess matched both tag digests. This does not establish a default pour or qualify a new target.
+
+### Interruption evidence
+
+[First dual-stack job](https://github.com/nashabanov/moth/actions/runs/51875956362/job/160383839886) on macOS 26.7.3 (25G342) passed two route replacements with baseline restoration. At 01:24:47 UTC the third trial completed direct controls and tunneled IPv4 TCP/UDP and IPv6 TCP. Before the third route mutation, the IPv6 UDP read timed out (ci_full_tunnel.py:422, rig.py:118, two-second deadline). The guest transcript ended after the matching IPv6 TCP receipt. No corresponding UDP receipt or completed restoration assertion was observed for that attempt. Cause unknown. The tunnel implementation and trial are unchanged since the earlier successful candidate. No deadline, retry, assertion or acceptance requirement was changed.
+
+### Earlier results that still apply
+
+The earlier missing-engine reproduction, cache controls, fault tests and offline registry failure simulations remain useful because the presentation pass changed no resolver, installer, uploader, ownership logic or protocol. They cannot establish final binary identity. Earlier hashes, route counts, package runs and screenshots remain historical. Repeat affected trials after any code, formula, target or packaging change.
+
+### Hardware and outstanding evidence
+
+No clean Apple silicon Mac or prepared guest without Rust was available. The hosted builder has Rust. Require both default pours from the exact reviewed pair, version and receipt checks, no Rust before or after, upgrade from 0.1.0, reinstall, profile continuity, independent removal, clean login and GUI first-use trials on the target. Repeat permission prompts and denial on a disposable account. Test sleep/wake, controlled Wi-Fi roaming and active reboot with independent observation per the [manual checklist](tasks.md#manual-regression-checklist). The earlier physical exemption applies to 0.1.0 only.
+
+### Publication or owner decisions
+
+A read-only environments query returned no configured environments. Require a reviewed main-only homebrew-packages environment and the [documented permissions](../../../docs/development.md#homebrew-bottle-review) before any registry operation. Builds have read access. Only protected promotion should have packages write, actions read and contents read. The branch manifest is not eligible for promotion. Require the exact approved main build ID and digest. Registry linkage, versions, visibility, unauthenticated downloads and clean installs from a staged tap require separate approval and actual publication. Promote both formulas together only after verification, then check the public tap. A partial upload must leave the prior pins intact.
+
+The public repository still has no About description, URL or topics. Issues and Projects are enabled. Wiki and Discussions are disabled. The [manual checklist](design.md#manual-github-settings-checklist--owner-approval-only) remains with the owner. No settings changed.
+
+### Inherited limits
+
+Keep Intel, full system routing on 27.0.1, competing VPNs, simultaneous worker and daemon loss, continuous isolation during route changes and notarized menu distribution outside verified claims. No new patch gate or waiver is proposed. Staged evidence cannot replace the remote RC, Gate A, stable tag checks or Gate B.
+
+### Freeze decision at 01:33 UTC, 2026-12-26
+
+The initial installation and single-route jobs passed. The [package rig](https://github.com/nashabanov/moth/actions/runs/51875959177) and [full retry](https://github.com/nashabanov/moth/actions/runs/51877262622) were still running when observation ended. Both controllers and the retry installation passed. The retry single-route job was queued. Neither running workflow is counted as a pass. Review the final results and investigate any repeated loss before clearing the freeze. No product regression has yet been confirmed.
+
+Hold merge pending review of the interrupted trial and both remaining workflows. Do not promote GHCR, change the public formulas, create the stable tag or publish the release. Separate owner decisions are required. No branch build authorizes any of those steps.

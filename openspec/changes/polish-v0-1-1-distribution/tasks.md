@@ -23,7 +23,7 @@ Implementation and branch CI approved. See [verification](verification.md) for m
 - [x] 3.2 Build both bottles and JSON in the staged tap following the [GHCR sequence](design.md#apple-silicon-bottles-and-ghcr--p0). Record exact Homebrew version, source and tap SHAs, OS target, rebuild number, Cellar requirements and checksums. Inspect the prebuilt Xray dependency and confirm it needs no Rust build.
 - [x] 3.3 Verify the OCI layout locally, including correct repository URL for the nonstandard tap name, descriptions, versions, package names, layer digests and manifest bindings. Test wrong revision, changed digest, missing approval, stale artifact, existing version and partial upload using fixtures only. Exercise rollback of proposed blocks in a disposable tap.
 - [ ] 3.4 On a clean Apple silicon Mac with Homebrew prerequisites but no Rust, Cargo, rustup, cached client kegs or credentials, pour each staged bottle. Check receipts for poured_from_bottle, capture selected binary versions and show no Rust installation before or after. Verify default selection with a local bottle fixture, then upgrade from 0.1.0, reinstall, uninstall in both orders and repeat first use. Check app signature, launch, paired helper and preserved shared dependency. A forced local pour alone cannot prove default GHCR selection.
-- [ ] 3.5 In a separate environment verify explicit `--build-from-source` and unmatched-target source fallback with build prerequisites. Reject tampered bottles as failed qualification. Record the reviewed artifact manifest, permissions, rollback rehearsal and unverified registry checks. Stop before package upload.
+- [x] 3.5 In a separate environment verify explicit `--build-from-source` and unmatched-target source fallback with build prerequisites. Reject tampered bottles as failed qualification. Record the reviewed artifact manifest, permissions, rollback rehearsal and unverified registry checks. Stop before package upload.
 
 ## 4. P0 — First use and public documentation
 
@@ -66,6 +66,10 @@ Stop on unknown ownership. Restore via the independent console and record inconc
 - [x] 7.2 Test native menu summary, historical measurements, active revision fallback and existing actions without new probes.
 - [x] 7.3 Refresh real synthetic previews, logo, badges, Homebrew commands and guides. Check links and release copy.
 - [ ] 7.4 Repeat available candidate checks and classify earlier evidence, outstanding hardware, approval dependencies and inherited limitations. Retain all original gates.
+
+### Freeze evidence
+
+The [8a4c29b record](verification.md#final-presentation-pass--8a4c29b) separates branch checks from earlier and publication-dependent results. Task 3.5 used an isolated prefix, the existing Rust compiler and a deliberately unmatched test bottle tag. It does not qualify clean default installs. Tasks 3.4, 5.3 and 5.4 retain the clean-host, stock installation and permission checks. Task 5.6 retains the physical matrix and interrupted trial record. Task 6.2 awaits the owner. No acceptance scope changed.
 
 ## Workflow follow-up
 
