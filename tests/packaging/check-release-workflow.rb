@@ -29,3 +29,7 @@ abort "Missing approval boundary" unless promote["environment"] == "homebrew-pac
     abort "#{name} unexpected for #{event}" unless matches == expected[%w[archive bottles draft promote].index(name)]
   end
 end
+# --build-bottle requires every unsatisfied dependency to have a bottle.
+build = jobs.fetch("bottles").fetch("steps").filter_map { |step| step["run"] }.join("\n")
+setup = build.index("brew install nashabanov/moth/moth-xray")
+abort "Install the upstream engine before bottling clients" unless setup && setup < build.index("brew install --build-bottle")

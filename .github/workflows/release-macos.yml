@@ -95,6 +95,10 @@ jobs:
           tap=$(brew --repository nashabanov/moth)
           bash scripts/stage-formulas.sh "$version"
           brew trust --formula nashabanov/moth/moth nashabanov/moth/moth-menu nashabanov/moth/moth-xray
+          # The keg contains the upstream binary. Satisfy this dependency before
+          # --build-bottle requires bottles for the remaining build inputs.
+          brew install nashabanov/moth/moth-xray
+          brew test nashabanov/moth/moth-xray
           mkdir bottles
           cd bottles
           for name in moth moth-menu; do
