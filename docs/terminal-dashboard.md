@@ -2,7 +2,13 @@
 
 Run `moth` in an interactive terminal. The highlight follows the cursor.
 The active marker follows the running profile revision. Editing or removing
-a saved profile leaves the running session intact.
+a saved profile leaves the running session intact. The `>` cursor and
+`[active]` marker remain visible without color. Set `NO_COLOR=1` for monochrome.
+
+The list shows the latest recorded HTTPS result and its age. Wide windows
+also show total elapsed time when the daemon retains a matching successful
+check. A blank duration means no matching measurement is available. Starting
+a new check leaves the previous result visible until the check finishes.
 
 | Key | Action |
 | --- | --- |

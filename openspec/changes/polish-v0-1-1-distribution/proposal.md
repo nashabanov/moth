@@ -11,6 +11,7 @@ Homebrew installs a qualified Xray, yet a clean CLI installation needs a PATH ad
 - P0. Lead with authentic product views or document missing captures. Consolidate installation, shorten compatibility, surface tunnel setup, record 0.1.0 as shipped and prepare user release copy.
 - P0. Qualify changes against the existing release gates. Limit operational corrections to demonstrated failures with regression tests.
 - P0. Build Apple silicon Homebrew bottles for moth and moth-menu inside the existing macOS release workflow. Stage verification without package writes. Require explicit owner approval for GHCR publication and verify clean installs without Rust. Retain source fallback and the CLI release archive.
+- P0. Polish the existing dashboard and native menu, preserving keyboard control, revision identity and passive observation. Refresh both real captures and include the short Homebrew recipe.
 - P1. Improve secondary presentation details and submit the manual About checklist for owner approval.
 
 See the [audit and design](design.md) and [prioritized verification tasks](tasks.md).

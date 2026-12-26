@@ -33,6 +33,12 @@ A first reader should identify the product, supported platform and first connect
 
 Use the existing fault categories across CLI, TUI, logs and menu where shown. Distinguish missing, failed version check, permission/spawn failure and daemon protocol uncertainty. Suggest checking the first PATH candidate or repairing moth-xray, verifying 26.11.9 and stopping the prior daemon with its matching client after inspecting state. Never echo user paths, input or subprocess output. Avoid blanket kill, automatic helper reinstall or claims that a timeout proves absence.
 
+### Final interface pass
+
+Keep the existing Ratatui view and keys. Use palette colors, text markers, emphasis and display-cell widths. Respect NO_COLOR. Use the existing passive status variant with retained menu measurements at the same cadence. Match successful local history by exact revision and completion second. Leave latency blank on mismatches and fall back to ordinary status on an incompatible reply. Keep prior checks separate from pending work. Drop secondary columns first on resize.
+
+Keep native menu items and checkmarks. Put the captured revision and original measurement time in the header tooltip and accessibility description, with a visible fallback for an absent or edited row. Keep the last successful duration in its own row and explain its age on inspection. No new polling, probes, IPC, persistence format or release gates.
+
 ### README and guides
 
 Exact opening copy
@@ -41,13 +47,12 @@ Exact opening copy
 >
 > An Xray client for macOS with a terminal dashboard, menu bar and system tunnel.
 >
-> Connect one app through a local proxy or route system traffic and DNS through the tunnel.
 
 1. Use that opening and present Apple silicon and Xray 26.11.9 early.
-2. Keep CI, Codecov and MIT. Prefer a plain latest-release link by installation over another badge.
-3. Show the real terminal dashboard followed by the smaller native menu. Use the existing moth drawn by `macos/MenuBar/Presentation.swift` in context. No tracked standalone image or screenshot was found. Avoid a new logo, hero art or animation.
+2. Keep only latest release, CI, Codecov and MIT badges.
+3. Show the real terminal dashboard followed by the smaller native menu. Use the existing moth drawn by `macos/MenuBar/Presentation.swift` in context. Reuse the tracked mark at 48–64 pixels and update both captures. Avoid a new logo, hero art or animation.
 4. Limit capabilities to named profiles, switching from shared clients, explicit HTTPS checks and local status/logs.
-5. Show one Homebrew CLI path. Keep the executable tap, trust and install block in `docs/installation.md` as the source of truth. Use a prominent one-click link to that section from README, alongside archive, source and menu links. Avoid maintaining a second full recipe.
+5. Show one Homebrew CLI path. Keep the executable tap, trust and install block in `docs/installation.md` as the source of truth. Mirror only those three commands in README. Link the full guide, archive, source and menu.
 6. Give a synthetic `moth edit` example with replacement and plaintext-storage warnings. Show `moth up office`, configure the app from the printed endpoint, `moth status`, `moth ping office`, clear the app proxy, then `moth down`. Explain local readiness versus HTTPS and app delivery. Link the optional administrator-approved `moth tunnel setup` path and dual-stack requirement here.
 7. Summarize VLESS and Trojan via share links or local JSON and link the existing table in `docs/profiles.md#share-link-compatibility`. Keep aliases, TLS, REALITY, none, Vision and limits there. Link evidence from Profiles. Distinguish tested tunnel builds 26.7.2/26.7.3 from local-only 27.0.1 and unverified Intel and physical transitions.
 8. Point to First connection, Troubleshooting, the user index and Changelog. Group contributor setup and ADR/OpenSpec links under development in the index. Mark 0.1.0 shipped in the roadmap with the release link. Preserve historical notes, ADRs, studies and changelog entries.
@@ -118,11 +123,11 @@ Read-only repository API on 2026-12-26 showed public visibility, empty descripti
 
 Use `docs/release-notes.md` as the editorial source, preserving the 0.1.0 record. Adapt only verified statements. Replace links with tag-pinned URLs and insert the verified draft digest only at an authorized publication review.
 
-> **What changed** — Matching Apple silicon Homebrew installations use prebuilt CLI and menu bottles without compiling Rust. Moth can find the separately installed Xray dependency without a shell export. Existing PATH selection still takes priority.
+> **What changed** — The dashboard and menu show retained verification times without running new checks. Moth can find the separately installed Xray dependency without a shell export. Existing PATH selection still takes priority.
 >
 > **Install or upgrade** — Follow the [installation guide](../../../docs/installation.md). Quit the menu, stop the daemon with the old client and upgrade installed formulas together. Repeat tunnel setup if enrolled.
 >
-> **Downloads** — Use Homebrew for bottles or request a source build with `--build-from-source`. For a standalone CLI choose `moth-0.1.1-macos-arm64.tar.gz` and its matching `.sha256`. Verify before extraction. Keep the CLI and helper together. Install the optional menu via Homebrew. GitHub source archives require a build.
+> **Downloads** — Use Homebrew or explicitly request a source build with `--build-from-source`. For a standalone CLI choose `moth-0.1.1-macos-arm64.tar.gz` and its matching `.sha256`. Verify before extraction. Keep the CLI and helper together. Install the optional menu via Homebrew. GitHub source archives require a build.
 >
 > **Requirements** — Apple silicon, macOS and Xray 26.11.9. Archive and source users supply Xray separately. System tunnels require dual-stack connectivity.
 >

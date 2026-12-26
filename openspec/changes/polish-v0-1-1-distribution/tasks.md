@@ -60,6 +60,13 @@ Stop on unknown ownership. Restore via the independent console and record inconc
 - [x] 6.1 Check whether native build number 2 improves package identification without changing the app identity. Verify the built plist and both signatures if adopted.
 - [ ] 6.2 Review the signed-out sidebar and [manual settings checklist](design.md#manual-github-settings-checklist--owner-approval-only) with the owner. Record discrepancies without changing settings.
 
+## 7. P0 — Final presentation and qualification
+
+- [x] 7.1 Test and polish dashboard hierarchy, revision-specific timing, compact layouts, selection, pending work, Unicode and monochrome operation.
+- [ ] 7.2 Test native menu summary, historical measurements, active revision fallback and existing actions without new probes.
+- [ ] 7.3 Refresh real synthetic previews, logo, badges, Homebrew commands and guides. Check links and release copy.
+- [ ] 7.4 Repeat available candidate checks and classify earlier evidence, outstanding hardware, approval dependencies and inherited limitations. Retain all original gates.
+
 ## Workflow follow-up
 
 - P0 before release, separately authorized. Repeat remote candidate installation and Gate A review. After a separately approved stable tag, verify the unmodified tap and source, tag CI, exact draft bytes against Actions, SHA-256, release links and two CLI assets only. Preserve menu artifacts in CI. Record Gate B separately. Missing mandatory evidence means NO-GO. Neither gate authorizes publication.

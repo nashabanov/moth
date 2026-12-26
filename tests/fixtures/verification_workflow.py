@@ -422,7 +422,8 @@ def pending_connections(root, stack):
         if switching:
             (root/"mode").write_text("ready")
             assert run(binary, "up", "office", env=env).returncode == 0
-            dashboard.expect(b"[active] office")
+            dashboard.expect(b"Connected to office")
+            dashboard.expect(b"[active]")
             (root/"mode").write_text("paused")
         dashboard.send(b"\r")
         deadline = time.monotonic() + 4

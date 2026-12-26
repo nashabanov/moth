@@ -18,6 +18,8 @@ use ratatui::{
     Frame, Terminal,
     backend::CrosstermBackend,
     layout::{Constraint, Layout},
+    style::{Color, Modifier, Style},
+    text::{Line, Span, Text},
     widgets::{List, ListState, Paragraph, Wrap},
 };
 use std::{
@@ -135,7 +137,8 @@ fn age(time: u64) -> String {
         Some(0) => "just now".into(),
         Some(s @ 1..60) => format!("{s}s ago"),
         Some(s @ 60..3600) => format!("{}m ago", s / 60),
-        Some(s) => format!("{}h ago", s / 3600),
+        Some(s @ 3600..86400) => format!("{}h ago", s / 3600),
+        Some(s) => format!("{}d ago", s / 86400),
         None => "time unknown".into(),
     }
 }
@@ -174,6 +177,7 @@ struct View {
     list: Selection,
     status: Option<Status>,
     offline: String,
+    monochrome: bool,
     profiles_loaded: bool,
     notice: String,
     searching: bool,
@@ -182,9 +186,133 @@ struct View {
     busy: bool,
     stopping: bool,
     ping: Option<Uuid>,
-    checks: Vec<(ProfileRef, CheckOutcome, u64)>,
+    checks: SavedChecks,
 }
+fn clipped(text: &str, width: usize) -> String {
+    let span = Span::raw(text);
+    if span.width() <= width {
+        return text.to_owned();
+    }
+    let mut result = String::new();
+    let mut used = 0;
+    for cluster in span.styled_graphemes(Style::default()) {
+        used += Span::raw(cluster.symbol).width();
+        if used >= width {
+            break;
+        }
+        result.push_str(cluster.symbol);
+    }
+    result.push('…');
+    result
+}
+
+fn shortcuts(hints: &str, width: usize) -> Text<'_> {
+    let mut lines = vec![];
+    let mut line = Line::default();
+    for group in hints.split("   ") {
+        if line.width() > 0 {
+            if line.width() + 3 + Span::raw(group).width() > width {
+                lines.push(std::mem::take(&mut line));
+            } else {
+                line.push_span("   ");
+            }
+        }
+        let key = if group.starts_with("↑/↓ j/k") {
+            "↑/↓ j/k"
+        } else if group == "moth tunnel down" {
+            group
+        } else {
+            group.split_once(' ').map_or(group, |(key, _)| key)
+        };
+        line.push_span(Span::styled(key, Modifier::BOLD));
+        line.push_span(&group[key.len()..]);
+    }
+    lines.push(line);
+    Text::from(lines)
+}
+
 impl View {
+    fn tone(&self, color: Color) -> Style {
+        if self.monochrome {
+            Style::default()
+        } else {
+            Style::default().fg(color)
+        }
+    }
+
+    fn profile_line(
+        &self,
+        name: &str,
+        pin: ProfileRef,
+        active: Option<ProfileRef>,
+        width: usize,
+    ) -> Line<'static> {
+        let marker = match active {
+            Some(a) if a == pin => "[active]",
+            Some(a) if a.id == pin.id => "[active · edited]",
+            _ => "",
+        };
+        let check = self.checks.iter().find(|(r, ..)| *r == pin);
+        let (label, style) = match check {
+            Some((_, CheckOutcome::Reachable, ..)) => ("Passed", self.tone(Color::Green)),
+            Some(_) => ("Failed", self.tone(Color::Red)),
+            None if self.list.cursor == Some(pin) => ("Unchecked", Style::default()),
+            None => ("Unchecked", Modifier::DIM.into()),
+        };
+        // Reserve two cells for the cursor. Keep the revision marker before secondary data.
+        let details = match width {
+            60.. => 33,
+            48.. => 21,
+            36.. => 11,
+            _ => 0,
+        };
+        let name_width = width
+            .saturating_sub(2 + details + (Span::raw(marker).width() + 2).max(10))
+            .clamp(4, 32);
+        let name = clipped(name, name_width);
+        let padding = name_width - Span::raw(&name).width();
+        let mut line = Line::from(name);
+        line.push_span(" ".repeat(padding + 2));
+        if !marker.is_empty() {
+            line.push_span(Span::styled(
+                marker,
+                self.tone(if active == Some(pin) {
+                    Color::Green
+                } else {
+                    Color::Yellow
+                }),
+            ));
+        }
+        if details == 0 {
+            return line;
+        }
+        line.push_span(" ".repeat(10usize.saturating_sub(Span::raw(marker).width()).max(2)));
+        line.push_span(Span::styled(label, style));
+        if let Some((_, outcome, ts)) = check {
+            if width >= 60 {
+                // History records seconds. Never attach a previous success to a
+                // failure, a different revision or a later history entry.
+                let ms = self
+                    .status
+                    .as_ref()
+                    .and_then(|s| s.menu.as_ref())
+                    .filter(|_| *outcome == CheckOutcome::Reachable)
+                    .and_then(|data| {
+                        data.measurements
+                            .iter()
+                            .find(|m| m.profile == pin && m.completed_at_ms / 1000 == ts / 1000)
+                    })
+                    .map(|m| format!("{} ms", m.elapsed_ms))
+                    .unwrap_or_default();
+                line.push_span(format!("  {ms:>10}"));
+            }
+            if width >= 48 {
+                line.push_span(Span::styled(format!("  {}", age(*ts)), Modifier::DIM));
+            }
+        }
+        line
+    }
+
     fn tunnel(&self) -> bool {
         self.status.as_ref().is_some_and(|s| s.tunnel)
     }
@@ -199,19 +327,13 @@ impl View {
         if let Some(status) = self.status.as_ref().filter(|s| s.phase == Phase::Connected)
             && let Some(endpoint) = status.endpoint.as_deref()
         {
-            let mut title = format!(
-                "Connected to {}",
-                status.name.as_deref().unwrap_or("session")
+            let title = clipped(
+                &format!(
+                    "Connected to {}",
+                    status.name.as_deref().unwrap_or("session")
+                ),
+                usize::from(area.width),
             );
-            let width = usize::from(area.width);
-            if ratatui::text::Line::from(title.as_str()).width() > width {
-                while ratatui::text::Line::from(title.as_str()).width() >= width
-                    && !title.is_empty()
-                {
-                    title.pop();
-                }
-                title.push('…');
-            }
             header = format!("{title}\n{endpoint}");
         }
         if self.profiles_loaded
@@ -263,6 +385,8 @@ impl View {
             "e Edit profiles   l Logs   d Disconnect   q Quit"
         } else if self.ping.is_some() {
             "Esc Cancel check   d Disconnect   l Logs   q Quit"
+        } else if area.width < 36 && !self.busy {
+            "Enter Connect   p Verify   d Stop   q Quit"
         } else if self.busy {
             "d Disconnect   l Logs   q Quit"
         } else {
@@ -285,13 +409,52 @@ impl View {
                 _ => self.notice.clone(),
             }
         };
+        let tone = match self.status.as_ref().map(|s| s.phase) {
+            Some(Phase::Connected) => self.tone(Color::Green),
+            Some(Phase::Failed) => self.tone(Color::Red),
+            Some(Phase::Disconnected) => Style::default(),
+            _ => self.tone(Color::Yellow),
+        };
+        let header = Text::from(
+            header
+                .lines()
+                .enumerate()
+                .map(|(i, line)| {
+                    if i == 0 {
+                        Line::styled(line, tone.add_modifier(Modifier::BOLD))
+                    } else if let Some((endpoint, warning)) = self
+                        .status
+                        .as_ref()
+                        .and_then(|s| s.endpoint.as_deref())
+                        .and_then(|e| line.strip_prefix(e).map(|rest| (e, rest)))
+                    {
+                        Line::from(vec![
+                            Span::styled(endpoint, Modifier::DIM),
+                            Span::styled(warning, self.tone(Color::Yellow)),
+                        ])
+                    } else {
+                        Line::styled(line, self.tone(Color::Yellow))
+                    }
+                })
+                .collect::<Vec<_>>(),
+        );
         let header = Paragraph::new(header).wrap(Wrap { trim: true });
-        let context = Paragraph::new(context).wrap(Wrap { trim: true });
-        let hints = Paragraph::new(hints).wrap(Wrap { trim: true });
+        let pending = self.status.as_ref().is_some_and(|s| {
+            s.switching_to.is_some()
+                || s.verification
+                    .as_ref()
+                    .is_some_and(|v| v.completed_at_ms.is_none())
+        });
+        let mut context = Paragraph::new(context).wrap(Wrap { trim: true });
+        if pending && !self.searching {
+            context = context.style(self.tone(Color::Yellow));
+        }
+        let hints = Paragraph::new(shortcuts(hints, area.width.into()));
         let rows =
             |p: &Paragraph<'_>| p.line_count(area.width).clamp(1, usize::from(area.height)) as u16;
+        let gap = u16::from(area.height >= 9 && self.logs.is_none());
         let layout = Layout::vertical([
-            Constraint::Length(rows(&header)),
+            Constraint::Length(rows(&header) + gap),
             Constraint::Min(1),
             Constraint::Length(rows(&context)),
             Constraint::Length(rows(&hints).min(3)),
@@ -322,30 +485,7 @@ impl View {
                 .list
                 .visible
                 .iter()
-                .map(|(name, p)| {
-                    let marker = match active {
-                        Some(a) if a == *p => "[active] ",
-                        Some(a) if a.id == p.id => "[active · edited] ",
-                        _ => "",
-                    };
-                    let checked = self
-                        .checks
-                        .iter()
-                        .find(|(r, _, _)| r == p)
-                        .map(|(_, outcome, ts)| {
-                            format!(
-                                "{} {}",
-                                if *outcome == CheckOutcome::Reachable {
-                                    "Passed"
-                                } else {
-                                    "Failed"
-                                },
-                                age(*ts)
-                            )
-                        })
-                        .unwrap_or_else(|| "Unchecked".into());
-                    format!("{marker}{name}  {checked}")
-                })
+                .map(|(name, p)| self.profile_line(name, *p, active, area.width.into()))
                 .collect::<Vec<_>>();
             let mut state = ListState::default().with_selected(
                 self.list
@@ -354,7 +494,9 @@ impl View {
                     .position(|r| Some(r.1) == self.list.cursor),
             );
             frame.render_stateful_widget(
-                List::new(lines).highlight_symbol("> "),
+                List::new(lines)
+                    .highlight_symbol("> ")
+                    .highlight_style(Modifier::REVERSED),
                 layout[1],
                 &mut state,
             );
@@ -378,7 +520,7 @@ impl View {
 }
 enum Update {
     State(ipc::Result<Status>),
-    Profiles(ClientResult<Vec<Row>>, Vec<(ProfileRef, CheckOutcome, u64)>),
+    Profiles(ClientResult<Vec<Row>>, SavedChecks),
     Activation(ipc::Result<Status>),
     Down(ipc::Result<Status>),
     Began(ipc::Result<Status>),
@@ -400,6 +542,8 @@ pub async fn run(mode: Mode, services: Services) -> ClientResult<Exit> {
 async fn run_inner(mode: Mode, services: Services) -> io::Result<Exit> {
     let mut screen = Screen::open()?;
     let mut view = View {
+        monochrome: std::env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty())
+            || std::env::var("TERM").as_deref() == Ok("dumb"),
         offline: "Reading session…".into(),
         ..Default::default()
     };
@@ -412,6 +556,9 @@ async fn run_inner(mode: Mode, services: Services) -> io::Result<Exit> {
     let mut admitting_ping = false;
     let mut cancel_on_admission = false;
     let mut interrupt = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())?;
+    // Use the existing passive status variant with retained timings. A legacy
+    // daemon may only support ordinary status. Fall back on the next poll.
+    let mut timed_status = true;
     let mut querying = false;
     let mut loading = false;
     let launch = services.launch;
@@ -433,7 +580,12 @@ async fn run_inner(mode: Mode, services: Services) -> io::Result<Exit> {
                 if !querying {
                     querying = true;
                     jobs.spawn(async move {
-                        Update::State(client::execute(Request::Status, launch).await)
+                        let request = if timed_status {
+                            Request::Menu
+                        } else {
+                            Request::Status
+                        };
+                        Update::State(client::execute(request, launch).await)
                     });
                 }
                 if !loading {
@@ -458,6 +610,9 @@ async fn run_inner(mode: Mode, services: Services) -> io::Result<Exit> {
                         match result {
                             Ok(s) => view.status = Some(s),
                             Err(e) => {
+                                if matches!(e, ipc::Error::InvalidFrame) {
+                                    timed_status = false;
+                                }
                                 view.status = None;
                                 view.offline = e.to_string();
                             }
@@ -480,17 +635,11 @@ async fn run_inner(mode: Mode, services: Services) -> io::Result<Exit> {
                     }
                     Update::Activation(result) => {
                         view.busy = false;
-                        view.notice = result
-                            .as_ref()
-                            .map(summary)
-                            .unwrap_or_else(|e| e.to_string());
+                        view.notice = result.err().map(|e| e.to_string()).unwrap_or_default();
                     }
                     Update::Down(result) => {
                         view.stopping = false;
-                        view.notice = result
-                            .as_ref()
-                            .map(summary)
-                            .unwrap_or_else(|e| e.to_string());
+                        view.notice = result.err().map(|e| e.to_string()).unwrap_or_default();
                     }
                     Update::Began(result) => {
                         admitting_ping = false;
@@ -705,6 +854,156 @@ mod tests {
     use super::*;
     use ratatui::backend::TestBackend;
     #[test]
+    fn pending_check_keeps_last_evidence_in_monochrome() {
+        let pin = ProfileRef {
+            id: Uuid::nil(),
+            revision: 1,
+        };
+        let mut status: Status = moth_core::lifecycle::Snapshot::default().into();
+        status.menu = Some(ipc::MenuData {
+            instance: Uuid::nil(),
+            measurements: vec![ipc::Measurement {
+                profile: pin,
+                elapsed_ms: 91,
+                completed_at_ms: 25,
+            }],
+        });
+        status.verification = Some(Verification {
+            attempt: Uuid::nil(),
+            profile: pin,
+            name: "office".into(),
+            elapsed_ms: 0,
+            completed_at_ms: None,
+            outcome: None,
+            failure: None,
+        });
+        let mut view = View {
+            monochrome: true,
+            status: Some(status),
+            ..Default::default()
+        };
+        view.list.refresh(vec![("office".into(), pin)]);
+        view.checks = vec![
+            (pin, CheckOutcome::Setup, 1000),
+            (pin, CheckOutcome::Reachable, 0),
+        ];
+        let mut terminal = Terminal::new(TestBackend::new(80, 12)).unwrap();
+        terminal.draw(|f| view.draw(f, &Mode::Dashboard)).unwrap();
+        let buf = terminal.backend().buffer();
+        let text = buf.content.iter().map(|c| c.symbol()).collect::<String>();
+        for word in [
+            "Disconnected",
+            "Checking office",
+            "Failed",
+            "ago",
+            "> office",
+        ] {
+            assert!(text.contains(word), "{text}");
+        }
+        assert!(!text.contains("91 ms"));
+        assert!(buf.content.iter().all(|c| c.fg == Color::Reset));
+        assert!(
+            buf.content
+                .iter()
+                .any(|c| c.modifier.contains(Modifier::REVERSED))
+        );
+        view.checks = vec![(pin, CheckOutcome::Reachable, 1000)];
+        let line = view.profile_line("office", pin, None, 80).to_string();
+        assert!(line.contains("Passed") && !line.contains(" ms"));
+    }
+
+    #[test]
+    fn large_catalog_keeps_cursor_and_compact_actions() {
+        let mut view = View::default();
+        view.list.refresh(
+            (0..500)
+                .map(|id| {
+                    (
+                        format!("p{id}"),
+                        ProfileRef {
+                            id: Uuid::from_u128(id),
+                            revision: 1,
+                        },
+                    )
+                })
+                .collect(),
+        );
+        view.list.navigate(499);
+        for width in [24, 80] {
+            let mut terminal = Terminal::new(TestBackend::new(width, 10)).unwrap();
+            terminal.draw(|f| view.draw(f, &Mode::Dashboard)).unwrap();
+            let text = terminal
+                .backend()
+                .buffer()
+                .content
+                .iter()
+                .map(|c| c.symbol())
+                .collect::<String>();
+            assert!(text.contains("> p499") && text.contains("q Quit"), "{text}");
+        }
+    }
+
+    #[test]
+    fn profile_columns_respect_revisions_and_terminal_cells() {
+        let pin = ProfileRef {
+            id: Uuid::nil(),
+            revision: 1,
+        };
+        let other = ProfileRef { revision: 2, ..pin };
+        let mut view = View::default();
+        view.list
+            .refresh(vec![("東京".repeat(40), other), ("office".into(), pin)]);
+        let mut status: Status = moth_core::lifecycle::Snapshot::default().into();
+        status.menu = Some(ipc::MenuData {
+            instance: Uuid::nil(),
+            measurements: vec![ipc::Measurement {
+                profile: pin,
+                elapsed_ms: 17,
+                completed_at_ms: 1250,
+            }],
+        });
+        view.status = Some(status);
+        view.checks = vec![(pin, CheckOutcome::Reachable, 1000)];
+        let mut terminal = Terminal::new(TestBackend::new(72, 12)).unwrap();
+        terminal.draw(|f| view.draw(f, &Mode::Dashboard)).unwrap();
+        let buf = terminal.backend().buffer();
+        let text = buf.content.iter().map(|c| c.symbol()).collect::<String>();
+        assert!(
+            text.contains("17 ms") && text.contains("Unchecked") && text.contains('…'),
+            "{text}"
+        );
+        assert_eq!(text.matches("17 ms").count(), 1);
+        view.checks[0].2 = 2000;
+        assert!(
+            !view
+                .profile_line("office", pin, None, 72)
+                .to_string()
+                .contains("17 ms")
+        );
+    }
+
+    #[test]
+    fn dashboard_emphasizes_state_and_keys_without_coloring_secondary_text() {
+        let view = View {
+            status: Some(
+                moth_core::lifecycle::Snapshot {
+                    phase: Phase::Connected,
+                    ..Default::default()
+                }
+                .into(),
+            ),
+            ..Default::default()
+        };
+        let mut terminal = Terminal::new(TestBackend::new(80, 12)).unwrap();
+        terminal.draw(|f| view.draw(f, &Mode::Dashboard)).unwrap();
+        let buf = terminal.backend().buffer();
+        let text = buf.content.iter().map(|c| c.symbol()).collect::<String>();
+        assert!(text.contains("No saved profiles") && text.contains("e Edit profiles"));
+        assert_eq!(buf[(0, 0)].fg, Color::Green);
+        assert!(buf[(0, 11)].modifier.contains(Modifier::BOLD));
+    }
+
+    #[test]
     fn tunnel_dashboard_directs_disconnect_to_cli() {
         let mut status: Status = moth_core::lifecycle::Snapshot::default().into();
         status.phase = Phase::Connected;
@@ -830,7 +1129,13 @@ mod tests {
                 .collect::<Vec<_>>()
                 .join("\n");
             if width >= 40 {
-                for text in ["127.0.0.1:21080", "> home", "[active] office", "q Quit"] {
+                assert!(
+                    rows.lines()
+                        .any(|row| row.trim_start().starts_with("office ")
+                            && row.contains("[active]")),
+                    "{rows}"
+                );
+                for text in ["127.0.0.1:21080", "> home", "q Quit"] {
                     assert!(rows.contains(text), "{rows}");
                 }
             } else {
