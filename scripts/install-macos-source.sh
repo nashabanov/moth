@@ -1,6 +1,7 @@
 #!/bin/sh
 # Install a matched pair from the current checkout into a fresh Cargo root.
 set -eu
+unset MOTH_PACKAGE_XRAY
 prefix=${1:?pass a new Cargo installation root}
 if [ -e "$prefix" ] || [ -L "$prefix" ]; then
     echo "Choose a new installation root for this build." >&2

@@ -20,10 +20,11 @@ application or set up a system tunnel for traffic and DNS.
 
 ## Develop and verify
 
+- [Contributing](../CONTRIBUTING.md) covers the change workflow.
 - [Architecture](architecture.md) describes process ownership and links to the [decision records](architecture.md#architectural-decisions).
 - [Development](development.md) covers builds, tests, coverage and [menu verification](menu-testing.md).
 - [Specifications](../openspec/specs/README.md) map requirements to implementation tests and acceptance evidence.
 - [Share-link evidence](share-link-matrix.md) and [platform studies](research.md) document tested combinations and limits.
-- [Product scope](baseline.md), [roadmap](roadmap.md) and [0.1.0 release notes](release-notes.md) separate current behavior from release plans.
+- [Product scope](baseline.md), [roadmap](roadmap.md) and [release notes](release-notes.md) separate current behavior from release plans.
 
-[Project overview](../README.md) · [Contributing](../CONTRIBUTING.md) · [Changelog](../CHANGELOG.md)
+[Project overview](../README.md) · [Changelog](../CHANGELOG.md)

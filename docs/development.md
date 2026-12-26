@@ -54,8 +54,66 @@ describe the builds and fixtures used for earlier measurements.
 
 Build the CLI and its tunnel helper together with `scripts/build-macos-tunnel.sh`. This builds the release helper first and embeds its SHA-256 in the CLI. Keep both executables in the same directory. Use `scripts/build-macos-tunnel.sh debug` for the debug profile.
 
-See [menu testing](menu-testing.md) for the internal ZIP and Homebrew fixture. For a local CLI archive use a fresh output directory and run `scripts/package-macos.sh dist` followed by `sh tests/packaging/cli-release.sh dist 0.1.0`. The tag workflow attaches only the CLI tarball and checksum to a draft.
+See [menu testing](menu-testing.md) for the internal ZIP and Homebrew fixture. For a local CLI archive use a fresh output directory and run `scripts/package-macos.sh dist` followed by `sh tests/packaging/cli-release.sh dist 0.1.1`. The tag workflow attaches only the CLI tarball and checksum to a draft.
 
 ## Proxy crash trial
 
 On a disposable local runtime with the installed-engine prerequisites, run `python3 -B tests/fixtures/release_recovery.py target/debug/moth` after building, or supply the unpacked CLI path. The fixture interrupts its own peer and kills its own daemon. It checks independent delivery, process exit, listener reuse and snapshot cleanup for SOCKS5 and HTTP. It does not exercise the system tunnel.
+
+## Homebrew bottle review
+
+Use the existing [macOS release workflow](../.github/workflows/release-macos.yml).
+A push to `release/v*` or manual **build** rehearses the archives and two arm64 Tahoe bottles without a tag,
+draft or registry write. Use a reviewed, pushed source commit. The builder stages
+both formulas in its own tap and records that SHA in their source pins. The
+public tap stays at its previous pins until a separate reviewed update.
+`moth-xray` already installs the checksum-verified upstream binary.
+
+1. Run `python3 -B tests/packaging/bottles.py` and
+   `ruby tests/packaging/check-release-workflow.rb`. Check candidate CI and the
+   isolated package rig separately. Inspect `homebrew-arm64` from the successful
+   workflow run. Record run and artifact IDs, Homebrew version, OS, source SHA,
+   bottle JSON and SHA-256 of `review.json`. Check the generated `tap.patch`
+   changes only the two client recipes, including their common revision,
+   version, GHCR root and hashes. Verify the patch on a disposable checkout.
+2. Reproduce the review digest with
+   `python3 scripts/bottles.py DIR SHA VERSION RUN_ID APPROVED_SHA256` in a
+   fresh artifact directory. The script constructs Homebrew OCI layouts locally
+   and verifies the receipts. No application container is built. Compare an
+   independent rebuild, including files, architecture, signatures, dependencies
+   and embedded helper hash. Explain any byte differences before approval.
+3. On a disposable Apple silicon Mac with Homebrew, command line tools and no
+   Rust installation, record the initial package inventory. Ensure no Moth kegs,
+   Xray on PATH, cached client bottles or registry credentials. Stage the reviewed
+   tap in a disposable prefix matching the builder. Install the two verified
+   local bottle files, then run `bash tests/packaging/check-pour.sh 0.1.1 --clean`
+   from this checkout with Python 3, jq and OpenSSL available. Confirm that
+   neither Rust nor Cargo was installed. Exercise first launch through Launch
+   Services, isolated profiles, reinstall, upgrade from 0.1.0 and removal in
+   both orders. Inspect the remaining client after each removal. In a separate
+   environment test explicit source builds and an unmatched bottle target.
+   The hosted builder already has Rust and cannot establish this clean-host result.
+4. **Package approval is separate from build, tag and release approval.**
+   Before promotion the owner must restrict the GitHub environment
+   `homebrew-packages` to main and configure required review. Do not dispatch
+   without those protections. Only the owner may select **promote** on main
+   with the exact successful build run ID and approved review digest at the
+   same SHA. This job alone needs packages write, actions read and contents
+   read. It uses the short-lived workflow token. It checks both target versions
+   before uploading and verifies their registry digests. No personal token or
+   tap write is required.
+5. Check both package pages under `ghcr.io/nashabanov/moth` for repository
+   linkage, description, license, version and source revision. Get explicit
+   approval before changing visibility. Verify anonymous pulls and default
+   Homebrew selection from the proposed tap in a fresh environment. Repeat
+   the clean-host checks. Only then review a separate commit applying both
+   formula updates together. Recheck the public tap. A stable release still
+   requires its own CI, draft byte comparison, CLI-only downloads and review.
+
+If either upload or check fails, stop and retain the prior tap. Record any
+partial upload. Never overwrite a version. After rollout, revert the bottle
+blocks to restore source installation, or revert both recipes together if the
+source is faulty. Existing installations require explicit replacement with a
+verified pair following the [rollback instructions](installation.md#upgrade-or-reinstall).
+Retain published digests. Rebuild under a new bottle rebuild number and repeat
+review before any retry.

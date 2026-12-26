@@ -9,6 +9,7 @@ else
     cp "$1"/*.tar.gz "$1"/*.sha256 "$out/"
 fi
 license="$PWD/LICENSE"
+links="$PWD/scripts/check-doc-links.py"
 cd "$out"
 set -- moth-*-macos-arm64.tar.gz
 test "$#" -eq 1
@@ -20,6 +21,7 @@ if ! printf '%s  %s\n' "${digest%% *}" "$archive" | cmp -s - "$archive.sha256"; 
 fi
 tar -xzf "$archive"
 bundle=${archive%.tar.gz}
+python3 "$links" "$bundle"
 cmp "$license" "$bundle/LICENSE"
 test -x "$bundle/moth"
 test -x "$bundle/moth-tunnel-helper"

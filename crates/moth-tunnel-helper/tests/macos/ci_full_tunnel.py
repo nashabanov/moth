@@ -211,7 +211,10 @@ def route_replacement(directory, interface, status):
 
 def profile_environment(directory):
     engine = os.environ.get("MOTH_RIG_ENGINE_DIR", os.environ["RUNNER_TEMP"])
-    env = dict(os.environ, PATH=engine + ":" + os.environ["PATH"],
+    path = engine + ":" + os.environ["PATH"]
+    if engine.endswith("/opt/moth-xray/bin"):
+        path = "/usr/bin:/bin:/usr/sbin:/sbin"
+    env = dict(os.environ, PATH=path,
                MOTH_CATALOG_DIR=str(directory / "catalog"), MOTH_RUNTIME_DIR=str(directory / "run"),
                SSL_CERT_FILE=str(Path("fixture-ca.pem").resolve()), TERM="xterm")
     named_profile(env, directory, Path("fixture-leaf.sha256").read_text().strip())

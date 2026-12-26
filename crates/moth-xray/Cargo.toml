@@ -4,6 +4,10 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
+authors.workspace = true
+repository.workspace = true
+readme = false
+description = "Xray validation and process supervision for Moth"
 
 [dependencies]
 base64.workspace = true

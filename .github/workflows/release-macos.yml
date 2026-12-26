@@ -1,12 +1,27 @@
 name: Prepare macOS release
 on:
   push:
+    branches: ['release/v*']
     tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      mode:
+        type: choice
+        options: [build, promote]
+        default: build
+        required: true
+      run:
+        description: Reviewed successful build run ID (promotion only)
+        type: string
+      digest:
+        description: Approved SHA-256 of review.json (promotion only)
+        type: string
 permissions:
   contents: read
 
 jobs:
   archive:
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch' && inputs.mode == 'build'
     runs-on: macos-26
     timeout-minutes: 30
     steps:
@@ -15,7 +30,11 @@ jobs:
           persist-credentials: false
       - name: Resolve package version for a candidate or stable tag
         run: |
-          version=${GITHUB_REF_NAME#v}
+          if [[ "$GITHUB_REF_TYPE" != tag ]]; then
+            version=$(cargo metadata --locked --no-deps --format-version 1 | jq -r '.packages[] | select(.name=="moth") | .version')
+          else
+            version=${GITHUB_REF_NAME#v}
+          fi
           if [[ "$version" =~ ^([0-9]+\.[0-9]+\.[0-9]+)-rc\.[0-9]+$ ]]; then
             version=${BASH_REMATCH[1]}
           fi
@@ -35,8 +54,8 @@ jobs:
           path: dist/*
 
   draft:
-    if: "!contains(github.ref_name, '-rc.')"
-    needs: archive
+    if: "github.event_name == 'push' && github.ref_type == 'tag' && !contains(github.ref_name, '-rc.')"
+    needs: [archive, bottles]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -49,3 +68,102 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --draft --generate-notes "dist/moth-${GITHUB_REF_NAME#v}-macos-arm64.tar.gz"{,.sha256}
+
+  bottles:
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch' && inputs.mode == 'build'
+    runs-on: macos-26
+    timeout-minutes: 45
+    env:
+      HOMEBREW_DEVELOPER: '1'
+      HOMEBREW_NO_AUTO_UPDATE: '1'
+      HOMEBREW_NO_INSTALL_CLEANUP: '1'
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Build both kegs at the checkout revision
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = arm64
+          test "$(brew --prefix)" = /opt/homebrew
+          brew --version
+          version=$(cargo metadata --locked --no-deps --format-version 1 | jq -r '.packages[] | select(.name=="moth") | .version')
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            test "${GITHUB_REF_NAME%%-rc.*}" = "v$version"
+          fi
+          brew tap nashabanov/moth "$GITHUB_WORKSPACE"
+          tap=$(brew --repository nashabanov/moth)
+          bash scripts/stage-formulas.sh "$version"
+          brew trust --formula nashabanov/moth/moth nashabanov/moth/moth-menu nashabanov/moth/moth-xray
+          mkdir bottles
+          cd bottles
+          for name in moth moth-menu; do
+            formula=nashabanov/moth/$name
+            brew install --build-bottle "$formula"
+            brew test "$formula"
+            brew bottle --json --root-url=https://ghcr.io/v2/nashabanov/moth "$formula"
+          done
+          brew bottle --merge --write --no-commit ./*.bottle.json
+          git -C "$tap" diff -- Formula > tap.patch
+          test -s tap.patch
+          digest=$(python3 ../scripts/bottles.py . "$GITHUB_SHA" "$version" "$GITHUB_RUN_ID")
+          echo "Review SHA-256 $digest" >> "$GITHUB_STEP_SUMMARY"
+      - name: Pour the exact local bottles on the disposable builder
+        run: |
+          set -euo pipefail
+          export HOMEBREW_NO_AUTOREMOVE=1
+          brew uninstall nashabanov/moth/moth nashabanov/moth/moth-menu
+          brew install ./bottles/*.bottle*.tar.gz
+          bash tests/packaging/check-pour.sh "$(jq -r .version bottles/review.json)" --builder
+      - uses: actions/upload-artifact@v4
+        id: kegs
+        with:
+          name: homebrew-arm64
+          if-no-files-found: error
+          path: |
+            bottles/*.bottle.*
+            bottles/review.json
+            bottles/tap.patch
+      - run: echo "Bottle artifact ${{ steps.kegs.outputs.artifact-id }}" >> "$GITHUB_STEP_SUMMARY"
+
+  promote:
+    if: github.event_name == 'workflow_dispatch' && inputs.mode == 'promote' && github.ref == 'refs/heads/main' && github.actor == github.repository_owner
+    runs-on: ubuntu-latest
+    environment: homebrew-packages
+    concurrency: moth-ghcr
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+      packages: write
+    env:
+      RUN: ${{ inputs.run }}
+      APPROVED: ${{ inputs.digest }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Require an approved build from this exact main revision
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$RUN" =~ ^[0-9]+$ && "$APPROVED" =~ ^[0-9a-f]{64}$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN" | jq -e \
+            '.head_sha == env.GITHUB_SHA and .head_repository.full_name == env.GITHUB_REPOSITORY and
+             .path == ".github/workflows/release-macos.yml" and .conclusion == "success" and
+             (.event == "push" or .event == "workflow_dispatch")' >/dev/null
+          gh run download "$RUN" -n homebrew-arm64 -D bottles
+          version=$(cargo metadata --locked --no-deps --format-version 1 | jq -r '.packages[] | select(.name=="moth") | .version')
+          python3 scripts/bottles.py bottles "$GITHUB_SHA" "$version" "$RUN" "$APPROVED"
+          command -v skopeo || sudo apt-get install -y skopeo
+      - name: Publish only new reviewed Homebrew versions
+        env:
+          REGISTRY_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          export REGISTRY_AUTH_FILE="$RUNNER_TEMP/registry-auth.json"
+          trap 'rm -f "$REGISTRY_AUTH_FILE"' EXIT
+          printf '%s' "$REGISTRY_TOKEN" | skopeo login --username "$GITHUB_ACTOR" --password-stdin ghcr.io
+          unset REGISTRY_TOKEN
+          bash scripts/publish-bottles.sh bottles

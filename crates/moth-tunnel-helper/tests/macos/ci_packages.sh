@@ -9,18 +9,6 @@ cd "$repo"
 export HOMEBREW_NO_AUTO_UPDATE=1
 # Exercise the exact public source revision with a private copy of this tap.
 export HOMEBREW_NO_INSTALL_CLEANUP=1
-candidate=$(python3 - <<'PYTHON'
-import re
-from pathlib import Path
-
-pins = []
-for name in ("moth", "moth-menu"):
-    text = Path(f"Formula/{name}.rb").read_text()
-    pins.append(re.search(r'^  url "https://github\.com/nashabanov/moth\.git", revision: "([a-f0-9]{40})"$', text, re.M)[1])
-assert pins[0] == pins[1]
-print(pins[0])
-PYTHON
-)
 git clone -q --no-local "$repo" "$work/tap"
 verify_source() {
     local cache
@@ -37,9 +25,15 @@ seed_stale_tag() {
     git -C "$cache" tag -f v0.1.0 HEAD
 }
 brew tap nashabanov/moth "$work/tap"
+# Stage the actual checkout even while the public tap still points to the prior release.
+candidate=$(git -C "$repo" rev-parse HEAD)
+version=$(cargo metadata --locked --format-version 1 --no-deps | python3 -c 'import json,sys; print(next(p["version"] for p in json.load(sys.stdin)["packages"] if p["name"]=="moth"))')
+bash scripts/stage-formulas.sh "$version"
 brew trust --formula nashabanov/moth/moth-menu nashabanov/moth/moth nashabanov/moth/moth-xray
 scripts/build-macos-tunnel.sh debug
 old_cli="$repo/target/debug/moth"
+test "$("$old_cli" --version)" = "moth $version"
+[[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
 directory=/Library/PrivilegedHelperTools/org.moth.tunnel
 plist=/Library/LaunchDaemons/org.moth.tunnel.plist
 absent() {
@@ -83,8 +77,8 @@ for channel in homebrew archive cargo; do
         archive)
             scripts/package-macos.sh "$work/assets"
             sh tests/packaging/macos-archive.sh "$work/assets"
-            tar -xzf "$work/assets/moth-0.1.0-macos-arm64.tar.gz" -C "$work"
-            cli="$work/moth-0.1.0-macos-arm64/moth"
+            tar -xzf "$work/assets/moth-${version}-macos-arm64.tar.gz" -C "$work"
+            cli="$work/moth-${version}-macos-arm64/moth"
             engine=$RUNNER_TEMP ;;
         cargo)
             scripts/install-macos-source.sh "$work/cargo"
@@ -151,8 +145,8 @@ for channel in homebrew archive cargo; do
             brew test nashabanov/moth/moth
             "$work/launch" "$app" ;;
         archive)
-            rm -r "$work/moth-0.1.0-macos-arm64"
-            tar -xzf "$work/assets/moth-0.1.0-macos-arm64.tar.gz" -C "$work" ;;
+            rm -r "$work/moth-${version}-macos-arm64"
+            tar -xzf "$work/assets/moth-${version}-macos-arm64.tar.gz" -C "$work" ;;
         cargo)
             if scripts/install-macos-source.sh "$work/cargo"; then exit 1; fi
             cargo uninstall --root "$work/cargo" moth moth-tunnel-helper
@@ -175,7 +169,7 @@ for channel in homebrew archive cargo; do
             test ! -e "$prefix/opt/moth-xray"
             test ! -L "$prefix/opt/moth-xray"
             test ! -e "$prefix/Cellar/moth-xray" ;;
-        archive) rm -r "$work/moth-0.1.0-macos-arm64" ;;
+        archive) rm -r "$work/moth-${version}-macos-arm64" ;;
         cargo) cargo uninstall --root "$work/reinstall" moth moth-tunnel-helper ;;
     esac
     test ! -e "$cli"

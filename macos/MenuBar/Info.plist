@@ -6,7 +6,7 @@
     <key>CFBundleIdentifier</key><string>com.github.nashabanov.moth.menu</string>
     <key>CFBundleName</key><string>Moth</string>
     <key>CFBundlePackageType</key><string>APPL</string>
-    <key>CFBundleVersion</key><string>1</string>
+    <key>CFBundleVersion</key><string>2</string>
     <key>LSUIElement</key><true/>
     <key>NSAppleEventsUsageDescription</key><string>Open the interactive Moth dashboard in Terminal.</string>
 </dict>

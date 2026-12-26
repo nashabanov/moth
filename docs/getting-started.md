@@ -5,15 +5,10 @@ For system traffic and DNS, follow the [tunnel guide](system-tunnel.md) after sa
 
 ## Check the installation
 
-[Install the CLI](installation.md), then run these commands from the shell you will use to connect.
-
-```sh
-moth --version
-xray version
-```
-
-Check that the first Xray on PATH is 26.11.9. The daemon inherits its launch environment.
-If you changed PATH with a daemon already running, see [troubleshooting](troubleshooting.md#common-problems).
+[Install the CLI](installation.md) and run `moth --version`. Homebrew users with
+0.1.1 can proceed directly. For archive and source builds, confirm `xray version`
+reports 26.11.9. The daemon keeps its launch environment until you
+[stop it](commands.md#stop-the-daemon).
 
 ## Save a profile
 

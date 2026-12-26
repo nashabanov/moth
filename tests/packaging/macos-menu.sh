@@ -22,6 +22,7 @@ app="$stage/Moth.app"
 bin="$app/Contents/MacOS"
 plist="$app/Contents/Info.plist"
 cmp LICENSE "$app/Contents/Resources/LICENSE"
+test "$(plutil -extract CFBundleVersion raw "$plist")" = 2
 test "$(plutil -extract LSUIElement raw "$plist")" = true
 test "$(plutil -extract CFBundleExecutable raw "$plist")" = MothMenu
 test -x "$bin/MothMenu"

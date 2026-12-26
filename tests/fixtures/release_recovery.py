@@ -47,6 +47,12 @@ def trial(binary, root, stack, protocol):
     env = dict(os.environ, MOTH_CATALOG_DIR=str(root / "catalog"), TERM="xterm",
                MOTH_RUNTIME_DIR=str(runtime), TMPDIR=str(root), SSL_CERT_FILE=str(root / "ca.pem"),
                VISUAL=shlex.join([sys.executable, str(editor)]), DOC=doc)
+    if os.environ.get("MOTH_TEST_KEG_ONLY") == "1":
+        # Keep the qualified peer on the harness PATH only.
+        override = root / "bin"
+        override.mkdir()
+        env["PATH"] = str(override) + ":/usr/bin:/bin:/usr/sbin:/sbin"
+        assert not shutil.which("xray", path=env["PATH"])
     edit = Terminal(binary, ["edit"], env)
     stack.callback(edit.close)
     assert edit.child.wait(timeout=8) == 0
@@ -88,6 +94,19 @@ def trial(binary, root, stack, protocol):
     generation = state()["generation"]
     origin = peers["office"]
     verify("office")
+    if os.environ.get("MOTH_TEST_KEG_ONLY") == "1":
+        # A newly installed PATH engine takes precedence only on the next launch.
+        candidate = override / "xray"
+        candidate.write_text("#!/bin/sh\necho Xray 0.0.0\n")
+        candidate.chmod(0o700)
+        cli("up", "home", code=1)
+        assert state()["generation"] == generation and state()["phase"] == "connected"
+        verify("office")
+        candidate.unlink()
+        cli("up", "home")
+        verify("home")
+        cli("up", "office")
+        generation = state()["generation"]
     # Keep the origin reachable while the remote Xray process stops responding.
     origin.peer_process.send_signal(signal.SIGSTOP)
     try:

@@ -13,7 +13,9 @@ source = root/"source"
 
 def install_checkout(source, name, revision: false)
   path = source/"Formula/#{name}.rb"
-  contents = path.read
+  # Stage the workspace version without advertising it in the public tap.
+  version = (source/"Cargo.toml").read.match(/^version = "([^"]+)"/)[1]
+  contents = path.read.sub(/^  version ".*"$/, %(  version "#{version}"))
   # Simulate the next packaging revision without publishing another source tag.
   contents = contents.sub("  desc ", "  revision 1\n  desc ") if revision
   formula = Formulary.from_contents(name, path, contents)
@@ -28,6 +30,8 @@ def install_checkout(source, name, revision: false)
     abort "Unexpected public command" if formula.bin.exist?
     app = formula.opt_libexec/"Moth.app"
     system("/usr/bin/codesign", "--verify", "--deep", "--strict", app.to_s, exception: true)
+    directory = IO.popen(["plutil", "-extract", "MothXrayDirectory", "raw", (app/"Contents/Info.plist").to_s], &:read).strip
+    abort "Wrong engine directory" unless directory == (HOMEBREW_PREFIX/"opt/moth-xray/bin").to_s
     abort "Wrong version" unless IO.popen([(app/"Contents/MacOS/moth").to_s, "--version"], &:read).strip == "moth #{formula.version}"
   end
   keg
@@ -50,6 +54,7 @@ def install_engine(source, archive)
   abort "Engine should be keg-only" unless engine.keg_only? && !(HOMEBREW_PREFIX/"bin/xray").exist?
   abort "Unexpected Xray version" unless IO.popen([(engine.opt_bin/"xray").to_s, "version"], &:read).start_with?("Xray #{engine.version} ")
   puts "Pinned Xray verified"
+  # Only the peer harness uses this path. The tested daemon gets a clean PATH.
   ENV["PATH"] = "#{engine.opt_bin}:#{ENV.fetch("PATH")}"
   keg
 end
@@ -81,7 +86,7 @@ system(command.to_s, "--version", exception: true)
 
 if engine
   def qualify(binary)
-    system("python3", "-B", "tests/fixtures/release_recovery.py", binary.to_s, exception: true)
+    system({"MOTH_TEST_KEG_ONLY" => "1"}, "python3", "-B", "tests/fixtures/release_recovery.py", binary.to_s, exception: true)
   end
 
   qualify(command)

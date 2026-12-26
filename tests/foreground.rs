@@ -250,8 +250,7 @@ fn failure(mode: &str, stage: &str) {
         decoy.join().unwrap();
     }
     if mode == "missing" {
-        let expected =
-            "Could not find the Xray executable. Put the supported Xray executable on PATH.";
+        let expected = "Could not find the Xray executable. Install Xray 26.11.9 on PATH or reinstall the moth-xray formula.";
         let log = f.command().args(["logs", "fixture"]).output().unwrap();
         assert!(log.status.success());
         let history = String::from_utf8(log.stdout).unwrap();
@@ -286,7 +285,7 @@ fn failure(mode: &str, stage: &str) {
 }
 #[test]
 fn unsupported_version() {
-    failure("unsupported", "xray version");
+    failure("unsupported", "first Xray on PATH");
 }
 #[test]
 fn validation_timeout() {

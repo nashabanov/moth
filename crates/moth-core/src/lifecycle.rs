@@ -146,16 +146,16 @@ impl Fault {
                 "A destination check is already in progress. Use moth status and retry after it completes."
             }
             Self::InvalidConfig => {
-                "Could not prepare the profile configuration. Check the file and the supported Xray JSON fields in the README."
+                "Could not prepare the profile configuration. Check the file and the supported Xray JSON fields in docs/profiles.md."
             }
             Self::MissingBinary => {
-                "Could not find the Xray executable. Put the supported Xray executable on PATH."
+                "Could not find the Xray executable. Install Xray 26.11.9 on PATH or reinstall the moth-xray formula."
             }
             Self::DiscoveryTimeout => {
                 "Engine discovery timed out. Check that the config directory and executable are locally accessible."
             }
             Self::UnsupportedVersion => {
-                "Could not verify the Xray version. Check that xray version reports Xray 26.11.9."
+                "Could not verify the Xray version. Expected 26.11.9. Check the first Xray on PATH with xray version or verify moth-xray. Restart the daemon after changing PATH."
             }
             Self::Validation => {
                 "The Xray configuration check did not pass. Check the config locally with xray run -test -config PATH."

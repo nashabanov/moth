@@ -7,7 +7,7 @@
 The tag workflow keeps the ad hoc signed menu ZIP and its SHA-256 file in the CI artifact. Only the CLI archive and checksum go into the release draft. For an internal browser trial, download both menu files from the same test build. Install Xray separately. If Safari expands the ZIP automatically, leave the app closed and recover the original ZIP from Trash. Check the original archive before using the app. In the download directory substitute the test version and use a fresh extraction directory.
 
 ```sh
-zip=Moth-0.1.0-macos-arm64.zip
+zip=Moth-0.1.1-macos-arm64.zip
 digest=$(shasum -a 256 < "$zip") &&
   printf '%s  %s\n' "${digest%% *}" "$zip" | cmp - "$zip.sha256" &&
   mkdir Moth-install &&
@@ -23,10 +23,10 @@ From the checkout root on Apple silicon, use the version in Cargo.toml. The tag 
 
 ```sh
 scripts/build-macos-menu.sh --dist dist
-tests/packaging/menu-release.sh dist 0.1.0
+tests/packaging/menu-release.sh dist 0.1.1
 ```
 
-The check compares the checksum with the exact archive before extraction, verifies both ad hoc signatures, architecture and version, and confirms that a modified copy fails verification. Run `MOTH_TEST_HOMEBREW=1 scripts/test-macos-menu.sh dist/Moth-0.1.0-macos-arm64.zip` to exercise this archive through Launch Services with two loopback peers. Supply the actual release filename.
+The check compares the checksum with the exact archive before extraction, verifies both ad hoc signatures, architecture and version, and confirms that a modified copy fails verification. Run `MOTH_TEST_HOMEBREW=1 scripts/test-macos-menu.sh dist/Moth-0.1.1-macos-arm64.zip` to exercise this archive through Launch Services with two loopback peers. Supply the actual release filename.
 
 ## Local verification
 

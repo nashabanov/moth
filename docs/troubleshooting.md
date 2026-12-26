@@ -31,7 +31,7 @@ If a session worker exits unexpectedly, the daemon checks its process group and 
 | Symptom | Next check |
 | --- | --- |
 | Connected but requests fail | Confirm the app uses the reported endpoint. Run `moth ping NAME` for a fresh HTTPS check. Compare the timestamp with `moth logs NAME`. A failed check can also mean the check destination is inaccessible. |
-| Missing or incompatible Xray | Check `command -v xray` and `xray version`. Put the qualified keg first on PATH. Stop the previous daemon and start from that shell. |
+| Missing or incompatible Xray | Check `command -v xray`. If found, check `xray version` for 26.11.9. An incompatible first executable takes priority over Homebrew. Otherwise [check the keg](installation.md#homebrew) and repair a missing dependency with `brew reinstall nashabanov/moth/moth-xray`. Archive and source CLIs need Xray on PATH. Stop the old daemon with its matching client before restarting from the corrected shell. |
 | Older daemon or menu | Use the matching client to drain the old session before restarting. Do not replace files under a live daemon. |
 | Cleanup incomplete | Read `moth status --json` and inspect outstanding resources. Once the conflict is resolved, retry `moth down` for a proxy, `moth tunnel down` for a tunnel or `moth daemon down` for shutdown. A successful status read can still report a failed session. |
 | Tunnel setup or uninstall outcome unknown | Keep the CLI and helper together. Inspect `launchctl print system/org.moth.tunnel`, the job plist and protected directory. Have the administrator match any registered image to the known installation. Only after confirming ownership, retry the same operation once with the matching CLI. Stop on ambiguity or repeated failure. |

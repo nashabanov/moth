@@ -29,6 +29,12 @@ jobs:
           cargo fmt --check
           cargo fmt --all --check
 
+      - name: Check release packaging offline
+        run: |
+          python3 scripts/check-doc-links.py
+          python3 -B tests/packaging/bottles.py
+          ruby tests/packaging/check-release-workflow.rb
+
       - name: Test helper receipt validation
         run: python3 -B -m unittest discover -s crates/moth-tunnel-helper/tests/macos
 

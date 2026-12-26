@@ -1,5 +1,5 @@
 class MothXray < Formula
-  desc "External Xray engine qualified for Moth on Apple silicon"
+  desc "Xray engine for Moth on Apple silicon"
   homepage "https://github.com/XTLS/Xray-core"
   url "https://github.com/XTLS/Xray-core/releases/download/v26.11.9/Xray-macos-arm64-v8a.zip"
   version "26.11.9"

@@ -23,7 +23,15 @@ def check(metadata):
     packages = {package["name"]: package for package in metadata["packages"]}
     if packages.keys() != ALLOWED.keys():
         yield "Update the workspace dependency policy for added or removed members."
+        return
     for name, package in packages.items():
+        if package["publish"] != []:
+            yield f"{name} must inherit publish = false."
+        for field in ("version", "license", "repository", "authors"):
+            if not package[field] or package[field] != packages["moth"][field]:
+                yield f"{name} must share the workspace {field}."
+        if not package["description"]:
+            yield f"{name} needs a package description."
         for dep in package["dependencies"]:
             if dep["kind"] == "dev":
                 continue

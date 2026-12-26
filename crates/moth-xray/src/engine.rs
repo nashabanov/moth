@@ -28,9 +28,21 @@ type Gate = (
     tokio::sync::oneshot::Receiver<()>,
 );
 fn executable() -> Result<PathBuf, Fault> {
-    let paths = std::env::var_os("PATH").ok_or(Fault::MissingBinary)?;
-    std::env::split_paths(&paths)
+    resolve_xray(
+        std::env::var_os("PATH").as_deref(),
+        option_env!("MOTH_PACKAGE_XRAY").map(Path::new),
+    )
+}
+
+fn resolve_xray(
+    paths: Option<&std::ffi::OsStr>,
+    packaged: Option<&Path>,
+) -> Result<PathBuf, Fault> {
+    paths
+        .into_iter()
+        .flat_map(std::env::split_paths)
         .map(|dir| dir.join("xray"))
+        .chain(packaged.filter(|p| p.is_absolute()).map(Path::to_owned))
         .find_map(|p| {
             let m = p.metadata().ok()?;
             (m.is_file() && m.permissions().mode() & 0o111 != 0)

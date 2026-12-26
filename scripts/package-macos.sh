@@ -1,6 +1,7 @@
 #!/bin/sh
 # Run from the tagged workspace root on the native release builder.
 set -eu
+unset MOTH_PACKAGE_XRAY
 out=${1:?pass an output directory}
 if [ "$(uname -sm)" != "Darwin arm64" ]; then
     echo "The qualified release builder requires Apple silicon and macOS." >&2
@@ -22,6 +23,7 @@ mkdir "$stage/$bundle/docs"
 for guide in installation getting-started usage commands terminal-dashboard diagnostics system-tunnel troubleshooting profiles menu-bar; do
     cp "docs/$guide.md" "$stage/$bundle/docs/"
 done
+cp -R docs/images "$stage/$bundle/docs/"
 cp LICENSE CHANGELOG.md "$stage/$bundle/"
 # Keep daily use and recovery offline. Point repository-only guides at the release.
 sed -e "s|(docs/README.md)|(https://github.com/nashabanov/moth/blob/v$version/docs/README.md)|g" \

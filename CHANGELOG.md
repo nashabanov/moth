@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.1 (unreleased)
+
+- Homebrew builds look for the installed moth-xray dependency when PATH has no executable Xray. An earlier incompatible Xray still fails validation.
+- Startup guidance covers engine installation, version checks and profile configuration.
+- The README now shows the dashboard and menu. Installation instructions distinguish Homebrew, archive and source builds.
+- The release workflow stages Apple silicon bottles for both clients for separate review.
+
 ## 0.1.0 (2026-12-26)
 
 ### Added

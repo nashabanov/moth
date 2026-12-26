@@ -11,17 +11,24 @@ Run `moth tunnel setup` as the user who will connect. Setup requests administrat
 ## Readiness
 
 Use a [saved profile](profiles.md) on a network with working IPv4 and IPv6.
-The profile's `tunnel_dns` selects the resolver.
+The profile's `tunnel_dns` selects the resolver. If you have no saved profile,
+[create one first](getting-started.md#save-a-profile).
 
 ```sh
 moth tunnel up office
 moth status --json
 ```
 
-`moth tunnel up NAME` starts the pinned Xray 26.11.9 profile, verifies its outbound connection to the profile resolver and requests both IPv4 and IPv6 routes. Moth checks the system resolver, route ownership and HTTPS delivery to `connectivitycheck.gstatic.com/generate_204` over both address families before reporting readiness. These checks repeat during a session. Look for
-`"tunnel": true` to identify a tunnel session. Check the phase separately.
+Confirm `"tunnel": true` and `"phase": "connected"` together. Open a page
+in an application without a proxy override to verify your path.
+
+`moth tunnel up NAME` starts the pinned Xray 26.11.9 profile, verifies its outbound connection to the profile resolver and requests both IPv4 and IPv6 routes. Moth checks the system resolver, route ownership and HTTPS delivery to `connectivitycheck.gstatic.com/generate_204` over both address families before reporting readiness. These checks repeat during a session.
 
 ## Disconnect and remove
+
+```sh
+moth tunnel down
+```
 
 `moth tunnel down` cancels startup or disconnects and waits for cleanup. If another runtime owns the tunnel, run the command in the original runtime. An older helper may require `moth tunnel setup` to confirm inactivity. After an interrupted uninstall, repeat setup to restore admission or repeat uninstall to finish removal.
 Check ordinary connectivity afterwards. The helper stays installed across

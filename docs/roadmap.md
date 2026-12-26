@@ -12,7 +12,7 @@ This is the authoritative product direction. [Current OpenSpec capabilities](../
 
 ## v0.1.0 — Foundation and release stabilization
 
-**Goal** — Release the existing macOS client with trustworthy status, accountable cleanup and reproducible installation. Feature freeze is in effect.
+[Released on December 26, 2026](https://github.com/nashabanov/moth/releases/tag/v0.1.0) · [Changelog](../CHANGELOG.md)
 
 **Implemented**
 
@@ -21,11 +21,11 @@ This is the authoritative product direction. [Current OpenSpec capabilities](../
 - Shared per-user daemon, explicit start and shutdown, versioned status, CLI, inline selection, TUI, bounded logs, actionable errors and explicit HTTPS ping for active or isolated revisions. Local readiness and remote evidence remain distinct.
 - CLI-managed system tunnel with enrolled helper, route and DNS ownership and ongoing forwarding checks. The optional AppKit menu observes shared state, switches proxies, shows retained latency and opens the TUI. See [tunnel](../openspec/specs/macos-system-vpn/spec.md) and [menu](../openspec/specs/macos-menu-bar/spec.md).
 
-**Release qualification** — The [0.1.0 rehearsal](../openspec/changes/archive/2026-12-25-prepare-v0-1-0-release/verification.md#stable-tag-rehearsal) verified public Homebrew and source installs, the CLI archive, menu, helper recovery and removal. The temporary tag and draft were removed without publication. Recheck the final commit, install sources and draft bytes before shipping. Physical sleep, Wi-Fi roaming and active reboot remain unverified. See the [decision record](../openspec/changes/archive/2026-12-25-prepare-v0-1-0-release/release.md).
+The [qualification record](../openspec/changes/archive/2026-12-25-prepare-v0-1-0-release/release.md) documents the earlier rehearsal. See [known limitations](troubleshooting.md#known-limitations) for current platform coverage.
 
-**Non-goals and explicitly deferred work** — No new protocols, subscriptions, diagnostic workspace, automatic reconnection, policy routing or new GUI. The menu ZIP stays internal to CI. Public ZIP distribution and notarization are deferred.
+## v0.1.1 — Distribution and repository polish
 
-**Completion** — No unresolved P0, verified recovery and removal, green candidate CI, tested documentation, recorded limits, successful tagged installs and matching release bytes and checksums.
+**In progress** — Simplify Homebrew engine discovery, prepare Apple silicon bottles for both clients, and improve first-use documentation and package metadata. Keep archive and source installation available. Public bottle distribution requires separate verification and approval.
 
 ## v0.2.0 — Profiles, subscriptions and connectivity compatibility
 

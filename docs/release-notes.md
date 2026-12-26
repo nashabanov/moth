@@ -1,3 +1,30 @@
+# Moth 0.1.1 (unreleased)
+
+Homebrew builds can find Xray without a manual PATH export. An existing Xray
+on PATH still takes priority. Startup errors now explain how to check the engine.
+
+### Installation and upgrade
+
+Follow the [Homebrew instructions](installation.md#homebrew) for the CLI and
+[optional menu](menu-bar.md#homebrew-installation). Quit the menu and stop the
+daemon with the old client before upgrading. Keep the CLI and helper together.
+Repeat `moth tunnel setup` if enrolled.
+
+### Downloads
+
+The CLI archive is `moth-0.1.1-macos-arm64.tar.gz`. Download its matching
+`.sha256` file and [verify it before extraction](installation.md#cli-archive).
+[Source builds](installation.md#source) remain available.
+
+### Requirements and limitations
+
+Use an Apple silicon Mac and Xray 26.11.9. Archive and source users supply Xray
+separately. The system tunnel requires IPv4 and IPv6. Check the
+[platform limits](troubleshooting.md#known-limitations) before using it.
+Moth does not reconnect automatically.
+
+---
+
 # Moth 0.1.0
 
 Moth brings named Xray profiles to the macOS terminal and menu bar. Start a local proxy, check a profile with an HTTPS request, or set up a system tunnel from the CLI.

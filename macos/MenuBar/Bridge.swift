@@ -24,7 +24,12 @@ final class Bridge {
         process.standardOutput = output
         process.standardError = FileHandle.nullDevice
         var environment = ProcessInfo.processInfo.environment
-        environment["PATH"] = (environment["PATH"] ?? "/usr/bin:/bin") + ":/opt/homebrew/opt/moth-xray/bin:/usr/local/opt/moth-xray/bin:/opt/homebrew/bin:/usr/local/bin"
+        var path = environment["PATH"] ?? "/usr/bin:/bin"
+        if let directory = Bundle.main.object(forInfoDictionaryKey: "MothXrayDirectory") as? String {
+            path += ":" + directory
+        }
+        // Keep legacy search locations after the formula's own dependency.
+        environment["PATH"] = path + ":/opt/homebrew/opt/moth-xray/bin:/usr/local/opt/moth-xray/bin:/opt/homebrew/bin:/usr/local/bin"
         process.environment = environment
         process.terminationHandler = { [weak self] _ in
             self?.stopped.signal()

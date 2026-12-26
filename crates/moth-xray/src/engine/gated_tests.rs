@@ -95,10 +95,14 @@ impl Fixture {
         let (ack, preflighted) = oneshot::channel();
         let (allow, permission) = oneshot::channel();
         let mut gate = Some((ack, permission));
-        let exe = self.0.join("xray");
+        let preferred = self.0.clone();
+        let fallback = self.0.join("fallback");
         let controller = Controller::with_runner(move |input, effects| {
-            let exe = exe.clone();
-            run_with_executable(input, effects, gate.take(), move || Ok(exe))
+            let paths = preferred.clone();
+            let package = fallback.clone();
+            run_with_executable(input, effects, gate.take(), move || {
+                resolve_xray(Some(paths.as_os_str()), Some(&package))
+            })
         });
         (controller, input, preflighted, allow)
     }
@@ -261,4 +265,92 @@ async fn ownership_requires_both_listener_and_accepted_socket_records() {
         timeout(WAIT, observed).await.unwrap().unwrap(),
         [Ok(false), Err(Fault::EndpointConflict), Ok(true)]
     );
+}
+
+#[test]
+fn packaged_engine_follows_opt_between_attempts() {
+    use std::os::unix::fs::symlink;
+    let prefix = Fixture::new();
+    let opt = prefix.0.join("opt");
+    let packaged = opt.join("xray");
+    let resolve = || resolve_xray(None, Some(&packaged));
+    assert_eq!(resolve(), Err(Fault::MissingBinary));
+    for keg in [Fixture::new(), Fixture::new()] {
+        symlink(&keg.0, &opt).unwrap();
+        assert_eq!(resolve(), Ok(keg.0.join("xray").canonicalize().unwrap()));
+        std::fs::remove_file(&opt).unwrap();
+        assert_eq!(resolve(), Err(Fault::MissingBinary));
+    }
+}
+
+#[test]
+fn path_candidates_precede_package_and_skip_unusable_entries() {
+    let bad = Fixture::new();
+    let first = Fixture::new();
+    let last = Fixture::new();
+    let package = last.0.join("xray");
+    let paths = std::env::join_paths([&bad.0, &first.0, &first.0, &last.0]).unwrap();
+    let resolve = || resolve_xray(Some(&paths), Some(&package));
+    let expected = first.0.join("xray").canonicalize().unwrap();
+    let invalid = bad.0.join("xray");
+    std::fs::set_permissions(&invalid, std::fs::Permissions::from_mode(0o600)).unwrap();
+    assert_eq!(resolve(), Ok(expected.clone()));
+    std::fs::remove_file(&invalid).unwrap();
+    std::fs::create_dir(&invalid).unwrap();
+    assert_eq!(resolve(), Ok(expected));
+    assert_eq!(
+        resolve_xray(Some(bad.0.as_os_str()), None),
+        Err(Fault::MissingBinary)
+    );
+    assert_eq!(
+        resolve_xray(None, Some(Path::new("xray"))),
+        Err(Fault::MissingBinary)
+    );
+    for paths in ["", "relative-missing-dir"] {
+        assert_eq!(
+            resolve_xray(Some(paths.as_ref()), Some(&package)),
+            Ok(package.canonicalize().unwrap())
+        );
+    }
+}
+
+#[tokio::test]
+async fn selected_engine_cannot_be_substituted_after_preflight() {
+    let fixture = Fixture::new();
+    std::fs::copy(fixture.0.join("xray"), fixture.0.join("fallback")).unwrap();
+    let reservation = tokio::net::TcpSocket::new_v4().unwrap();
+    reservation.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let (controller, input, preflighted, allow) =
+        fixture.runner(reservation.local_addr().unwrap().port(), "socks");
+    let up = controller.start(input);
+    timeout(WAIT, preflighted).await.unwrap().unwrap();
+    drop(reservation);
+    std::fs::remove_file(fixture.0.join("xray")).unwrap();
+    allow.send(()).unwrap();
+    assert_eq!(timeout(WAIT, up).await.unwrap().unwrap(), Err(Fault::Spawn));
+    assert!(controller.status().owned.is_empty());
+    assert!(!fixture.0.join("launched").exists());
+}
+
+#[tokio::test]
+async fn rejected_path_engine_never_reaches_packaged_fallback() {
+    for probe in [
+        "echo Xray 1.0",
+        "echo invalid",
+        "exit 1",
+        "exec /bin/sleep 15",
+    ] {
+        let fixture = Fixture::new();
+        let path = fixture.0.join("xray");
+        std::fs::copy(&path, fixture.0.join("fallback")).unwrap();
+        std::fs::write(&path, format!("#!/bin/sh\n{probe}\n")).unwrap();
+        let (controller, input, ready, _allow) = fixture.runner(1080, "socks");
+        let result = timeout(Duration::from_secs(9), controller.start(input))
+            .await
+            .unwrap();
+        assert_eq!(result.unwrap(), Err(Fault::UnsupportedVersion));
+        assert!(ready.await.is_err());
+        assert!(!fixture.0.join("validated").exists());
+        assert!(controller.status().owned.is_empty());
+    }
 }

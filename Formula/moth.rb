@@ -1,5 +1,5 @@
 class Moth < Formula
-  desc "Terminal client for local proxies and system tunnels on macOS"
+  desc "Xray client for macOS with a terminal dashboard and system tunnel"
   homepage "https://github.com/nashabanov/moth"
   url "https://github.com/nashabanov/moth.git", revision: "e9240673bcda36795672f0e02e859e12e4a4bd4d"
   version "0.1.0"
@@ -12,6 +12,7 @@ class Moth < Formula
   depends_on "nashabanov/moth/moth-xray"
 
   def install
+    ENV["MOTH_PACKAGE_XRAY"] = (HOMEBREW_PREFIX/"opt/moth-xray/bin/xray").to_s
     ENV["CARGO_TARGET_DIR"] = buildpath/"target"
     system "scripts/build-macos-tunnel.sh"
     bin.install "target/release/moth", "target/release/moth-tunnel-helper"
@@ -19,15 +20,17 @@ class Moth < Formula
 
   def caveats
     <<~EOS
-      Put the qualified Xray on PATH before starting Moth:
-        export PATH="#{Formula["nashabanov/moth/moth-xray"].opt_bin}:$PATH"
-      Run moth tunnel setup as the connecting user after install or upgrade.
-      Run moth tunnel uninstall before removing this formula.
+      Run moth edit to save a profile. Xray on PATH takes priority over moth-xray.
+      #{"For 0.1.0, add #{HOMEBREW_PREFIX}/opt/moth-xray/bin to PATH first." if version.to_s == "0.1.0"}
+      Stop the daemon with the old client before upgrading.
+      For system tunnels, run moth tunnel setup after installation or upgrade.
+      If enrolled, run moth tunnel uninstall before removing the CLI.
     EOS
   end
 
   test do
     assert_match version.to_s, shell_output("#{bin}/moth --version") unless build.head?
+    assert_path_exists bin/"moth-tunnel-helper"
     assert_match "setup", shell_output("#{bin}/moth tunnel --help")
   end
 end

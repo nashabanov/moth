@@ -30,7 +30,7 @@ scripts/build-macos-menu.sh
 open target/Moth.app
 ```
 
-The script prints the bundle path and writes an ad hoc signed local ZIP alongside it. Use the printed location if Cargo uses a custom target directory. Copy Moth.app to Applications for manual launch. The companion adds Homebrew's moth-xray and bin directories under /opt/homebrew and /usr/local to its inherited PATH. No login item is installed.
+The script prints the bundle path and writes an ad hoc signed local ZIP alongside it. Use the printed location if Cargo uses a custom target directory. Copy Moth.app to Applications for manual launch. The companion checks inherited PATH first, then its formula dependency when packaged, then the legacy Homebrew locations under /opt/homebrew and /usr/local. A daemon already running keeps its original environment. No login item is installed.
 
 **Open in Terminal** starts the bundled TUI in a new Terminal.app session. Allow Terminal automation when macOS asks. If denied, check System Settings → Privacy & Security → Automation or run `moth` in a terminal. After a launch timeout, check for an existing window before retrying.
 

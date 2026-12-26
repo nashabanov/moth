@@ -7,6 +7,7 @@ case "$mode" in
     --dist) dist=${2:?pass a distribution directory} ;;
     *) echo 'Usage: build-macos-menu.sh [--local | --app-only | --dist DIRECTORY]' >&2; exit 2 ;;
 esac
+if [ "$mode" != --app-only ]; then unset MOTH_PACKAGE_XRAY; fi
 cargo build --locked --release -p moth
 metadata=$(cargo metadata --no-deps --format-version 1 --locked)
 out=$(printf '%s' "$metadata" | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')
@@ -19,6 +20,9 @@ bin="$app/Contents/MacOS"
 mkdir -p "$bin" "$app/Contents/Resources"
 cp LICENSE "$app/Contents/Resources/"
 cp macos/MenuBar/Info.plist "$app/Contents/"
+if [ -n "${MOTH_PACKAGE_XRAY:-}" ]; then
+    plutil -insert MothXrayDirectory -string "$(dirname "$MOTH_PACKAGE_XRAY")" "$app/Contents/Info.plist"
+fi
 plutil -insert CFBundleShortVersionString -string "$version" "$app/Contents/Info.plist"
 install -m 755 "$out/release/moth" "$bin/moth"
 swiftc -O -module-cache-path "$out/swift-modules" macos/MenuBar/*.swift -o "$bin/MothMenu"

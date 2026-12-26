@@ -451,6 +451,9 @@ fn release_removes_only_unlocked_private_dns_artifacts() {
     file.lock().unwrap();
     assert!(probe.release().is_err());
     assert!(path.exists());
+    // A concurrent test can fork while this descriptor is open. Release the
+    // fixture lock explicitly instead of waiting for the child to exec.
+    file.unlock().unwrap();
     drop(file);
     probe.release().unwrap();
     assert!(!dir.path().exists());

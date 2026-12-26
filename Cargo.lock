@@ -781,7 +781,7 @@ dependencies = [
 
 [[package]]
 name = "moth"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "clap",
  "libc",
@@ -803,7 +803,7 @@ dependencies = [
 
 [[package]]
 name = "moth-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "serde",
  "tokio",
@@ -813,7 +813,7 @@ dependencies = [
 
 [[package]]
 name = "moth-daemon"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "libc",
  "moth-core",
@@ -828,7 +828,7 @@ dependencies = [
 
 [[package]]
 name = "moth-profiles"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "base64 0.22.1",
  "libc",
@@ -846,7 +846,7 @@ dependencies = [
 
 [[package]]
 name = "moth-transport"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "libc",
  "moth-core",
@@ -861,7 +861,7 @@ dependencies = [
 
 [[package]]
 name = "moth-tui"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "crossterm",
  "moth-core",
@@ -874,7 +874,7 @@ dependencies = [
 
 [[package]]
 name = "moth-tunnel-helper"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "cc",
  "ipnet",
@@ -884,14 +884,14 @@ dependencies = [
 
 [[package]]
 name = "moth-user-paths"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "libc",
 ]
 
 [[package]]
 name = "moth-xray"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "base64 0.22.1",
  "cc",

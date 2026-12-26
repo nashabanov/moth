@@ -315,3 +315,8 @@ fn worker_loss_during_drain_preserves_failure_and_late_acquisitions() {
     m.observe(g, Event::Released(Resource::Worker));
     assert!(m.status().owned.is_empty());
 }
+
+#[test]
+fn invalid_config_links_to_the_profile_guide() {
+    assert!(Fault::InvalidConfig.guidance().contains("docs/profiles.md"));
+}
