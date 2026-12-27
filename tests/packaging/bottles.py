@@ -33,6 +33,27 @@ class Bottles(unittest.TestCase):
             (self.root / filename.replace("tar.gz", "json")).write_text(
                 json.dumps({f"nashabanov/moth/{name}": data}))
 
+    def test_candidate_tap_cannot_reuse_published_bottles(self):
+        tap = self.root / "tap"
+        (tap / "Formula").mkdir(parents=True)
+        for name in ("moth", "moth-menu"):
+            recipe = (SCRIPT.parents[1] / "Formula" / f"{name}.rb").read_text()
+            self.assertIn("  bottle do", recipe)
+            (tap / "Formula" / f"{name}.rb").write_text(recipe)
+        subprocess.run(["git", "init", "-q", str(tap)], check=True)
+        subprocess.run(["git", "-C", str(tap), "-c", "user.name=Test", "-c",
+                        "user.email=test@example.invalid", "commit", "-qm", "test", "--allow-empty"], check=True)
+        sha = subprocess.check_output(["git", "-C", str(tap), "rev-parse", "HEAD"], text=True).strip()
+        brew = self.root / "brew"
+        brew.write_text('#!/bin/sh\necho "$TEST_TAP"\n')
+        brew.chmod(0o755)
+        env = dict(os.environ, GITHUB_ACTIONS="true", GITHUB_SHA=sha, TEST_TAP=str(tap),
+                   PATH=f"{self.root}:{os.environ['PATH']}")
+        subprocess.run(["bash", str(SCRIPT.with_name("stage-formulas.sh")), "0.1.1"], env=env, check=True)
+        for recipe in (tap / "Formula").glob("*.rb"):
+            self.assertIn(sha, recipe.read_text())
+            self.assertNotIn("  bottle do", recipe.read_text())
+
     def stage(self, digest=None, source=SHA):
         cmd = [sys.executable, str(SCRIPT), str(self.root), source, "0.1.1", "123"]
         if digest is not None:

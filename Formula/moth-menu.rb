@@ -1,10 +1,15 @@
 class MothMenu < Formula
   desc "Menu bar companion for Moth on macOS"
   homepage "https://github.com/nashabanov/moth"
-  url "https://github.com/nashabanov/moth.git", revision: "e9240673bcda36795672f0e02e859e12e4a4bd4d"
-  version "0.1.0"
+  url "https://github.com/nashabanov/moth.git", revision: "4b266c6549dd1dda45b3db5651c7eaf7f57ebb66"
+  version "0.1.1"
   license "MIT"
   head "https://github.com/nashabanov/moth.git", branch: "main"
+
+  bottle do
+    root_url "https://ghcr.io/v2/nashabanov/moth"
+    sha256 arm64_tahoe: "1c523aa272ee9cf070fba59638bd86b8972137a03454eed71096fef3dd68c37a"
+  end
 
   depends_on "rust" => :build
   depends_on arch: :arm64

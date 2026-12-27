@@ -9,8 +9,11 @@ version=${1:?expected Cargo version}
 [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
 for name in moth moth-menu; do
     file="$tap/Formula/$name.rb"
-    sed -i '' -E -e "s/revision: \"[0-9a-f]{40}\"/revision: \"$GITHUB_SHA\"/" \
-        -e "s/^  version .*/  version \"$version\"/" "$file"
+    # Source qualification must build the candidate even when its version is already bottled.
+    sed -E -e '/^  bottle do$/,/^  end$/d' \
+        -e "s/revision: \"[0-9a-f]{40}\"/revision: \"$GITHUB_SHA\"/" \
+        -e "s/^  version .*/  version \"$version\"/" "$file" > "$file.staged"
+    mv "$file.staged" "$file"
     grep -Fq "revision: \"$GITHUB_SHA\"" "$file"
     grep -Fxq "  version \"$version\"" "$file"
 done

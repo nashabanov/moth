@@ -175,3 +175,28 @@ for channel in homebrew archive cargo; do
     test ! -e "$cli"
     echo "$channel: interrupted service upgrade reconciled and removal verified"
 done
+
+# Restore the shipped formulas after the independent source-cache trials.
+# The builder has Rust. Require a real default pour even if compilation could succeed.
+if grep -Fqx "  version \"$version\"" Formula/moth.rb && grep -Fqx '  bottle do' Formula/moth.rb; then
+    tap=$(brew --repository nashabanov/moth)
+    cp Formula/moth.rb Formula/moth-menu.rb "$tap/Formula/"
+    brew trust --formula nashabanov/moth/moth "$menu" nashabanov/moth/moth-xray
+    brew install nashabanov/moth/moth "$menu"
+    bash tests/packaging/check-pour.sh "$version" --builder
+    "$work/launch" "$app"
+    brew reinstall nashabanov/moth/moth "$menu"
+    bash tests/packaging/check-pour.sh "$version" --builder
+    brew uninstall "$menu"
+    brew test nashabanov/moth/moth
+    brew test nashabanov/moth/moth-xray
+    brew uninstall nashabanov/moth/moth
+    if test -e "$prefix/opt/moth-xray"; then
+        brew uninstall nashabanov/moth/moth-xray
+    fi
+    for name in moth moth-menu moth-xray; do
+        test ! -e "$prefix/Cellar/$name" && test ! -L "$prefix/opt/$name" || exit 1
+    done
+    absent
+    echo "Published bottles: default pour, launch, reinstall and removal verified"
+fi
