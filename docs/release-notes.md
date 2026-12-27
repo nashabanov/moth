@@ -1,4 +1,4 @@
-# Moth 0.1.1 (unreleased)
+# Moth 0.1.1
 
 The dashboard now distinguishes the selected profile from the active connection
 and shows the age and duration of saved checks when available. The menu shows
@@ -8,6 +8,9 @@ Homebrew builds can find Xray without a manual PATH export. An existing Xray
 on PATH still takes priority. Startup errors now explain how to check the engine.
 
 ### Installation and upgrade
+
+Prebuilt Homebrew bottles are available for both clients on Apple silicon with
+macOS Tahoe and the standard Homebrew prefix.
 
 Follow the [Homebrew instructions](installation.md#homebrew) for the CLI and
 [optional menu](menu-bar.md#homebrew-installation). Quit the menu and stop the
@@ -25,7 +28,9 @@ The CLI archive is `moth-0.1.1-macos-arm64.tar.gz`. Download its matching
 Use an Apple silicon Mac and Xray 26.11.9. Archive and source users supply Xray
 separately. The system tunnel requires IPv4 and IPv6. Check the
 [platform limits](troubleshooting.md#known-limitations) before using it.
-Moth does not reconnect automatically.
+Moth does not reconnect automatically. Sleep, Wi-Fi roaming and reboot during an
+active session remain unverified. If helper removal reports an uncertain outcome,
+inspect the installation before retrying.
 
 ---
 

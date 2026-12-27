@@ -179,3 +179,24 @@ Candidate `4b266c6549dd1dda45b3db5651c7eaf7f57ebb66` contains the frozen product
 [Attempt 2](https://github.com/nashabanov/moth/actions/runs/51879557820/attempts/2) reran both the Linux controller and the Mac on the same `4b266c6` revision. The original Cargo uninstall failure did not recur there. During the Homebrew trial, uninstall returned an unverified outcome. The existing `ci_packages.sh` management check inspected the partial installation before one explicit retry. The [Mac log](https://github.com/nashabanov/moth/actions/runs/51879557820/job/160758553366) confirms proxy and tunnel operation after reinstall, interrupted upgrade reconciliation and verified removal for Homebrew, archive and Cargo. This is a recovery result. The intermittent first-attempt failure remains unexplained. No retries were added and no checks were removed.
 
 All six workflow runs on the main revision concluded successfully, with 13 successful jobs and seven conditional skips. The earlier failed attempt remains part of the evidence. The open clean-host, physical, public distribution and RC-tag checks still block full release acceptance.
+
+## Distribution, 2026-12-27
+
+The owner authorized the reviewed artifacts, tap update, tag and release. [Protected promotion](https://github.com/nashabanov/moth/actions/runs/52035253705) used build 51879552028 and the exact review digest above. Both public package pages identify this repository, the client description and 0.1.1. Anonymous registry reads verified the index, platform manifest and complete layer for each package.
+
+| Package | OCI index SHA-256 | arm64_tahoe bottle SHA-256 |
+| --- | --- | --- |
+| [moth](https://github.com/nashabanov/moth/pkgs/container/moth%2Fmoth) | `d89e72de40df0109430c709945b07b185561d8e3d00ca78067430ab6b94fafea` | `981e304cf7961a77902f2e5419c70fa13bc1f056c53bb212be6f058d4850b72e` |
+| [moth-menu](https://github.com/nashabanov/moth/pkgs/container/moth%2Fmoth-menu) | `df370e61e9ebb7239f8e2f91cecc5974e1ea8c4515ff4af4cbf59545be0bbd06` | `1c523aa272ee9cf070fba59638bd86b8972137a03454eed71096fef3dd68c37a` |
+
+On macOS 27.0.1 arm64, Homebrew with the standard prefix selected both formulas and downloaded both manifests and bottles into an empty cache. Both manifests named the reviewed revision. An isolated nonstandard prefix with no Rust tools on PATH poured the CLI by default, verified its receipt and passed brew test. Forcing the menu into that longer prefix failed relocation. The menu bottle targets /opt/homebrew. The host has Rust outside the test environment.
+
+The first candidate staging regression test failed because a published bottle block remained in the disposable source tap. Removing that block only during staging restored the source test. All six packaging tests, 240 baseline tests, four installed-engine tests, seven helper checks, format, build, Clippy, workspace, links and strict OpenSpec checks passed. [Candidate packaging](https://github.com/nashabanov/moth/actions/runs/52035622810) passed. The [first installation trial](https://github.com/nashabanov/moth/actions/runs/52035622313/attempts/1) verified Homebrew source and archive forwarding but could not confirm archive helper removal. Attempt 2 did not acquire a Mac.
+
+The release decision does not certify the Rust-free physical host, interactive denial, sleep, roaming or reboot scenarios. These remain unverified. No RC tag or physical trial is inferred from a branch run.
+
+### Independent default installation on macOS 27.0.1 arm64
+
+With owner approval, used /opt/homebrew and a temporary tap at d986550 with the reviewed recipes, an empty cache and a separate trust configuration. The existing system Xray symlink was preserved. The dry run required only the three absent Moth formulas. Ordinary installation selected both public arm64_tahoe bottles. The receipts, matching helper, CLI version, menu signature, Launch Services smoke test and formula tests passed. Both clients passed three SOCKS and three HTTP recovery cycles with 11 daemon FDs throughout and no Xray on the tested daemon PATH. Both default reinstalls used bottles. Removed the menu first and retested the CLI and shared engine. Removed the CLI, dependency and temporary tap. The final Cellar inventory matched the baseline. Homebrew installed its own test gems. Rust was absent from the install PATH but present elsewhere on the host. No privileged tunnel changes were made locally.
+
+This independent check uses the two published packages without a Linux peer or a privileged helper. Hosted source and tunnel qualification remains separate. Attempts 2 and 3 of the candidate package workflow lacked runner capacity.

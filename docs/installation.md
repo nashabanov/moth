@@ -24,7 +24,9 @@ Check the dependency with `"$(brew --prefix nashabanov/moth/moth-xray)/bin/xray"
 For that version run `export PATH="$(brew --prefix nashabanov/moth/moth-xray)/bin:$PATH"`
 before starting the daemon.
 
-Plan for a source build until prebuilt bottles are published and verified. Source builds require
+Homebrew selects prebuilt Apple silicon bottles for the CLI and menu bar on macOS Tahoe
+with the standard `/opt/homebrew` prefix. Other configurations may build from source.
+Source builds require
 Rust and the macOS command line tools. To explicitly select source on a new install,
 use `brew install --build-from-source nashabanov/moth/moth` in place of the install
 command above. The [menu bar](menu-bar.md#homebrew-installation) is optional.

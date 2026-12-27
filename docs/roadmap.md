@@ -25,7 +25,9 @@ The [qualification record](../openspec/changes/archive/2026-12-25-prepare-v0-1-0
 
 ## v0.1.1 — Distribution and repository polish
 
-**In progress** — Simplify Homebrew engine discovery, prepare Apple silicon bottles for both clients, and improve first-use documentation and package metadata. Keep archive and source installation available. Public bottle distribution requires separate verification and approval.
+[Released on December 27, 2026](https://github.com/nashabanov/moth/releases/tag/v0.1.1) · [Changelog](../CHANGELOG.md)
+
+Homebrew finds the packaged Xray dependency and provides Apple silicon bottles for both clients. The dashboard and menu show saved verification results. Archive and source installation remain available.
 
 ## v0.2.0 — Profiles, subscriptions and connectivity compatibility
 

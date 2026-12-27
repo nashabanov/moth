@@ -1,13 +1,13 @@
 # Changelog
 
-## 0.1.1 (unreleased)
+## 0.1.1 (2026-12-27)
 
 - The dashboard separates selection from the active profile and aligns check results, elapsed times and ages. Set NO_COLOR to disable palette colors.
 - The menu shows the active checkmark and last successful duration once. Hover for the original measurement time.
 - Homebrew builds look for the installed moth-xray dependency when PATH has no executable Xray. An earlier incompatible Xray still fails validation.
 - Startup guidance covers engine installation, version checks and profile configuration.
 - The README now shows the dashboard and menu. Installation instructions distinguish Homebrew, archive and source builds.
-- The release workflow stages Apple silicon bottles for both clients for separate review.
+- Homebrew can install prebuilt Apple silicon bottles for the CLI and menu bar on macOS Tahoe. Source builds remain available.
 
 ## 0.1.0 (2026-12-26)
 
