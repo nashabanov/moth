@@ -230,7 +230,7 @@ def curl_proxy(socks, origin, seconds):
     )
     with Origin.lock:
         assert (ticket in Origin.receipts) == (result.returncode == 0), (
-            "origin observation disagrees with client"
+            f"origin received={ticket in Origin.receipts}, curl exit={result.returncode}, bytes={len(result.stdout)}"
         )
         Origin.receipts.discard(ticket)
     return result
@@ -700,9 +700,12 @@ class Origin(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         with self.lock:
             self.receipts.add(self.path.strip("/"))
+        # A complete response must not depend on propagation of a KCP close.
+        body = b"moth-peer"
         self.send_response(200)
+        self.send_header("Content-Length", str(len(body)))
         self.end_headers()
-        self.wfile.write(b"moth-peer")
+        self.wfile.write(body)
 
     def log_message(self, *args):
         pass
