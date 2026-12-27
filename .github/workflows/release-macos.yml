@@ -1,7 +1,6 @@
 name: Prepare macOS release
 on:
   push:
-    branches: ['release/v*']
     tags: ['v*']
   workflow_dispatch:
     inputs:
@@ -20,116 +19,66 @@ permissions:
   contents: read
 
 jobs:
-  archive:
-    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch' && inputs.mode == 'build'
-    runs-on: macos-26
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          persist-credentials: false
-      - name: Resolve package version for a candidate or stable tag
-        run: |
-          if [[ "$GITHUB_REF_TYPE" != tag ]]; then
-            version=$(cargo metadata --locked --no-deps --format-version 1 | jq -r '.packages[] | select(.name=="moth") | .version')
-          else
-            version=${GITHUB_REF_NAME#v}
-          fi
-          if [[ "$version" =~ ^([0-9]+\.[0-9]+\.[0-9]+)-rc\.[0-9]+$ ]]; then
-            version=${BASH_REMATCH[1]}
-          fi
-          echo "PACKAGE_VERSION=$version" >> "$GITHUB_ENV"
-      - run: scripts/package-macos.sh dist
-      - name: Verify the tagged package and helper pin
-        run: |
-          test -f "dist/moth-${PACKAGE_VERSION}-macos-arm64.tar.gz"
-          sh tests/packaging/cli-release.sh dist "$PACKAGE_VERSION"
-      - name: Build and verify the ad hoc signed menu ZIP and checksum
-        run: |
-          scripts/build-macos-menu.sh --dist dist
-          tests/packaging/menu-release.sh dist "$PACKAGE_VERSION"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: macos-arm64
-          path: dist/*
+  check:
+    if: github.event_name == 'workflow_dispatch' && inputs.mode == 'build'
+    uses: ./.github/workflows/ci.yml
+
+  dual-stack:
+    if: github.event_name == 'workflow_dispatch' && inputs.mode == 'build'
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/macos-rig.yml
+    with:
+      candidate: true
+    secrets:
+      CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
 
   draft:
     if: "github.event_name == 'push' && github.ref_type == 'tag' && !contains(github.ref_name, '-rc.')"
-    needs: [archive, bottles]
     runs-on: ubuntu-latest
     permissions:
       contents: write
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          name: macos-arm64
-          path: dist
-      - name: Stage only the CLI archive and checksum for release review
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --draft --generate-notes "dist/moth-${GITHUB_REF_NAME#v}-macos-arm64.tar.gz"{,.sha256}
-
-  bottles:
-    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch' && inputs.mode == 'build'
-    runs-on: macos-26
-    timeout-minutes: 45
+      actions: read
     env:
-      HOMEBREW_DEVELOPER: '1'
-      HOMEBREW_NO_AUTO_UPDATE: '1'
-      HOMEBREW_NO_INSTALL_CLEANUP: '1'
+      GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - name: Build both kegs at the checkout revision
+      - name: Select a successful main build of the tagged commit
         run: |
           set -euo pipefail
-          test "$(uname -m)" = arm64
-          test "$(brew --prefix)" = /opt/homebrew
-          brew --version
+          sha=$(git rev-parse HEAD)
           version=$(cargo metadata --locked --no-deps --format-version 1 | jq -r '.packages[] | select(.name=="moth") | .version')
-          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
-            test "${GITHUB_REF_NAME%%-rc.*}" = "v$version"
-          fi
-          brew tap nashabanov/moth "$GITHUB_WORKSPACE"
-          tap=$(brew --repository nashabanov/moth)
-          bash scripts/stage-formulas.sh "$version"
-          brew trust --formula nashabanov/moth/moth nashabanov/moth/moth-menu nashabanov/moth/moth-xray
-          # The keg contains the upstream binary. Satisfy this dependency before
-          # --build-bottle requires bottles for the remaining build inputs.
-          brew install nashabanov/moth/moth-xray
-          brew test nashabanov/moth/moth-xray
-          mkdir bottles
-          cd bottles
-          for name in moth moth-menu; do
-            formula=nashabanov/moth/$name
-            brew install --build-bottle "$formula"
-            brew test "$formula"
-            brew bottle --json --root-url=https://ghcr.io/v2/nashabanov/moth "$formula"
+          test "$GITHUB_REF_NAME" = "v$version"
+          repo="repos/$GITHUB_REPOSITORY/actions"
+          runs=$(gh api "$repo/workflows/release-macos.yml/runs?event=workflow_dispatch&branch=main&status=success&head_sha=$sha" \
+            --jq '.workflow_runs[] | select(.head_repository.full_name == .repository.full_name and .head_branch == "main" and .conclusion == "success") | .id')
+          for run in $runs; do
+            test "$(gh api "$repo/runs/$run" --jq .head_sha)" = "$sha"
+            artifacts=$(gh api "$repo/runs/$run/artifacts" --jq '.artifacts[] | select(.expired == false) | .name')
+            if grep -Fxq macos-arm64 <<< "$artifacts" && grep -Fxq homebrew-arm64 <<< "$artifacts"; then
+              echo "BUILD_RUN=$run" >> "$GITHUB_ENV"
+              echo "VERSION=$version" >> "$GITHUB_ENV"
+              exit 0
+            fi
           done
-          brew bottle --merge --write --no-commit ./*.bottle.json
-          git -C "$tap" diff -- Formula > tap.patch
-          test -s tap.patch
-          digest=$(python3 ../scripts/bottles.py . "$GITHUB_SHA" "$version" "$GITHUB_RUN_ID")
-          echo "Review SHA-256 $digest" >> "$GITHUB_STEP_SUMMARY"
-      - name: Pour the exact local bottles on the disposable builder
+          echo "::error::No successful main build with retained artifacts for $sha"
+          exit 1
+      - uses: actions/download-artifact@v4
+        with:
+          name: macos-arm64
+          github-token: ${{ github.token }}
+          run-id: ${{ env.BUILD_RUN }}
+          path: dist
+      - name: Verify the exact archive and stage CLI downloads only
+        working-directory: dist
         run: |
           set -euo pipefail
-          export HOMEBREW_NO_AUTOREMOVE=1
-          brew uninstall nashabanov/moth/moth nashabanov/moth/moth-menu
-          brew trust --formula nashabanov/moth/moth nashabanov/moth/moth-menu
-          brew install ./bottles/*.bottle*.tar.gz
-          bash tests/packaging/check-pour.sh "$(jq -r .version bottles/review.json)" --builder
-      - uses: actions/upload-artifact@v4
-        id: kegs
-        with:
-          name: homebrew-arm64
-          if-no-files-found: error
-          path: |
-            bottles/*.bottle.*
-            bottles/review.json
-            bottles/tap.patch
-      - run: echo "Bottle artifact ${{ steps.kegs.outputs.artifact-id }}" >> "$GITHUB_STEP_SUMMARY"
+          archive="moth-$VERSION-macos-arm64.tar.gz"
+          sha256sum "$archive" | cmp - "$archive.sha256"
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --draft --generate-notes "$archive" "$archive.sha256"
 
   promote:
     if: github.event_name == 'workflow_dispatch' && inputs.mode == 'promote' && github.ref == 'refs/heads/main' && github.actor == github.repository_owner

@@ -6,7 +6,18 @@ Start with the [repository checks](../CONTRIBUTING.md#make-a-change). The routin
 
 Every push and pull request runs `check` on Ubuntu. It validates workspace boundaries, checks formatting and runs the Python receipt tests and Rust unit tests for libraries and binaries. The [Linux command](../.github/workflows/ci.yml) skips one readiness test that uses the macOS path to `lsof`. The full macOS suite includes it.
 
-For a release candidate or a platform change, run `gh workflow run ci.yml --ref BRANCH`. After `check` passes, the `macos` job runs Clippy, the full locked build and test suite, helper receipt tests, installed-engine tests and coverage. Pushing a `v*` tag also runs both jobs. Before tagging, verify that both jobs succeeded on the candidate SHA. A green branch push can have a skipped `macos` job.
+For a candidate, finalize the release files on main and run
+`gh workflow run release-macos.yml --ref main -f mode=build`. This runs
+the Ubuntu checks, a Linux controller and one disposable Apple silicon Mac.
+The Mac runs Clippy, workspace tests under coverage, engine tests, packaging,
+local pours, route and helper trials, then the dual-stack and package trials.
+Each stage must release its resources before the next stage. Retry the full
+workflow after a controller or Mac failure so both use the same attempt ID.
+
+A stable tag uses Linux to select a successful main build of the exact commit
+and verify the CLI checksum before drafting a release. Missing or expired
+artifacts require a fresh candidate run. Tags do not rebuild or publish packages.
+An ordinary branch push runs only the portable checks.
 
 ## Installed engine and coverage
 
@@ -35,7 +46,7 @@ python3 -B -m unittest discover -s crates/moth-tunnel-helper/tests/macos
 
 Ubuntu runs the Python contracts and macOS runs the Rust helper tests. They cover authenticated descriptor handoff, child descriptor isolation, journal recovery and UDP receipt validation.
 
-The **macOS helper acceptance** workflow runs the nine real-utun interruption and cleanup cases on a disposable macOS runner. The installation job also exercises package upgrades, authenticated service access, the pinned engine and interrupted tunnel sessions. Run these privileged checks manually with `gh workflow run macos-utun.yml --ref BRANCH`. Check the **Verify host route, echo and cleanup** step for process, route and labelled UDP delivery results. The workflow installs checksum-pinned Xray and uses the runner's administrator access.
+The **macOS helper acceptance** workflow runs the nine real-utun interruption and cleanup cases on a disposable macOS runner. The installation step also exercises package upgrades, authenticated service access, the pinned engine and interrupted tunnel sessions. Run these privileged checks manually with `gh workflow run macos-utun.yml --ref BRANCH`. Check the **Verify host route, echo and cleanup** step for process, route and labelled UDP delivery results. The workflow installs checksum-pinned Xray and uses the runner's administrator access.
 
 For the controlled dual-stack peer, console restoration drill and operation-by-operation privilege measurements, see the [macOS rig qualification procedure](../crates/moth-tunnel-helper/tests/macos/RIG.md).
 
@@ -63,15 +74,15 @@ On a disposable local runtime with the installed-engine prerequisites, run `pyth
 ## Homebrew bottle review
 
 Use the existing [macOS release workflow](../.github/workflows/release-macos.yml).
-A push to `release/v*` or manual **build** rehearses the archives and two arm64 Tahoe bottles without a tag,
+A manual **build** rehearses the archives and two arm64 Tahoe bottles without a tag,
 draft or registry write. Use a reviewed, pushed source commit. The builder stages
 both formulas in its own tap and records that SHA in their source pins. The
 public tap stays at its previous pins until a separate reviewed update.
 `moth-xray` already installs the checksum-verified upstream binary.
 
 1. Run `python3 -B tests/packaging/bottles.py` and
-   `ruby tests/packaging/check-release-workflow.rb`. Check candidate CI and the
-   isolated package rig separately. Inspect `homebrew-arm64` from the successful
+   `ruby tests/packaging/check-release-workflow.rb`. Check the portable and native jobs, including
+   the isolated package step. Inspect `homebrew-arm64` from the successful
    workflow run. Record run and artifact IDs, Homebrew version, OS, source SHA,
    bottle JSON and SHA-256 of `review.json`. Check the generated `tap.patch`
    changes only the two client recipes, including their common revision,

@@ -56,7 +56,7 @@ On 2026-12-02 both the [first completed drill](https://github.com/nashabanov/mot
 
 ## Installed service and user daemon
 
-Dispatch `gh workflow run macos-utun.yml --ref BRANCH` and inspect the `installation` job. The [acceptance run at 7a22dfd](https://github.com/nashabanov/moth/actions/runs/47949421325) used macOS 26.7.2 (25G332), arm64, UID 501 and Xray 26.11.9. The runner stages the CLI and helper as an ordinary package and supplies noninteractive sudo authorization. The scripts use private runtime directories and a synthetic loopback profile.
+Dispatch `gh workflow run macos-utun.yml --ref BRANCH` and inspect the `ci_install.sh` step in the Mac job. The [acceptance run at 7a22dfd](https://github.com/nashabanov/moth/actions/runs/47949421325) used macOS 26.7.2 (25G332), arm64, UID 501 and Xray 26.11.9. The runner stages the CLI and helper as an ordinary package and supplies noninteractive sudo authorization. The scripts use private runtime directories and a synthetic loopback profile.
 
 | Trigger | Independent observation |
 | --- | --- |

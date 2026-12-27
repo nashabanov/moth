@@ -1,7 +1,16 @@
-name: Isolated macOS dual-stack rig
+name: Native macOS checks and isolated dual-stack rig
 on:
   workflow_call:
+    secrets:
+      CODECOV_TOKEN:
+        required: false
     inputs:
+      candidate:
+        type: boolean
+        default: false
+      dual_stack:
+        type: boolean
+        default: false
       packages:
         type: boolean
         default: false
@@ -17,8 +26,9 @@ env:
 
 jobs:
   controller:
+    if: inputs.candidate || inputs.dual_stack || inputs.packages
     runs-on: ubuntu-latest
-    timeout-minutes: 55
+    timeout-minutes: 105
     steps:
       - uses: actions/checkout@v6
         with:
@@ -33,11 +43,11 @@ jobs:
           path: ${{ runner.temp }}/guest/
           retention-days: 1
           compression-level: 0
-      - name: Allow up to 30 minutes for the hosted Mac to leave its queue
-        timeout-minutes: 31
+      - name: Wait for the peer step, including candidate preparation
+        timeout-minutes: 76
         run: |
-          for attempt in {1..120}; do
-            state=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs" --jq '.jobs[] | select(.name=="dual-stack / mac") | .status')
+          for _ in {1..300}; do
+            state=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs" --jq '.jobs[] | select(.name=="dual-stack / mac") | if .status=="completed" then "completed" elif any(.steps[]?; .name=="Boot the Linux peer on a dedicated host-only Ethernet segment" and (.status=="in_progress" or .conclusion=="success")) then "in_progress" else "waiting" end')
             case "$state" in
               in_progress) exit 0 ;;
               completed) exit 1 ;;
@@ -66,12 +76,199 @@ jobs:
 
   mac:
     runs-on: macos-26
-    timeout-minutes: 60
+    timeout-minutes: 110
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: '1'
+      RUSTUP_TOOLCHAIN: stable
     steps:
       - uses: actions/checkout@v6
         with:
+          fetch-depth: 0
           persist-credentials: false
+      - name: Identify runner and install pinned Xray
+        working-directory: ${{ runner.temp }}
+        run: |
+          sw_vers
+          uname -m
+          id -u
+          sudo -n true
+          curl --fail --location --silent --show-error --retry 3 \
+            https://github.com/XTLS/Xray-core/releases/download/v26.11.9/Xray-macos-arm64-v8a.zip -o xray.zip
+          echo '233f0c66681cd0726f81a6b2b6ed6a5710869e312047b522e46ed53035bebd26  xray.zip' | shasum -a 256 --check
+          unzip -q xray.zip xray
+          chmod +x xray
+          shasum -a 256 xray
+          ./xray version
+      - name: Set up Rust
+        if: inputs.candidate
+        working-directory: .
+        run: rustup toolchain install stable --profile minimal --component rustfmt --component clippy --component llvm-tools-preview
+      - name: Install cargo-llvm-cov
+        if: inputs.candidate
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-llvm-cov@0.9.4
+      - name: Lint with Clippy
+        if: inputs.candidate
+        working-directory: .
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Build
+        if: inputs.candidate
+        working-directory: .
+        run: |
+          cargo build --workspace --locked
+      - name: Run baseline tests
+        if: inputs.candidate
+        working-directory: .
+        run: |
+          cargo test --workspace --locked --doc
+          cargo llvm-cov --workspace --locked --no-report
+      - name: Run installed-engine contract tests
+        if: inputs.candidate
+        working-directory: .
+        run: PATH="$RUNNER_TEMP:$PATH" cargo llvm-cov --workspace --locked --no-report -- --ignored
+      - name: Export combined Rust coverage
+        if: inputs.candidate
+        working-directory: .
+        run: cargo llvm-cov report --workspace --lcov --output-path target/lcov.info
+      - uses: actions/upload-artifact@v4
+        if: inputs.candidate
+        with:
+          name: rust-coverage
+          path: target/lcov.info
+          if-no-files-found: error
+      - name: Upload coverage to Codecov
+        if: inputs.candidate
+        uses: codecov/codecov-action@v5
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          files: ./target/lcov.info
+          disable_search: true
+          fail_ci_if_error: false
+      - name: Require 80% workspace line coverage
+        if: inputs.candidate
+        working-directory: .
+        run: cargo llvm-cov report --workspace --fail-under-lines 80
+      - name: Resolve the workspace version
+        if: inputs.candidate
+        working-directory: .
+        run: |
+          version=$(cargo metadata --locked --no-deps --format-version 1 | jq -r '.packages[] | select(.name=="moth") | .version')
+          echo "PACKAGE_VERSION=$version" >> "$GITHUB_ENV"
+      - run: scripts/package-macos.sh dist
+        working-directory: .
+        if: inputs.candidate
+
+      - name: Verify the tagged package and helper pin
+        if: inputs.candidate
+        working-directory: .
+        run: |
+          test -f "dist/moth-${PACKAGE_VERSION}-macos-arm64.tar.gz"
+          sh tests/packaging/cli-release.sh dist "$PACKAGE_VERSION"
+      - name: Build and verify the ad hoc signed menu ZIP and checksum
+        if: inputs.candidate
+        working-directory: .
+        run: |
+          scripts/build-macos-menu.sh --dist dist
+          tests/packaging/menu-release.sh dist "$PACKAGE_VERSION"
+      - uses: actions/upload-artifact@v4
+        if: inputs.candidate
+        with:
+          name: macos-arm64
+          path: dist/*
+      - name: Build both kegs at the checkout revision
+        if: inputs.candidate
+        working-directory: .
+        env:
+          HOMEBREW_DEVELOPER: '1'
+          HOMEBREW_NO_INSTALL_CLEANUP: '1'
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = arm64
+          test "$(brew --prefix)" = /opt/homebrew
+          brew --version
+          version=$(cargo metadata --locked --no-deps --format-version 1 | jq -r '.packages[] | select(.name=="moth") | .version')
+          brew tap nashabanov/moth "$GITHUB_WORKSPACE"
+          tap=$(brew --repository nashabanov/moth)
+          bash scripts/stage-formulas.sh "$version"
+          brew trust --formula nashabanov/moth/moth nashabanov/moth/moth-menu nashabanov/moth/moth-xray
+          # The keg contains the upstream binary. Satisfy this dependency before
+          # --build-bottle requires bottles for the remaining build inputs.
+          brew install nashabanov/moth/moth-xray
+          brew test nashabanov/moth/moth-xray
+          mkdir bottles
+          cd bottles
+          for name in moth moth-menu; do
+            formula=nashabanov/moth/$name
+            brew install --build-bottle "$formula"
+            brew test "$formula"
+            brew bottle --json --root-url=https://ghcr.io/v2/nashabanov/moth "$formula"
+          done
+          brew bottle --merge --write --no-commit ./*.bottle.json
+          git -C "$tap" diff -- Formula > tap.patch
+          test -s tap.patch
+          digest=$(python3 ../scripts/bottles.py . "$GITHUB_SHA" "$version" "$GITHUB_RUN_ID")
+          echo "Review SHA-256 $digest" >> "$GITHUB_STEP_SUMMARY"
+      - name: Pour the exact local bottles on the disposable builder
+        if: inputs.candidate
+        working-directory: .
+        env:
+          HOMEBREW_DEVELOPER: '1'
+          HOMEBREW_NO_INSTALL_CLEANUP: '1'
+        run: |
+          set -euo pipefail
+          export HOMEBREW_NO_AUTOREMOVE=1
+          brew uninstall nashabanov/moth/moth nashabanov/moth/moth-menu
+          brew trust --formula nashabanov/moth/moth nashabanov/moth/moth-menu
+          brew install ./bottles/*.bottle*.tar.gz
+          bash tests/packaging/check-pour.sh "$(jq -r .version bottles/review.json)" --builder
+          brew uninstall nashabanov/moth/moth-menu nashabanov/moth/moth
+          brew uninstall nashabanov/moth/moth-xray
+          tap=$(brew --repository nashabanov/moth)
+          git -C "$tap" restore -- Formula/moth.rb Formula/moth-menu.rb
+          brew untap nashabanov/moth
+          for name in moth moth-menu moth-xray; do
+            test ! -e "/opt/homebrew/Cellar/$name"
+            test ! -L "/opt/homebrew/opt/$name"
+          done
+      - uses: actions/upload-artifact@v4
+        if: inputs.candidate
+        id: kegs
+        with:
+          name: homebrew-arm64
+          if-no-files-found: error
+          path: |
+            bottles/*.bottle.*
+            bottles/review.json
+            bottles/tap.patch
+      - run: echo "Bottle artifact ${{ steps.kegs.outputs.artifact-id }}" >> "$GITHUB_STEP_SUMMARY"
+        if: inputs.candidate
+
+      - name: Build the helper
+        if: inputs.candidate || !inputs.packages
+        working-directory: .
+        run: cargo build --locked -p moth-tunnel-helper
+      - name: Measure hosted rig and helper authority
+        if: inputs.candidate || !inputs.packages
+        working-directory: crates/moth-tunnel-helper/tests/macos
+        run: |
+          python3 rig.py hosted
+          python3 authority.py "$GITHUB_WORKSPACE/target/debug/moth-tunnel-helper"
+      - name: Verify host route, echo and cleanup
+        if: inputs.candidate || !inputs.packages
+        working-directory: crates/moth-tunnel-helper/tests/macos
+        run: |
+          python3 ci_single_route.py "$GITHUB_WORKSPACE/target/debug/moth-tunnel-helper" "$RUNNER_TEMP/xray"
+      - run: scripts/build-macos-tunnel.sh debug
+        working-directory: .
+        if: inputs.candidate || !inputs.packages
+
+      - run: /bin/sh crates/moth-tunnel-helper/tests/macos/ci_install.sh
+        working-directory: .
+        if: inputs.candidate || !inputs.packages
+
       - name: Boot the Linux peer on a dedicated host-only Ethernet segment
+        if: inputs.candidate || inputs.dual_stack || inputs.packages
         env:
           HOMEBREW_NO_AUTO_UPDATE: '1'
         run: |
@@ -82,11 +279,15 @@ jobs:
           python3 ci_link.py initial
           set -x
           cc -Wall -Wextra -Werror ci_ethernet.c -lpcap -o "$RUNNER_TEMP/ci-ethernet"
+          # Redirections intentionally belong to the unprivileged runner.
+          # shellcheck disable=SC2024
           sudo -n ifconfig feth create > host.if
+          # shellcheck disable=SC2024
           sudo -n ifconfig feth create > wire.if
           sudo -n ifconfig "$(cat host.if)" peer "$(cat wire.if)"
           sudo -n ifconfig "$(cat wire.if)" up
           sudo -n ifconfig "$(cat host.if)" inet 192.168.247.1/24 up
+          # shellcheck disable=SC2024
           sudo -n sh -c 'echo $$ > plug.pid; exec "$1" "$2"' sh "$RUNNER_TEMP/ci-ethernet" "$(cat wire.if)" > ethernet.log 2>&1 &
           sleep 1
           sudo -n kill -0 "$(cat plug.pid)"
@@ -97,43 +298,42 @@ jobs:
             -device virtio-net-pci,netdev=lan,id=peer,mac=52:54:00:12:34:56 -nodefaults -display none \
             -serial file:peer.log -qmp unix:qmp.sock,server=on,wait=off -daemonize -pidfile peer.pid
       - name: Verify both families and disconnect the peer link
+        if: inputs.candidate || inputs.dual_stack || inputs.packages
         run: python3 ci_link.py interrupt
       - uses: actions/upload-artifact@v4
+        if: inputs.candidate || inputs.dual_stack || inputs.packages
         with:
           name: outage-${{ github.run_attempt }}
           path: crates/moth-tunnel-helper/tests/macos/outage.json
           retention-days: 1
       - name: Inspect both failed paths on controller request
+        if: inputs.candidate || inputs.dual_stack || inputs.packages
         run: |
           python3 ci_link.py download inspect
           python3 ci_link.py inspect
       - uses: actions/upload-artifact@v4
+        if: inputs.candidate || inputs.dual_stack || inputs.packages
         with:
           name: inspection-${{ github.run_attempt }}
           path: crates/moth-tunnel-helper/tests/macos/inspection.json
           retention-days: 1
       - name: Restore only on receipt of the controller's command
+        if: inputs.candidate || inputs.dual_stack || inputs.packages
         run: |
           python3 ci_link.py download restore
           python3 ci_link.py restore
       - name: Qualify the installed system tunnel against the Linux peer
+        if: inputs.candidate || (inputs.dual_stack && !inputs.packages)
         run: |
-          cd "$RUNNER_TEMP"
-          curl -fsSL --retry 3 https://github.com/XTLS/Xray-core/releases/download/v26.11.9/Xray-macos-arm64-v8a.zip -o xray.zip
-          echo '233f0c66681cd0726f81a6b2b6ed6a5710869e312047b522e46ed53035bebd26  xray.zip' | shasum -a 256 --check
-          unzip -qo xray.zip xray
-          chmod +x xray
-          if [[ "${{ inputs.packages }}" == "true" ]]; then
-            cd "$GITHUB_WORKSPACE/crates/moth-tunnel-helper/tests/macos"
-            bash ci_packages.sh
-            exit
-          fi
           cd "$GITHUB_WORKSPACE"
           scripts/build-macos-tunnel.sh debug
           cd crates/moth-tunnel-helper/tests/macos
           python3 ci_full_tunnel.py
+      - name: Qualify package installation against the restored peer
+        if: inputs.candidate || inputs.packages
+        run: bash ci_packages.sh
       - name: Release the peer and compare the final inventory
-        if: always()
+        if: always() && (inputs.candidate || inputs.dual_stack || inputs.packages)
         run: |
           if test -f peer.pcap; then sudo -n tcpdump -nneq -r peer.pcap 'arp or port 40771 or icmp6' 2>/dev/null | tail -25; fi
           if test -f peer.log; then sudo -n tail -40 peer.log; fi

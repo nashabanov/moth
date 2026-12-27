@@ -2,6 +2,8 @@ name: CI
 
 on:
   push:
+    branches: ["**"]
+  workflow_call:
   pull_request:
   workflow_dispatch:
 
@@ -38,71 +40,16 @@ jobs:
       - name: Test helper receipt validation
         run: python3 -B -m unittest discover -s crates/moth-tunnel-helper/tests/macos
 
+      - name: Check HTTP fixture framing
+        run: python3 -B -m unittest discover -s tests/fixtures -p 'test_profile_peer.py'
+
+      - name: Run portable integration suites
+        run: >-
+          cargo test --locked -p moth-core -p moth-profiles -p moth-tui
+          --test lifecycle --test named --test referenced_files --test selection
+
       - name: Test portable Rust units
         # The ownership probe uses /usr/sbin/lsof on macOS.
         run: >-
           cargo test --locked --workspace --lib --bins -- --test-threads=1
           --skip engine::gated_tests::gated_owned_readiness_waits_for_the_expected_protocol_response
-
-  macos:
-    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
-    needs: check
-    runs-on: macos-26
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v6
-
-      - name: Set up Rust
-        run: rustup toolchain install stable --profile minimal --component rustfmt --component clippy --component llvm-tools-preview
-
-      - name: Install cargo-llvm-cov
-        uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-llvm-cov@0.9.4
-
-      - name: Lint with Clippy
-        run: cargo clippy --workspace --all-targets --locked -- -D warnings
-
-      - name: Build
-        run: |
-          cargo build --locked
-          cargo build --workspace --locked
-
-      - name: Run baseline tests
-        run: |
-          cargo test --locked
-          cargo llvm-cov --workspace --locked --no-report
-          cargo test --workspace --locked -- --list
-
-      - name: Install Xray 26.11.9
-        working-directory: ${{ runner.temp }}
-        run: |
-          curl --fail --location --silent --show-error --retry 3 \
-            https://github.com/XTLS/Xray-core/releases/download/v26.11.9/Xray-macos-arm64-v8a.zip -o xray.zip
-          echo '233f0c66681cd0726f81a6b2b6ed6a5710869e312047b522e46ed53035bebd26  xray.zip' | shasum -a 256 --check
-          unzip -q xray.zip xray -d xray-bin
-          chmod +x xray-bin/xray
-          echo "$RUNNER_TEMP/xray-bin" >> "$GITHUB_PATH"
-
-      - name: Run installed-engine contract tests
-        run: cargo llvm-cov --workspace --locked --no-report -- --ignored
-
-      - name: Export combined Rust coverage
-        run: cargo llvm-cov report --workspace --lcov --output-path target/lcov.info
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: rust-coverage
-          path: target/lcov.info
-          if-no-files-found: error
-
-      - name: Upload coverage to Codecov
-        uses: codecov/codecov-action@v5
-        with:
-          token: ${{ secrets.CODECOV_TOKEN }}
-          files: ./target/lcov.info
-          disable_search: true
-          fail_ci_if_error: false
-
-      - name: Require 80% workspace line coverage
-        run: cargo llvm-cov report --workspace --fail-under-lines 80
