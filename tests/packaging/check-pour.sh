@@ -19,9 +19,11 @@ esac
 test "$(uname -m)" = arm64
 test "$(brew --prefix)" = /opt/homebrew
 for name in moth moth-menu; do
-    formula=nashabanov/moth/$name
+    formula=nashabanov/tap/$name
     prefix=$(brew --prefix "$formula")
-    jq -e '.poured_from_bottle == true' "$prefix/INSTALL_RECEIPT.json" >/dev/null
+    jq -e '.poured_from_bottle == true and .source.tap == "nashabanov/tap" and
+           [.runtime_dependencies[].full_name] == ["nashabanov/tap/moth-xray"]' \
+        "$prefix/INSTALL_RECEIPT.json" >/dev/null
     brew test "$formula"
     if [[ $name == moth ]]; then
         bin="$prefix/bin"
@@ -35,6 +37,6 @@ for name in moth moth-menu; do
     fi
     test "$("$bin/moth" --version)" = "moth $version"
     test "$(lipo -archs "$bin/moth")" = arm64
-    PATH="$(brew --prefix nashabanov/moth/moth-xray)/bin:$PATH" MOTH_TEST_KEG_ONLY=1 \
+    PATH="$(brew --prefix nashabanov/tap/moth-xray)/bin:$PATH" MOTH_TEST_KEG_ONLY=1 \
         python3 -B tests/fixtures/release_recovery.py "$bin/moth"
 done

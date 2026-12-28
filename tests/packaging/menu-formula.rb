@@ -19,7 +19,7 @@ def install_checkout(source, name, revision: false)
   # Simulate the next packaging revision without publishing another source tag.
   contents = contents.sub("  desc ", "  revision 1\n  desc ") if revision
   formula = Formulary.from_contents(name, path, contents)
-  abort "Expected qualified engine" unless formula.deps.any? { |dep| dep.name == "nashabanov/moth/moth-xray" }
+  abort "Expected qualified engine" unless formula.deps.any? { |dep| dep.name == "nashabanov/tap/moth-xray" }
   abort "Expected pinned source" unless formula.stable.specs[:revision].to_s.match?(/\A[0-9a-f]{40}\z/)
 
   def formula.buildpath = Pathname.pwd

@@ -7,9 +7,21 @@ cd "${1:?expected a reviewed directory}"
 registry=docker://ghcr.io/nashabanov/moth
 
 select_package() {
-    ref=$(jq -er --arg name "$1" '.packages[$name].ref' review.json)
-    [[ "$ref" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9]+)?$ ]]
-    target="$registry/$1:$ref"
+    name=$1
+    if [[ $name == approval ]]; then
+        name=moth
+        ref="homebrew-$(jq -er .version review.json)"
+        [[ "$ref" =~ ^homebrew-[0-9]+\.[0-9]+\.[0-9]+$ ]]
+        expected=$(jq -er --arg ref "$ref" '.manifests[] |
+            select(.annotations["org.opencontainers.image.ref.name"] == $ref) | .digest' moth/index.json)
+        expected=${expected#sha256:}
+    else
+        ref=$(jq -er --arg name "$name" '.packages[$name].ref' review.json)
+        [[ "$ref" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9]+)?$ ]]
+        expected=$(jq -er --arg name "$name" '.packages[$name].index' review.json)
+    fi
+    [[ "$expected" =~ ^[0-9a-f]{64}$ ]]
+    target="$registry/$name:$ref"
 }
 require_absent() {
     if error=$(skopeo inspect --raw "$target" 2>&1); then
@@ -21,16 +33,17 @@ require_absent() {
         exit 1
     fi
 }
-for name in moth moth-menu; do
-    select_package "$name"
+for package in moth moth-menu approval; do
+    select_package "$package"
     require_absent
 done
 # A partial upload must leave the tap untouched. Reconcile it before any retry.
-for name in moth moth-menu; do
-    select_package "$name"
+# The tap ignores both bottles until the last tag exposes the approved review.
+for package in moth moth-menu approval; do
+    select_package "$package"
     require_absent
     skopeo copy --all --preserve-digests "oci:$name:$ref" "$target"
     digest=$(skopeo inspect --raw "$target" | shasum -a 256 | cut -d' ' -f1)
-    [[ "$digest" == "$(jq -er --arg name "$name" '.packages[$name].index' review.json)" ]]
+    [[ "$digest" == "$expected" ]]
     echo "Verified $target at sha256:$digest"
 done

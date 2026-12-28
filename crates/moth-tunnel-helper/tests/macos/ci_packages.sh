@@ -9,7 +9,6 @@ cd "$repo"
 export HOMEBREW_NO_AUTO_UPDATE=1
 # Exercise the exact public source revision with a private copy of this tap.
 export HOMEBREW_NO_INSTALL_CLEANUP=1
-git clone -q --no-local "$repo" "$work/tap"
 verify_source() {
     local cache
     cache=$(brew --cache --build-from-source "$1")
@@ -24,12 +23,13 @@ seed_stale_tag() {
     git -C "$cache" checkout --quiet --detach "$candidate^"
     git -C "$cache" tag -f v0.1.0 HEAD
 }
-brew tap nashabanov/moth "$work/tap"
+brew tap nashabanov/tap
+tap=$(brew --repository nashabanov/tap)
 # Stage the actual checkout even while the public tap still points to the prior release.
 candidate=$(git -C "$repo" rev-parse HEAD)
 version=$(cargo metadata --locked --format-version 1 --no-deps | python3 -c 'import json,sys; print(next(p["version"] for p in json.load(sys.stdin)["packages"] if p["name"]=="moth"))')
 bash scripts/stage-formulas.sh "$version"
-brew trust --formula nashabanov/moth/moth-menu nashabanov/moth/moth nashabanov/moth/moth-xray
+brew trust --formula nashabanov/tap/moth-menu nashabanov/tap/moth nashabanov/tap/moth-xray
 scripts/build-macos-tunnel.sh debug
 old_cli="$repo/target/debug/moth"
 test "$("$old_cli" --version)" = "moth $version"
@@ -39,7 +39,7 @@ plist=/Library/LaunchDaemons/org.moth.tunnel.plist
 absent() {
     test ! -e "$directory" && test ! -e "$plist" && ! launchctl print system/org.moth.tunnel >/dev/null 2>&1
 }
-menu=nashabanov/moth/moth-menu
+menu=nashabanov/tap/moth-menu
 prefix=$(brew --prefix)
 app="$prefix/opt/moth-menu/libexec/Moth.app"
 swiftc -parse-as-library tests/menu/Package.swift -o "$work/launch"
@@ -68,12 +68,12 @@ for channel in homebrew archive cargo; do
     absent
     case "$channel" in
         homebrew)
-            brew install nashabanov/moth/moth
-            verify_source nashabanov/moth/moth cold
-            brew test nashabanov/moth/moth-xray
-            brew test nashabanov/moth/moth
-            engine=$(brew --prefix nashabanov/moth/moth-xray)/bin
-            cli=$(brew --prefix nashabanov/moth/moth)/bin/moth ;;
+            brew install nashabanov/tap/moth
+            verify_source nashabanov/tap/moth cold
+            brew test nashabanov/tap/moth-xray
+            brew test nashabanov/tap/moth
+            engine=$(brew --prefix nashabanov/tap/moth-xray)/bin
+            cli=$(brew --prefix nashabanov/tap/moth)/bin/moth ;;
         archive)
             scripts/package-macos.sh "$work/assets"
             sh tests/packaging/macos-archive.sh "$work/assets"
@@ -137,12 +137,12 @@ for channel in homebrew archive cargo; do
     trap - EXIT
     case "$channel" in
         homebrew)
-            brew reinstall nashabanov/moth/moth-xray
-            brew test nashabanov/moth/moth-xray
-            seed_stale_tag nashabanov/moth/moth
-            brew reinstall nashabanov/moth/moth
-            verify_source nashabanov/moth/moth stale
-            brew test nashabanov/moth/moth
+            brew reinstall nashabanov/tap/moth-xray
+            brew test nashabanov/tap/moth-xray
+            seed_stale_tag nashabanov/tap/moth
+            brew reinstall nashabanov/tap/moth
+            verify_source nashabanov/tap/moth stale
+            brew test nashabanov/tap/moth
             "$work/launch" "$app" ;;
         archive)
             rm -r "$work/moth-${version}-macos-arm64"
@@ -157,14 +157,14 @@ for channel in homebrew archive cargo; do
     echo "$channel: proxy and tunnel after reinstall verified"
     case "$channel" in
         homebrew)
-            brew uninstall nashabanov/moth/moth
+            brew uninstall nashabanov/tap/moth
             menu_only
             brew uninstall "$menu"
             test ! -e "$prefix/opt/moth-menu"
             test ! -L "$prefix/opt/moth-menu"
             # Homebrew may autoremove the dependency with the last client.
             if test -e "$engine/xray"; then
-                brew uninstall nashabanov/moth/moth-xray
+                brew uninstall nashabanov/tap/moth-xray
             fi
             test ! -e "$prefix/opt/moth-xray"
             test ! -L "$prefix/opt/moth-xray"
@@ -178,21 +178,20 @@ done
 
 # Restore the shipped formulas after the independent source-cache trials.
 # The builder has Rust. Require a real default pour even if compilation could succeed.
-if grep -Fqx "  version \"$version\"" Formula/moth.rb && grep -Fqx '  bottle do' Formula/moth.rb; then
-    tap=$(brew --repository nashabanov/moth)
-    cp Formula/moth.rb Formula/moth-menu.rb "$tap/Formula/"
-    brew trust --formula nashabanov/moth/moth "$menu" nashabanov/moth/moth-xray
-    brew install nashabanov/moth/moth "$menu"
+git -C "$tap" restore -- Formula/moth.rb Formula/moth-menu.rb
+if grep -Fqx "  version \"$version\"" "$tap/Formula/moth.rb" && grep -Fqx '  bottle do' "$tap/Formula/moth.rb"; then
+    brew trust --formula nashabanov/tap/moth "$menu" nashabanov/tap/moth-xray
+    brew install nashabanov/tap/moth "$menu"
     bash tests/packaging/check-pour.sh "$version" --builder
     "$work/launch" "$app"
-    brew reinstall nashabanov/moth/moth "$menu"
+    brew reinstall nashabanov/tap/moth "$menu"
     bash tests/packaging/check-pour.sh "$version" --builder
     brew uninstall "$menu"
-    brew test nashabanov/moth/moth
-    brew test nashabanov/moth/moth-xray
-    brew uninstall nashabanov/moth/moth
+    brew test nashabanov/tap/moth
+    brew test nashabanov/tap/moth-xray
+    brew uninstall nashabanov/tap/moth
     if test -e "$prefix/opt/moth-xray"; then
-        brew uninstall nashabanov/moth/moth-xray
+        brew uninstall nashabanov/tap/moth-xray
     fi
     for name in moth moth-menu moth-xray; do
         test ! -e "$prefix/Cellar/$name" && test ! -L "$prefix/opt/$name" || exit 1
@@ -200,3 +199,4 @@ if grep -Fqx "  version \"$version\"" Formula/moth.rb && grep -Fqx '  bottle do'
     absent
     echo "Published bottles: default pour, launch, reinstall and removal verified"
 fi
+brew untap nashabanov/tap
