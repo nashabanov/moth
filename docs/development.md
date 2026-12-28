@@ -75,10 +75,19 @@ On a disposable local runtime with the installed-engine prerequisites, run `pyth
 
 Use the existing [macOS release workflow](../.github/workflows/release-macos.yml).
 A manual **build** rehearses the archives and two arm64 Tahoe bottles without a tag,
-draft or registry write. Use a reviewed, pushed source commit. The builder stages
-both formulas in its own tap and records that SHA in their source pins. The
-public tap stays at its previous pins until a separate reviewed update.
-`moth-xray` already installs the checksum-verified upstream binary.
+draft or registry write. Use a reviewed, pushed source commit.
+The [shared tap](https://github.com/nashabanov/homebrew-tap) owns the three
+recipes. Leave this repository's `Formula/` frozen at 0.1.1 for legacy installs
+until public installation and migration checks pass. The builder stages the
+candidate SHA in a private checkout of the shared tap. It records both Git
+revisions, the generated recipes and their digests for review.
+
+The qualification pin lives in [macos-xray.json](../scripts/macos-xray.json).
+Changing the engine requires explicit compatibility testing and review of
+that pin and the tap's `moth-xray` URL and checksum together. The builder
+rejects mismatches. The updater never follows Xray releases.
+Local formula tests use a sibling `../homebrew-tap` checkout by default.
+Set `MOTH_TAP` to an absolute path for another checkout.
 
 1. Run `python3 -B tests/packaging/bottles.py` and
    `ruby tests/packaging/check-release-workflow.rb`. Check the portable and native jobs, including
@@ -86,7 +95,9 @@ public tap stays at its previous pins until a separate reviewed update.
    workflow run. Record run and artifact IDs, Homebrew version, OS, source SHA,
    bottle JSON and SHA-256 of `review.json`. Check the generated `tap.patch`
    changes only the two client recipes, including their common revision,
-   version, GHCR root and hashes. Verify the patch on a disposable checkout.
+   version, GHCR root and hashes. Apply it on a disposable checkout at
+   `tap-revision`. Compare the result against all three files in `Formula/`
+   inside the artifact. Approving the digest authorizes these exact recipes.
 2. Reproduce the review digest with
    `python3 scripts/bottles.py DIR SHA VERSION RUN_ID APPROVED_SHA256` in a
    fresh artifact directory. The script constructs Homebrew OCI layouts locally
@@ -110,21 +121,29 @@ public tap stays at its previous pins until a separate reviewed update.
    without those protections. Only the owner may select **promote** on main
    with the exact successful build run ID and approved review digest at the
    same SHA. This job alone needs packages write, actions read and contents
-   read. It uses the short-lived workflow token. It checks both target versions
-   before uploading and verifies their registry digests. No personal token or
-   tap write is required.
+   read. With the short-lived workflow token it checks all target tags for
+   absence, uploads both bottles and verifies their registry digests. Only then
+   does it publish `moth:homebrew-VERSION` under the same GHCR root. This OCI
+   index reuses the CLI layers and carries the exact approved review and digest.
+   No personal token or tap write is required.
 5. Check both package pages under `ghcr.io/nashabanov/moth` for repository
    linkage, description, license, version and source revision. Get explicit
    approval before changing visibility. Verify anonymous pulls and default
    Homebrew selection from the proposed tap in a fresh environment. Repeat
-   the clean-host checks. Only then review a separate commit applying both
-   formula updates together. Recheck the public tap. A stable release still
-   requires its own CI, draft byte comparison, CLI-only downloads and review.
+   the clean-host checks. Keep the stable release in draft until these checks,
+   CI, draft byte comparison, CLI-only downloads and release review all pass.
+6. Once the stable release and approval index are both public, run
+   `python3 -B scripts/update.py --package moth --dry-run` in the shared tap.
+   The scheduled workflow checks the tag against the approved commit,
+   verifies downloads and recipe digests, and tests both clients before
+   committing them together. Recheck the public tap before announcing it.
+   Version 0.1.1 alone uses the original archived review and source pin.
 
 If either upload or check fails, stop and retain the prior tap. Record any
 partial upload. Never overwrite a version. After rollout, revert the bottle
 blocks to restore source installation, or revert both recipes together if the
 source is faulty. Existing installations require explicit replacement with a
 verified pair following the [rollback instructions](installation.md#upgrade-or-reinstall).
-Retain published digests. Rebuild under a new bottle rebuild number and repeat
-review before any retry.
+Retain published digests. For an incomplete promotion, use new bottle rebuild
+numbers and repeat review before retrying. Once the approval index exists,
+use a new release version. The updater refuses same-version replacements.

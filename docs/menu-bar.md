@@ -7,19 +7,20 @@ Latency shows the most recent successful ping for the exact saved revision among
 ## Homebrew installation
 
 Homebrew is the primary installation method on Apple silicon. The menu formula depends on the qualified Xray and keeps its private client inside Moth.app. The independent `moth` formula provides the public CLI and tunnel helper.
+If you use the old custom tap, [move both clients together](installation.md#move-from-the-old-tap).
 
 ```sh
-brew tap nashabanov/moth https://github.com/nashabanov/moth.git
-brew trust --formula nashabanov/moth/moth-menu nashabanov/moth/moth-xray
-brew install nashabanov/moth/moth-menu
+brew tap nashabanov/tap
+brew trust --formula nashabanov/tap/moth-xray
+brew install nashabanov/tap/moth-menu
 open "$(brew --prefix)/opt/moth-menu/libexec/Moth.app"
 ```
 
 Quit the companion before upgrading or removing it. Check the current session and stop the daemon with its matching CLI before replacing or removing its executable. See [removal](installation.md#removal). The bundled executable is at `$(brew --prefix)/opt/moth-menu/libexec/Moth.app/Contents/MacOS/moth`.
 
-- Upgrade with `brew upgrade nashabanov/moth/moth-menu` and reopen the same opt path.
+- Upgrade with `brew upgrade moth-menu` and reopen the same opt path.
 - For rollback, save a copy of the previous Moth.app before upgrading. Quit the new version and open the saved compatible copy. Keep the matching Xray available. Homebrew can prune older kegs during upgrades.
-- Remove the companion with `brew uninstall nashabanov/moth/moth-menu`. This leaves the separate CLI installation and the user catalog in place.
+- Remove the companion with `brew uninstall moth-menu`. This leaves the separate CLI installation and the user catalog in place.
 
 ## Local build and installation
 
