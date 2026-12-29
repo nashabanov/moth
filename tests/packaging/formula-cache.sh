@@ -15,4 +15,4 @@ git -C "$stage/source" tag -f v0.1.0 "$candidate"
 git -C "$stage/source" branch rehearsal "$candidate^"
 export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_DEVELOPER=1 HOMEBREW_NO_ANALYTICS=1
 export HOMEBREW_NO_INSTALL_FROM_API=1 HOMEBREW_CACHE="$stage/cache" HOMEBREW_LOGS="$stage/logs"
-"$stage/brew/bin/brew" ruby -- tests/packaging/formula-cache.rb "$stage" "$candidate"
+"$stage/brew/bin/brew" ruby -- tests/packaging/formula-cache.rb "$stage" "$candidate" "${MOTH_TAP:-../homebrew-tap}"

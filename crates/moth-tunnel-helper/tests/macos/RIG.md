@@ -117,7 +117,7 @@ The [primary-service trial at a5c626f](https://github.com/nashabanov/moth/action
 
 ## Release package acceptance
 
-Dispatch `gh workflow run macos-utun.yml --ref BRANCH -f packages=true` to test the Homebrew formula, release archive and locked Cargo installation against the dual-stack peer. The Homebrew trial points the formula at a local Git tag of the candidate revision. It uses the formula's pinned external Xray dependency. The archive and Cargo trials use the checksum-verified external Xray from the rig.
+Dispatch `gh workflow run macos-utun.yml --ref BRANCH -f packages=true` to test the Homebrew formula, release archive and locked Cargo installation against the dual-stack peer. The Homebrew trial stages both shared tap formulas at the pushed candidate revision, checks cold and stale Git caches and verifies the pinned Xray dependency against `scripts/macos-xray.json`. The archive and Cargo trials use the same checksum-verified external Xray from the rig.
 
 For each channel, the runner checks that the protected helper and job are absent, starts and stops an ordinary proxy, and then tests explicit tunnel setup, detached forwarding, DNS and disconnect. It upgrades a distinct compatible debug package to the release package and checks the active executable. To exercise interrupted upgrade, it reinstalls the debug package, saves the protected rollback plist and unloads the job. The release CLI must restore the previous service and finish the upgrade. The fixture compares the active protected executable with the packaged helper, probes the service and verifies removal of the job and protected files before removing the user package.
 

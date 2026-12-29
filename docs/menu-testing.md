@@ -34,7 +34,7 @@ Run `scripts/test-macos-menu.sh` to extract the local ZIP, verify its signature,
 
 For an archive-only check, run `tests/packaging/macos-menu.sh "target/Moth-$(uname -m)-local.zip" --local`. The default `--standard` checks the versioned distribution ZIP and checksum. Reserve `--release` for the optional notarized variant.
 
-Run `tests/packaging/menu-formula.sh` after populating the Cargo cache. It uses a disposable Homebrew prefix with staged local sources and a synthetic formula revision. It exercises the formula installation methods and Homebrew keg operations without fetching a tagged release or changing the installed tap. It needs a macOS GUI session and Homebrew.
+Run `tests/packaging/menu-formula.sh` after populating the Cargo cache. Check out the [shared tap](https://github.com/nashabanov/homebrew-tap) at `../homebrew-tap` or set `MOTH_TAP` to its absolute path. The test uses a disposable Homebrew prefix with staged local sources and a synthetic formula revision. It exercises the formula installation methods and Homebrew keg operations without fetching a tagged release or changing the installed tap. It needs a macOS GUI session and Homebrew.
 
 To include a real Terminal.app window, run `MOTH_TEST_TERMINAL=1 scripts/test-macos-menu.sh`. The latter may prompt for Automation permission. It exits the test dashboard and can leave an idle shell open.
 

@@ -3,11 +3,12 @@ require "open3"
 
 root = Pathname(ARGV.fetch(0)).realpath
 candidate = ARGV.fetch(1)
+tap = Pathname(ARGV.fetch(2)).realpath
 abort "Expected isolated Homebrew" unless HOMEBREW_PREFIX.realpath == (root/"brew") &&
                                         HOMEBREW_CACHE.realpath == (root/"cache")
 source = "file://#{root}/source"
 %w[moth moth-menu].each do |name|
-  path = Pathname("Formula/#{name}.rb").realpath
+  path = (tap/"Formula/#{name}.rb").realpath
   contents = path.read.sub('"https://github.com/nashabanov/moth.git",', %Q("#{source}", using: :git,))
   formula = Formulary.from_contents(name, path, contents)
   abort "Unexpected source" unless formula.stable.url.to_s == source

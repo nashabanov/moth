@@ -11,6 +11,8 @@ import re
 import sys
 
 REPO = "nashabanov/moth"
+TAP = "nashabanov/tap"
+XRAY = json.loads(Path(__file__).with_name("macos-xray.json").read_bytes())
 SOURCE = f"https://github.com/{REPO}"
 ROOT = f"https://ghcr.io/v2/{REPO}"
 TARGET = "arm64_tahoe"
@@ -30,14 +32,14 @@ def sha(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def layout(root, name, revision, version):
+def layout(root, name, revision, version, tap_revision):
     prefix = f"{name}--{version}.{TARGET}.bottle"
     metadata = (root / f"{prefix}.json").read_bytes()
-    item = json.loads(metadata)[f"{REPO}/{name}"]
+    item = json.loads(metadata)[f"{TAP}/{name}"]
     formula, bottle = item["formula"], item["bottle"]
     require(formula["name"] == name and formula["pkg_version"] == version
             and formula["license"] == "MIT" and formula["desc"].strip()
-            and formula["tap_git_revision"] == revision, "Unexpected formula metadata")
+            and formula["tap_git_revision"] == tap_revision, "Unexpected formula metadata")
     require(bottle["root_url"] == ROOT and list(bottle["tags"]) == [TARGET],
             "Unexpected registry or bottle target")
     tag = bottle["tags"][TARGET]
@@ -51,6 +53,10 @@ def layout(root, name, revision, version):
     tab = tag["tab"]
     require(tab["arch"] == "arm64", "Expected an arm64 receipt")
     require(tab.get("source", {}).get("scm_revision") == revision, "Incorrect source checkout")
+    deps = tab.get("runtime_dependencies", [])
+    require(len(deps) == 1 and deps[0]["full_name"] == f"{TAP}/moth-xray"
+            and deps[0]["version"] == XRAY["version"] and deps[0]["declared_directly"] is True,
+            "Expected the qualified Xray dependency")
     out = root / name
     blobs = out / "blobs/sha256"
     blobs.mkdir(parents=True, exist_ok=True)
@@ -96,14 +102,43 @@ def layout(root, name, revision, version):
                 metadata=sha(metadata), target=TARGET, cellar=tag.get("cellar", bottle.get("cellar")))
 
 
+def add_approval(root, review, approved, version):
+    """Reuse the CLI layers under a final, separately published review tag."""
+    layout_path = root / "moth/index.json"
+    layout = json.loads(layout_path.read_bytes())
+    descriptor = layout["manifests"][0].copy()
+    blobs = root / "moth/blobs/sha256"
+    marker = json.loads((blobs / descriptor["digest"].removeprefix("sha256:")).read_bytes())
+    ref = f"homebrew-{version}"
+    marker["annotations"].update({
+        "org.opencontainers.image.ref.name": ref,
+        "io.github.nashabanov.moth.review": review.decode(),
+        "io.github.nashabanov.moth.approved": approved,
+    })
+    data = encode(marker)
+    (blobs / sha(data)).write_bytes(data)
+    descriptor.update(digest="sha256:" + sha(data), size=len(data),
+                      annotations={"org.opencontainers.image.ref.name": ref})
+    layout["manifests"].append(descriptor)
+    layout_path.write_bytes(encode(layout))
+
+
 def main(root, revision, version, run, approved=None):
     require(re.fullmatch("[a-f0-9]{40}", revision) and re.fullmatch(r"\d+\.\d+\.\d+", version)
             and run.isdecimal(), "Invalid source, version or run")
-    packages = {name: layout(root, name, revision, version) for name in ("moth", "moth-menu")}
-    review = encode(dict(source=revision, version=version, run=run, packages=packages,
+    tap_revision = (root / "tap-revision").read_text().strip()
+    require(re.fullmatch("[a-f0-9]{40}", tap_revision), "Invalid tap revision")
+    packages = {name: layout(root, name, revision, version, tap_revision) for name in ("moth", "moth-menu")}
+    recipes = {name: (root / "Formula" / f"{name}.rb").read_bytes() for name in (*packages, "moth-xray")}
+    engine = recipes["moth-xray"].decode().splitlines()
+    url = f'https://github.com/XTLS/Xray-core/releases/download/v{XRAY["version"]}/Xray-macos-arm64-v8a.zip'
+    require(f'  url "{url}"' in engine and f'  sha256 "{XRAY["sha256"]}"' in engine, "Unexpected Xray pin")
+    review = encode(dict(source=revision, version=version, run=run, packages=packages, xray=XRAY,
+                         tap_revision=tap_revision, formulae={k: sha(v) for k, v in recipes.items()},
                          tap_patch=sha((root / "tap.patch").read_bytes())))
     if approved is not None:
         require(sha(review) == approved, "Review digest mismatch")
+        add_approval(root, review, approved, version)
     (root / "review.json").write_bytes(review)
     print(sha(review))
 

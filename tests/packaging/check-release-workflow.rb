@@ -46,9 +46,19 @@ end
 %w[homebrew-arm64 macos-arm64 rust-coverage].each do |name|
   abort "Missing artifact: #{name}" unless steps.any? { |s| s.dig("with", "name") == name }
 end
-setup = build.index("brew install nashabanov/moth/moth-xray")
+setup = build.index("brew install nashabanov/tap/moth-xray")
 abort "Install the dependency first" unless setup && setup < build.index("brew install --build-bottle")
-pour = build.split("brew uninstall nashabanov/moth/moth nashabanov/moth/moth-menu").last
+pour = build.split("brew uninstall nashabanov/tap/moth nashabanov/tap/moth-menu").last
 abort "Restore formula trust after uninstall" unless pour.split("brew install ./bottles").first.include?(
-  "brew trust --formula nashabanov/moth/moth nashabanov/moth/moth-menu"
+  "brew trust --formula nashabanov/tap/moth nashabanov/tap/moth-menu"
+)
+abort "Missing shared tap staging" unless build.include?("brew tap nashabanov/tap") &&
+  build.include?("tap-revision") && build.include?("git -C \"$tap\" diff")
+abort "Legacy tap used in the builder" if build.include?("brew tap nashabanov/moth")
+abort "Incomplete review artifact" unless steps.any? { |s|
+  s.dig("with", "name") == "homebrew-arm64" &&
+    %w[bottles/tap.patch bottles/tap-revision bottles/Formula/].all? { |entry| s.dig("with", "path").include?(entry) }
+}
+abort "Approval digest no longer checked" unless promote["steps"].map { |s| s["run"] }.join.include?(
+  'python3 scripts/bottles.py bottles "$GITHUB_SHA" "$version" "$RUN" "$APPROVED"'
 )

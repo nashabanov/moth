@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Move Homebrew distribution to `nashabanov/tap`. See [migration instructions](docs/installation.md#move-from-the-old-tap) for the existing custom tap.
+
 ## 0.1.1 (2026-12-27)
 
 - The dashboard separates selection from the active profile and aligns check results, elapsed times and ages. Set NO_COLOR to disable palette colors.

@@ -30,14 +30,14 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 105
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
       - name: Build a diskless Linux echo peer
         run: |
           mkdir -p "$RUNNER_TEMP/guest"
           docker run --rm -v "$PWD:/fixture:ro" -v "$RUNNER_TEMP/guest:/out" alpine:3.22 sh /fixture/build-ci-peer.sh
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: guest-${{ github.run_attempt }}
           path: ${{ runner.temp }}/guest/
@@ -59,7 +59,7 @@ jobs:
         run: |
           python3 ci_link.py download outage
           python3 ci_link.py issue-inspect
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: inspect-${{ github.run_attempt }}
           path: crates/moth-tunnel-helper/tests/macos/inspect.json
@@ -68,7 +68,7 @@ jobs:
         run: |
           python3 ci_link.py download inspection
           python3 ci_link.py issue-restore
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: restore-${{ github.run_attempt }}
           path: crates/moth-tunnel-helper/tests/macos/restore.json
@@ -81,7 +81,7 @@ jobs:
       HOMEBREW_NO_AUTO_UPDATE: '1'
       RUSTUP_TOOLCHAIN: stable
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           fetch-depth: 0
           persist-credentials: false
@@ -92,9 +92,13 @@ jobs:
           uname -m
           id -u
           sudo -n true
+          pin="$GITHUB_WORKSPACE/scripts/macos-xray.json"
+          version=$(jq -er .version "$pin")
+          digest=$(jq -er .sha256 "$pin")
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$digest" =~ ^[0-9a-f]{64}$ ]]
           curl --fail --location --silent --show-error --retry 3 \
-            https://github.com/XTLS/Xray-core/releases/download/v26.11.9/Xray-macos-arm64-v8a.zip -o xray.zip
-          echo '233f0c66681cd0726f81a6b2b6ed6a5710869e312047b522e46ed53035bebd26  xray.zip' | shasum -a 256 --check
+            "https://github.com/XTLS/Xray-core/releases/download/v$version/Xray-macos-arm64-v8a.zip" -o xray.zip
+          echo "$digest  xray.zip" | shasum -a 256 --check
           unzip -q xray.zip xray
           chmod +x xray
           shasum -a 256 xray
@@ -105,7 +109,7 @@ jobs:
         run: rustup toolchain install stable --profile minimal --component rustfmt --component clippy --component llvm-tools-preview
       - name: Install cargo-llvm-cov
         if: inputs.candidate
-        uses: taiki-e/install-action@v2
+        uses: taiki-e/install-action@72c3ce8c13229c05980c8b8d810f42bc12148908 # v2.91.12
         with:
           tool: cargo-llvm-cov@0.9.4
       - name: Lint with Clippy
@@ -131,7 +135,7 @@ jobs:
         if: inputs.candidate
         working-directory: .
         run: cargo llvm-cov report --workspace --lcov --output-path target/lcov.info
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: inputs.candidate
         with:
           name: rust-coverage
@@ -139,7 +143,7 @@ jobs:
           if-no-files-found: error
       - name: Upload coverage to Codecov
         if: inputs.candidate
-        uses: codecov/codecov-action@v5
+        uses: codecov/codecov-action@0fb7174895f61a3b6b78fc075e0cd60383518dac # v5
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: ./target/lcov.info
@@ -171,7 +175,7 @@ jobs:
         run: |
           scripts/build-macos-menu.sh --dist dist
           tests/packaging/menu-release.sh dist "$PACKAGE_VERSION"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: inputs.candidate
         with:
           name: macos-arm64
@@ -188,25 +192,28 @@ jobs:
           test "$(brew --prefix)" = /opt/homebrew
           brew --version
           version=$(cargo metadata --locked --no-deps --format-version 1 | jq -r '.packages[] | select(.name=="moth") | .version')
-          brew tap nashabanov/moth "$GITHUB_WORKSPACE"
-          tap=$(brew --repository nashabanov/moth)
+          brew tap nashabanov/tap
+          tap=$(brew --repository nashabanov/tap)
           bash scripts/stage-formulas.sh "$version"
-          brew trust --formula nashabanov/moth/moth nashabanov/moth/moth-menu nashabanov/moth/moth-xray
+          brew trust --formula nashabanov/tap/moth nashabanov/tap/moth-menu nashabanov/tap/moth-xray
           # The keg contains the upstream binary. Satisfy this dependency before
           # --build-bottle requires bottles for the remaining build inputs.
-          brew install nashabanov/moth/moth-xray
-          brew test nashabanov/moth/moth-xray
+          brew install nashabanov/tap/moth-xray
+          brew test nashabanov/tap/moth-xray
           mkdir bottles
           cd bottles
           for name in moth moth-menu; do
-            formula=nashabanov/moth/$name
+            formula=nashabanov/tap/$name
             brew install --build-bottle "$formula"
             brew test "$formula"
             brew bottle --json --root-url=https://ghcr.io/v2/nashabanov/moth "$formula"
           done
           brew bottle --merge --write --no-commit ./*.bottle.json
+          git -C "$tap" rev-parse HEAD > tap-revision
           git -C "$tap" diff -- Formula > tap.patch
           test -s tap.patch
+          mkdir Formula
+          cp "$tap"/Formula/{moth,moth-menu,moth-xray}.rb Formula/
           digest=$(python3 ../scripts/bottles.py . "$GITHUB_SHA" "$version" "$GITHUB_RUN_ID")
           echo "Review SHA-256 $digest" >> "$GITHUB_STEP_SUMMARY"
       - name: Pour the exact local bottles on the disposable builder
@@ -218,20 +225,20 @@ jobs:
         run: |
           set -euo pipefail
           export HOMEBREW_NO_AUTOREMOVE=1
-          brew uninstall nashabanov/moth/moth nashabanov/moth/moth-menu
-          brew trust --formula nashabanov/moth/moth nashabanov/moth/moth-menu
+          brew uninstall nashabanov/tap/moth nashabanov/tap/moth-menu
+          brew trust --formula nashabanov/tap/moth nashabanov/tap/moth-menu
           brew install ./bottles/*.bottle*.tar.gz
           bash tests/packaging/check-pour.sh "$(jq -r .version bottles/review.json)" --builder
-          brew uninstall nashabanov/moth/moth-menu nashabanov/moth/moth
-          brew uninstall nashabanov/moth/moth-xray
-          tap=$(brew --repository nashabanov/moth)
+          brew uninstall nashabanov/tap/moth-menu nashabanov/tap/moth
+          brew uninstall nashabanov/tap/moth-xray
+          tap=$(brew --repository nashabanov/tap)
           git -C "$tap" restore -- Formula/moth.rb Formula/moth-menu.rb
-          brew untap nashabanov/moth
+          brew untap nashabanov/tap
           for name in moth moth-menu moth-xray; do
             test ! -e "/opt/homebrew/Cellar/$name"
             test ! -L "/opt/homebrew/opt/$name"
           done
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: inputs.candidate
         id: kegs
         with:
@@ -241,6 +248,8 @@ jobs:
             bottles/*.bottle.*
             bottles/review.json
             bottles/tap.patch
+            bottles/tap-revision
+            bottles/Formula/
       - run: echo "Bottle artifact ${{ steps.kegs.outputs.artifact-id }}" >> "$GITHUB_STEP_SUMMARY"
         if: inputs.candidate
 
@@ -300,7 +309,7 @@ jobs:
       - name: Verify both families and disconnect the peer link
         if: inputs.candidate || inputs.dual_stack || inputs.packages
         run: python3 ci_link.py interrupt
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: inputs.candidate || inputs.dual_stack || inputs.packages
         with:
           name: outage-${{ github.run_attempt }}
@@ -311,7 +320,7 @@ jobs:
         run: |
           python3 ci_link.py download inspect
           python3 ci_link.py inspect
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: inputs.candidate || inputs.dual_stack || inputs.packages
         with:
           name: inspection-${{ github.run_attempt }}
