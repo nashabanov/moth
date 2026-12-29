@@ -23,7 +23,7 @@ the daemon's PATH wins. If none is present, Moth uses the installed
 Check the dependency with `"$(brew --prefix nashabanov/tap/moth-xray)/bin/xray" version`.
 
 **Using 0.1.0?** Start the CLI from a shell where the qualified engine is on PATH.
-For that version run `export PATH="$(brew --prefix nashabanov/moth/moth-xray)/bin:$PATH"`
+For that version run `export PATH="$(brew --prefix)/opt/moth-xray/bin:$PATH"`
 before starting the daemon.
 
 Homebrew selects prebuilt Apple silicon bottles for the CLI and menu bar on macOS Tahoe
@@ -35,44 +35,55 @@ command above. The [menu bar](menu-bar.md#homebrew-installation) is optional.
 
 ## Move from the old tap
 
-Use this procedure if you ran `brew tap nashabanov/moth https://github.com/nashabanov/moth.git`.
-Both taps use the same keg names. Homebrew tap migrations depend on the old
-formula disappearing and the destination being available and trusted.
-The old recipes remain available for rollback. Move the clients and engine together.
+Moth 0.1.2 retires the custom `nashabanov/moth` tap. If you already use
+`nashabanov/tap`, follow [Upgrade or reinstall](#upgrade-or-reinstall).
 
-1. Check `brew list --formula --versions`. Record which clients you use. Keep a private
-   backup of `~/Library/Application Support/Moth` or your custom catalog, including
-   any separately referenced files. Profiles contain credentials.
-2. Quit the menu and TUI. Follow the [shutdown steps](#removal) with the old CLI,
-   including `moth tunnel uninstall` if enrolled. Stop if cleanup fails.
-3. Run only the lines for installed formulae, clients first. Check the inventory
-   again for older kegs. Resolve remaining dependents before proceeding.
-   Never force removal or ignore dependencies.
+Check `brew list --formula --versions` and record which clients you use. Keep a
+private backup of `~/Library/Application Support/Moth` or your custom catalog
+and any referenced files. Profiles contain credentials. Quit the menu and TUI.
+Follow the [shutdown steps](#removal) with the old CLI, including
+`moth tunnel uninstall` if enrolled. Stop if cleanup fails.
 
-   ```sh
-   HOMEBREW_NO_AUTOREMOVE=1 brew uninstall nashabanov/moth/moth-menu
-   HOMEBREW_NO_AUTOREMOVE=1 brew uninstall nashabanov/moth/moth
-   brew uninstall nashabanov/moth/moth-xray
-   brew untap nashabanov/moth
-   ```
+Homebrew can move installed packages when it sees the old recipes disappear.
+Connect the destination before updating. Skip the trust and reinstall lines
+for any client you do not use.
 
-4. Follow [Homebrew](#homebrew) or the [menu instructions](menu-bar.md#homebrew-installation)
-   to reinstall the same clients. Remove any obsolete 0.1.0 PATH export. Confirm the
-   saved profiles in the dashboard or menu. Repeat `moth tunnel setup` if previously
-   enrolled, then reconnect explicitly.
+```sh
+HOMEBREW_NO_AUTO_UPDATE=1 brew tap nashabanov/tap
+brew trust --formula nashabanov/tap/moth-xray
+brew trust --formula nashabanov/tap/moth
+brew trust --formula nashabanov/tap/moth-menu
+brew update
+brew untap nashabanov/moth
+brew reinstall nashabanov/tap/moth
+brew reinstall nashabanov/tap/moth-menu
+```
 
-To roll back, stop the new client and remove its packages in the same order
-using `nashabanov/tap`. Keep that tap if it supplies other tools. Re-add the old
-tap using the original command above, run `brew trust --formula nashabanov/moth/moth-xray`
-and reinstall the original clients with their fully qualified old names.
-Package removal leaves the catalog in place.
+Reinstalling refreshes each client's recorded Xray dependency. If Homebrew
+already skipped the move or refuses to untap because it still owns packages,
+remove only the installed Moth packages, clients first. The short names also
+work after the old recipes disappear. Never force removal or ignore dependents.
+
+```sh
+HOMEBREW_NO_AUTOREMOVE=1 brew uninstall --formula moth-menu
+HOMEBREW_NO_AUTOREMOVE=1 brew uninstall --formula moth
+brew uninstall --formula moth-xray
+brew untap nashabanov/moth
+```
+
+After manual removal, reinstall the same [CLI](#homebrew) or
+[menu](menu-bar.md#homebrew-installation) packages from the shared tap.
+Remove any obsolete 0.1.0 PATH export. Confirm your saved profiles, repeat
+`moth tunnel setup` if previously enrolled and reconnect explicitly.
+For rollback, use the matching [CLI archive](#cli-archive) from an earlier
+release or a [saved menu app](menu-bar.md#homebrew-installation).
 
 ## CLI archive
 
 Download the arm64 CLI tarball and its `.sha256` file from the same [GitHub Release](https://github.com/nashabanov/moth/releases/latest). Use the version you downloaded in the example below. Move both files into a fresh directory and run the following commands there. Stop if verification fails. Keep the two executables together. Install Xray 26.11.9 separately and confirm `xray version` before connecting.
 
 ```sh
-version=0.1.1
+version=0.1.2
 archive="moth-$version-macos-arm64.tar.gz"
 digest=$(shasum -a 256 < "$archive") &&
   printf '%s  %s\n' "${digest%% *}" "$archive" | cmp - "$archive.sha256" &&
@@ -86,8 +97,8 @@ Use the current checkout for local testing. For a release build, first check out
 
 ```sh
 mkdir -p "$HOME/.local/opt"
-scripts/install-macos-source.sh "$HOME/.local/opt/moth-0.1.1"
-export PATH="$HOME/.local/opt/moth-0.1.1/bin:$PATH"
+scripts/install-macos-source.sh "$HOME/.local/opt/moth-0.1.2"
+export PATH="$HOME/.local/opt/moth-0.1.2/bin:$PATH"
 ```
 
 ## Upgrade or reinstall
@@ -112,7 +123,7 @@ With the standalone CLI, run `moth daemon down`. If you enrolled the privileged 
 | Homebrew menu | `brew uninstall moth-menu` |
 | Homebrew CLI | `brew uninstall moth` |
 | CLI archive | Remove the extracted version directory and its PATH entry. |
-| Source | Run `cargo uninstall --root "$HOME/.local/opt/moth-0.1.1" moth moth-tunnel-helper` for the example root. Remove the PATH entry. Cargo can leave metadata and an empty bin directory. Remove the dedicated root only after checking its contents. |
+| Source | Run `cargo uninstall --root "$HOME/.local/opt/moth-0.1.2" moth moth-tunnel-helper` for the example root. Remove the PATH entry. Cargo can leave metadata and an empty bin directory. Remove the dedicated root only after checking its contents. |
 
 Homebrew may remove the engine with the last client. If `brew list --formula` still lists `moth-xray` and no other application needs it, run `brew uninstall nashabanov/tap/moth-xray`. Remove any old PATH entry and any app-specific proxy settings. If no other formula uses the tap, run `brew untap nashabanov/tap`.
 

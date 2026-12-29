@@ -29,6 +29,11 @@ The [qualification record](../openspec/changes/archive/2026-12-25-prepare-v0-1-0
 
 Homebrew finds the packaged Xray dependency and provides Apple silicon bottles for both clients. The dashboard and menu show saved verification results. Archive and source installation remain available.
 
+## v0.1.2 — Shared Homebrew tap
+
+The shared tap distributes the CLI, menu and pinned engine together.
+[Move an existing installation](installation.md#move-from-the-old-tap) from the retired custom tap.
+
 ## v0.2.0 — Profiles, subscriptions and connectivity compatibility
 
 **Goal** — Let users maintain provider-supplied profiles alongside their own and understand which inputs can carry traffic.

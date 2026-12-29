@@ -22,7 +22,7 @@ An Xray client for macOS with a terminal dashboard, menu bar and system tunnel.
 ## Installation
 
 On **Apple silicon**, Homebrew installs the CLI, tunnel helper and Xray 26.11.9.
-Already using `nashabanov/moth`? [Migrate the old tap first](docs/installation.md#move-from-the-old-tap).
+The old `nashabanov/moth` tap has retired. [Move existing installations](docs/installation.md#move-from-the-old-tap) before upgrading.
 
 ```sh
 brew tap nashabanov/tap
