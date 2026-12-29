@@ -6,7 +6,7 @@ For system traffic and DNS, follow the [tunnel guide](system-tunnel.md) after sa
 ## Check the installation
 
 [Install the CLI](installation.md) and run `moth --version`. Homebrew users with
-0.1.1 can proceed directly. For archive and source builds, confirm `xray version`
+0.1.1 or later can proceed directly. For archive and source builds, confirm `xray version`
 reports 26.11.9. The daemon keeps its launch environment until you
 [stop it](commands.md#stop-the-daemon).
 

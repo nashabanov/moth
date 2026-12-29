@@ -65,7 +65,7 @@ describe the builds and fixtures used for earlier measurements.
 
 Build the CLI and its tunnel helper together with `scripts/build-macos-tunnel.sh`. This builds the release helper first and embeds its SHA-256 in the CLI. Keep both executables in the same directory. Use `scripts/build-macos-tunnel.sh debug` for the debug profile.
 
-See [menu testing](menu-testing.md) for the internal ZIP and Homebrew fixture. For a local CLI archive use a fresh output directory and run `scripts/package-macos.sh dist` followed by `sh tests/packaging/cli-release.sh dist 0.1.1`. The tag workflow attaches only the CLI tarball and checksum to a draft.
+See [menu testing](menu-testing.md) for the internal ZIP and Homebrew fixture. For a local CLI archive use a fresh output directory and run `scripts/package-macos.sh dist` followed by `sh tests/packaging/cli-release.sh dist 0.1.2`. The tag workflow attaches only the CLI tarball and checksum to a draft.
 
 ## Proxy crash trial
 
@@ -77,8 +77,8 @@ Use the existing [macOS release workflow](../.github/workflows/release-macos.yml
 A manual **build** rehearses the archives and two arm64 Tahoe bottles without a tag,
 draft or registry write. Use a reviewed, pushed source commit.
 The [shared tap](https://github.com/nashabanov/homebrew-tap) owns the three
-recipes. Leave this repository's `Formula/` frozen at 0.1.1 for legacy installs
-until public installation and migration checks pass. The builder stages the
+recipes. The [migration map](../tap_migrations.json) redirects the three old
+names to the shared tap. Keep all recipes in that tap. The builder stages the
 candidate SHA in a private checkout of the shared tap. It records both Git
 revisions, the generated recipes and their digests for review.
 
@@ -108,7 +108,7 @@ Set `MOTH_TAP` to an absolute path for another checkout.
    Rust installation, record the initial package inventory. Ensure no Moth kegs,
    Xray on PATH, cached client bottles or registry credentials. Stage the reviewed
    tap in a disposable prefix matching the builder. Install the two verified
-   local bottle files, then run `bash tests/packaging/check-pour.sh 0.1.1 --clean`
+   local bottle files, then run `bash tests/packaging/check-pour.sh 0.1.2 --clean`
    from this checkout with Python 3, jq and OpenSSL available. Confirm that
    neither Rust nor Cargo was installed. Exercise first launch through Launch
    Services, isolated profiles, reinstall, upgrade from 0.1.0 and removal in

@@ -1,8 +1,9 @@
 # Changelog
 
-## Unreleased
+## 0.1.2 (2026-12-29)
 
-- Move Homebrew distribution to `nashabanov/tap`. See [migration instructions](docs/installation.md#move-from-the-old-tap) for the existing custom tap.
+- The [shared tap](https://github.com/nashabanov/homebrew-tap) now owns the CLI, menu bar and pinned Xray formulae. The old custom tap has retired. [Move existing installations](docs/installation.md#move-from-the-old-tap) before upgrading.
+- Homebrew updates require a verified pair of approved bottles. Xray stays at 26.11.9.
 
 ## 0.1.1 (2026-12-27)
 

@@ -1,3 +1,37 @@
+# Moth 0.1.2
+
+The CLI, menu bar and pinned Xray package now come from the
+[shared Homebrew tap](https://github.com/nashabanov/homebrew-tap).
+This release removes the recipes from the Moth repository.
+Existing `nashabanov/moth` users should [move their installed packages](installation.md#move-from-the-old-tap)
+before upgrading. The profile format is unchanged.
+
+### Installation and upgrade
+
+On an Apple silicon Mac, install the CLI and its matching tunnel helper with
+
+```sh
+brew tap nashabanov/tap
+brew trust --formula nashabanov/tap/moth-xray
+brew install nashabanov/tap/moth
+```
+
+For the [optional menu](menu-bar.md#homebrew-installation), install
+`nashabanov/tap/moth-menu`. If you already use the shared tap, quit the menu
+and stop the daemon with the old client before running `brew upgrade`.
+Repeat `moth tunnel setup` if enrolled.
+
+### Downloads and compatibility
+
+[Verify the CLI archive](installation.md#cli-archive) against the matching
+`moth-0.1.2-macos-arm64.tar.gz.sha256` file before extraction. Archive and
+[source](installation.md#source) users supply Xray 26.11.9 separately.
+The [platform limits](troubleshooting.md#known-limitations) are unchanged.
+System tunnels require IPv4 and IPv6. Sleep, Wi-Fi roaming and reboot during
+an active session remain unverified.
+
+---
+
 # Moth 0.1.1
 
 The dashboard now distinguishes the selected profile from the active connection
