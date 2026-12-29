@@ -1,5 +1,12 @@
 # Verify workflow boundaries without invoking GitHub Actions.
+require "json"
 require "yaml"
+
+abort "Moth recipes belong in the shared tap" if File.exist?("Formula")
+migrations = JSON.parse(File.read("tap_migrations.json"))
+%w[moth moth-menu moth-xray].each do |name|
+  abort "Missing migration for #{name}" unless migrations[name] == "nashabanov/tap"
+end
 
 def load_workflow(name)
   YAML.load_file(".github/workflows/#{name}.yml")
