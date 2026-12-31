@@ -60,7 +60,8 @@ echo "Menu-only installation, launch and reinstall verified"
 
 qualify() {
     absent
-    (cd "$rig" && MOTH_RIG_CLI="$cli" MOTH_RIG_ENGINE_DIR="$engine" python3 ci_full_tunnel.py)
+    (cd "$rig" && MOTH_RIG_CLI="$cli" MOTH_RIG_ENGINE_DIR="$engine" \
+        MOTH_RIG_CHANNEL="$channel" MOTH_RIG_INSTALL="$1" python3 ci_full_tunnel.py)
     absent
 }
 
@@ -87,7 +88,7 @@ for channel in homebrew archive cargo; do
     esac
     absent
     echo "$channel: fresh user package installed"
-    qualify
+    qualify fresh
     # Keep both candidate images for independent inspection across retries.
     # A reported partial activation or release may require an explicit retry.
     manage() {
@@ -153,7 +154,7 @@ for channel in homebrew archive cargo; do
             scripts/install-macos-source.sh "$work/reinstall"
             cli="$work/reinstall/bin/moth" ;;
     esac
-    qualify
+    qualify reinstall
     echo "$channel: proxy and tunnel after reinstall verified"
     case "$channel" in
         homebrew)

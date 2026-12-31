@@ -12,7 +12,7 @@ import struct
 import subprocess
 import tempfile
 import time
-from contextlib import ExitStack
+from contextlib import ExitStack, suppress
 
 from ci_single_route import baseline_delivery, baseline_peer, route, run
 
@@ -105,19 +105,43 @@ def peer(endpoints, dns_port=None):
                     listener.sendto(receipt(listener.family, nonce), source)
 
 
-def exchange(family, address, kind=socket.SOCK_DGRAM):
-    nonce = secrets.token_bytes(16)
+def endpoint(address, port):
+    return f"[{address}]:{port}" if ":" in address else f"{address}:{port}"
+
+
+def exchange(family, address, kind=socket.SOCK_DGRAM, *, nonce=None, context=None):
+    if nonce is None:
+        nonce = secrets.token_bytes(16)
+    if context:
+        label = (f"{context} nonce={nonce.hex()} family={family.name} kind={kind.name} "
+                 f"destination={endpoint(address, PORT)}")
     with socket.socket(family, kind) as client:
         client.settimeout(2)
-        client.connect((address, PORT))
-        client.sendall(nonce)
-        if kind == socket.SOCK_STREAM:
-            with client.makefile("rb") as stream:
-                reply = stream.read(16)
-        else:
-            reply = client.recv(1024)
-        if not verify_delivery(family, nonce, reply):
-            raise ValueError("unexpected peer receipt")
+        started = time.monotonic()
+        stage = "connect"
+        try:
+            client.connect((address, PORT))
+            if context:
+                local = "unavailable"
+                with suppress(OSError):
+                    local = endpoint(*client.getsockname()[:2])
+                print(f"probe {label} local={local}", flush=True)
+            stage = "send"
+            client.sendall(nonce)
+            stage = "recv"
+            if kind == socket.SOCK_STREAM:
+                with client.makefile("rb") as stream:
+                    reply = stream.read(16)
+            else:
+                reply = client.recv(1024)
+            if not verify_delivery(family, nonce, reply):
+                raise ValueError("unexpected peer receipt")
+        except (OSError, ValueError):
+            if context:
+                with suppress(OSError, ValueError):
+                    print(f"probe failed {label} stage={stage} elapsed={time.monotonic() - started:.3f}s",
+                          flush=True)
+            raise
     print(f"verified {family.name} {kind.name} {nonce.hex()}", flush=True)
     return nonce.hex()
 

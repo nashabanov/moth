@@ -119,6 +119,12 @@ The [primary-service trial at a5c626f](https://github.com/nashabanov/moth/action
 
 Dispatch `gh workflow run macos-utun.yml --ref BRANCH -f packages=true` to test the Homebrew formula, release archive and locked Cargo installation against the dual-stack peer. The Homebrew trial stages both shared tap formulas at the pushed candidate revision, checks cold and stale Git caches and verifies the pinned Xray dependency against `scripts/macos-xray.json`. The archive and Cargo trials use the same checksum-verified external Xray from the rig.
 
+Each positive exchange logs its position and test nonce before sending. Match it to
+`verified` and the guest's complete `received` line, including the expected source.
+A timeout samples the guest log, daemon and destination route before cleanup.
+The guest logs before sending its reply. A missing line at sampling time can also
+mean delayed serial output. The Ethernet trace sees the outer TLS connection.
+
 For each channel, the runner checks that the protected helper and job are absent, starts and stops an ordinary proxy, and then tests explicit tunnel setup, detached forwarding, DNS and disconnect. It upgrades a distinct compatible debug package to the release package and checks the active executable. To exercise interrupted upgrade, it reinstalls the debug package, saves the protected rollback plist and unloads the job. The release CLI must restore the previous service and finish the upgrade. The fixture compares the active protected executable with the packaged helper, probes the service and verifies removal of the job and protected files before removing the user package.
 
 The [trial at 2e176fa](https://github.com/nashabanov/moth/actions/runs/48433118431) passed the Homebrew cycle and the archive forwarding checks. The first archive uninstall after the upgrade failed and the cleanup handler's retry succeeded. A local regression test held the service's directory lock across unload and reproduced a failed removal. The updated installer waits up to five seconds for that lock. The hosted trace did not identify which installer operation returned the original error.
@@ -126,3 +132,30 @@ The [trial at 2e176fa](https://github.com/nashabanov/moth/actions/runs/484331184
 In the [trial at ff70edc](https://github.com/nashabanov/moth/actions/runs/48434798330), the Homebrew cycle and archive forwarding checks passed. After the simulated interruption, the archive setup reported an uncertain outcome. The cleanup handler removed the installation and the rig restored its inventory. The package trial now inspects the active image when a protected plist remains, allows one explicit retry after that diagnostic and compares the resulting protected image before removing the user package.
 
 The [release-candidate run at 67673a8](https://github.com/nashabanov/moth/actions/runs/48436471383/job/148776507136) passed on macOS 26.7.2 (25G332), arm64, with Xray 26.11.9. Homebrew, archive and Cargo produced 280, 265 and 327 outer TCP packets respectively in their tunnel captures. Each capture excluded direct fixture DNS, HTTPS, echo and experimental protocol 253 traffic. The guest confirmed the labelled deliveries and fresh DNS requests. Each disconnect restored its pre-session inventory and ordinary delivery. One Homebrew setup needed the explicit retry. All three channels finished upgrade, recovery and uninstall, and the final network inventory matched the pre-rig baseline.
+
+### Separate UDP timing experiment (unverified)
+
+Use temporary instrumentation only on a disposable two-job rig with the Linux
+peer restored. Keep the first two-second result final, including any failure.
+
+1. Record OS, runner image and CLI, helper and Xray hashes. Run 30–50 fresh
+   and reinstall pairs of the short `down` trial with identical binaries and a
+   new session each time. Alternate normal order and moving the TCP/UDP pair
+   for `2001:db8:4078::45` to the front, balancing both orders in each phase.
+   Count first failures and attempts by address, position, source port and phase.
+2. Before `exchanges(True, scenario, status)`, confirm the destination utun and wait for tcpdump's
+   listening signal with a deadline. Filter on `udp port 40771` and the fixture
+   hosts. Match request payloads to the nonce and replies to `receipt(family, nonce)`
+   on the reverse tuple. Correlate with guest records and timestamped TCP/40770
+   counts in `link.pcap`. TLS hides individual requests on this link.
+3. On a receive timeout observe the original socket for one extra second without
+   sending. Record a matching late reply separately. Then probe once on that
+   socket and once on a different local port while the first socket stays open.
+   Use distinct nonces and a separate monotonic deadline for each comparison.
+   Accept only its own receipt and exact guest transcript.
+4. If the request is missing on utun, check the send, capture and route. If only
+   the guest record is missing, inspect both Xray endpoints, transport and guest.
+   With a guest record, check its reply send and return path. Stop observers in
+   cleanup and retain only timings, test labels, match flags and counts before
+   temporary files disappear. Check physical isolation, helper removal, ordinary
+   delivery and restored inventory before continuing.

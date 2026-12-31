@@ -1,4 +1,5 @@
 """Public CLI, labelled Linux receipts and link capture on a disposable Actions Mac."""
+import contextlib
 import threading
 import json
 import os
@@ -35,15 +36,59 @@ def transcript(line, timeout=3):
     wait(lambda: line in Path("peer.log").read_text(errors="replace").splitlines(), timeout)
 
 
-def exchanges(tunneled):
+def timeout_evidence(family, address, expected, status):
+    # Keep independent observations even if one of the sources has gone away.
+    def observe(read, fallback="unavailable"):
+        try:
+            return read()
+        except Exception:
+            return fallback
+
+    def peer():
+        lines = Path("peer.log").read_text(errors="replace").splitlines()
+        if expected in lines:
+            return "matched"
+        prefix = expected.rsplit(" ", 1)[0]
+        if any(line.rsplit(" ", 1)[0] == prefix for line in lines):
+            return "unexpected-source"
+        return "missing"
+
+    def daemon():
+        state = status()
+        return f"phase={state['phase']} generation={state['generation']}"
+
+    def interface():
+        path = route(address, "-inet6" if family == socket.AF_INET6 else "-inet", missing_ok=True)
+        return path["interface"] if path else "missing"
+
+    peer_result = observe(peer)
+    device = observe(interface)
+    state = observe(daemon, "daemon=unavailable") if status else "daemon=inactive"
+    print(f"probe timeout peer={peer_result} {state} interface={device}", flush=True)
+
+
+def exchanges(tunneled, scenario, status=None):
     endpoints = [(socket.AF_INET, PEER, "192.168.247.1"),
                  (socket.AF_INET6, DNS, "fd77:6d6f:7468:11::1")]
     if tunneled:
         endpoints.extend([(socket.AF_INET, V4, None), (socket.AF_INET6, V6, None)])
+    channel = os.environ.get("MOTH_RIG_CHANNEL", "workspace")
+    install = os.environ.get("MOTH_RIG_INSTALL", "none")
+    path = "tunnel" if tunneled else "direct"
+    attempt = 0
     for family, address, direct in endpoints:
         for kind, proto in [(socket.SOCK_STREAM, "TCP"), (socket.SOCK_DGRAM, "UDP")]:
-            nonce = exchange(family, address, kind)
-            transcript(f"received {proto} {family.name} {nonce} {address if tunneled else direct}")
+            attempt += 1
+            nonce = secrets.token_bytes(16)
+            expected = f"received {proto} {family.name} {nonce.hex()} {address if tunneled else direct}"
+            context = f"attempt={attempt} scenario={scenario} channel={channel} install={install} path={path}"
+            try:
+                exchange(family, address, kind, nonce=nonce, context=context)
+            except TimeoutError:
+                with contextlib.suppress(Exception):
+                    timeout_evidence(family, address, expected, status)
+                raise
+            transcript(expected)
 
 
 def named_profile(env, directory, pin):
@@ -294,7 +339,7 @@ def proxy_link(directory, protocol):
             daemon.terminate()
             daemon.wait(timeout=15)
     wait(lambda: snapshot() == baseline)
-    exchanges(False)
+    exchanges(False, protocol)
     print(protocol, "link loss at startup and pending request, restored delivery and inventory", flush=True)
 
 
@@ -339,7 +384,7 @@ def trial(directory, scenario):
     control = capture(control_trace, interface)
     try:
         assert b"listening" in control.stderr.readline()
-        exchanges(False)
+        exchanges(False, scenario)
         control_label = experimental_packet()
         transcript(f"received IP253 {control_label} 192.168.247.1")
     finally:
@@ -376,7 +421,7 @@ def trial(directory, scenario):
             assert status()["phase"] != "connected"
             qmp("set_link", name="peer", up=True)
             wait(lambda: snapshot() == baseline)
-            exchanges(False)
+            exchanges(False, scenario, status)
             print("tunnel startup offline: failure, release and restored direct delivery", flush=True)
         finished = threading.Event()
         observed_inventory = []
@@ -419,7 +464,7 @@ def trial(directory, scenario):
         observer = capture(trace, interface)
         try:
             assert b"listening" in observer.stderr.readline()
-            exchanges(True)
+            exchanges(True, scenario, status)
             fresh = secrets.token_hex(16)
             addresses = run(sys.executable, "-c",
                             "import socket,sys; print({x[4][0] for x in socket.getaddrinfo(sys.argv[1], 443)})",
@@ -480,7 +525,7 @@ def trial(directory, scenario):
                                      capture_output=True, text=True, timeout=10)
             assert refused.returncode == 1 and "Cannot confirm tunnel release" in refused.stderr
             assert status()["phase"] == "connected"
-            exchanges(True)
+            exchanges(True, scenario, status)
             print("second runtime refused, original session verified", flush=True)
             os.kill(worker, signal.SIGKILL)
         elif scenario == "daemon":
@@ -498,7 +543,7 @@ def trial(directory, scenario):
                 return result.returncode == 1 and not result.stdout.strip() and snapshot() == baseline
             wait(gone, 45)
             assert endpoint.stat().st_ino == inode
-            exchanges(False)
+            exchanges(False, scenario)
             print("daemon loss: control unavailable, worker and engine gone, delivery and inventory restored",
                   flush=True)
             return
@@ -552,13 +597,13 @@ def trial(directory, scenario):
         if scenario.startswith("remote-"):
             assert status()["phase"] != "connected"
             wait(lambda: snapshot() == baseline)
-            exchanges(False)
+            exchanges(False, scenario, status)
             assert missed.hex() not in Path("peer.log").read_text(errors="replace")
             peer_event(b"MOTHBACK", token, "restored")
             assert released() and status()["phase"] != "connected"
             cli("tunnel", "up", "lab")
             assert status()["phase"] == "connected"
-            exchanges(True)
+            exchanges(True, scenario, status)
             assert missed.hex() not in Path("peer.log").read_text(errors="replace")
             print(scenario, "no late label, explicit restart and fresh dual-stack receipts", flush=True)
         if scenario in ("engine", "helper"):
@@ -571,7 +616,7 @@ def trial(directory, scenario):
             print(f"{scenario}: latest tunnel failure and cleanup retained", flush=True)
         cli("tunnel", "down")
         wait(lambda: snapshot() == baseline)
-        exchanges(False)
+        exchanges(False, scenario, status)
         if scenario == "route-replacement":
             print("route replacement: ordinary delivery and baseline inventory restored", flush=True)
             assert direct == 0, "direct datagram preceded a confirmed connected status"
@@ -622,7 +667,6 @@ with socket.socket(socket.AF_UNIX) as s:
         # during the trial, independently of the generation's utun host routes.
         changes = [("-inet", PEER, "198.51.100.44/31", "192.168.247.2"),
                    ("-inet6", DNS + "/128", "2001:db8:4077::44/127", "fd77:6d6f:7468:11::2")]
-        import contextlib
         with contextlib.ExitStack() as cleanup:
             for family, host, baseline_net, gateway in changes:
                 def change(verb, network, family=family, gateway=gateway):
